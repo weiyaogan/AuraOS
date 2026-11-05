@@ -60,6 +60,7 @@ export function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
       }`}
       role="navigation"
       aria-label="Main navigation"
+      onClick={() => onToggleCollapse(!isCollapsed)}
     >
       {/* Logo at top */}
       <div className="flex items-center gap-3 mb-6 flex-shrink-0">
@@ -101,7 +102,10 @@ export function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
       {/* Collapse toggle handle */}
       <div
         className="absolute right-0 top-1/2 -translate-y-1/2 w-2 h-12 bg-[#cbd5cb] rounded-l-lg flex items-center justify-center cursor-pointer hover:bg-[#b8c8b9] transition-colors"
-        onClick={() => onToggleCollapse(!isCollapsed)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleCollapse(!isCollapsed);
+        }}
         aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         role="button"
         tabIndex={0}
