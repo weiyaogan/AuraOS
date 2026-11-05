@@ -132,18 +132,6 @@ export function ChatPage() {
                 </button>
               </div>
             </div>
-          
-            {/* Privacy indicators only - no shortcuts */}
-            <div className="mt-3 flex items-center justify-end gap-3 text-xs">
-              <span className="flex items-center gap-1.5 px-2 py-1 bg-[#496957]/10 border border-[#496957]/20 rounded-full">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#496957]" aria-hidden="true" />
-                <span className="text-[#496957] font-medium">Local-first</span>
-              </span>
-              <span className="flex items-center gap-1.5 px-2 py-1 bg-[#e0dfa0]/20 border border-[#e0dfa0]/30 rounded-full">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#e0dfa0]" aria-hidden="true" />
-                <span className="text-[#bdbd5f] font-medium">Private</span>
-              </span>
-            </div>
           </div>
         </form>
       </div>
