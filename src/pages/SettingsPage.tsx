@@ -42,12 +42,12 @@ const DEFAULT_SETTINGS = {
   microphoneAccess: true,
   screenRecording: false,
   fileSystemAccess: true,
-  // Storage
-  dataPath: '/home/user/.auraos',
+  // Storage - cross-platform defaults
+  dataPath: '',
   maxCacheSize: 2,
   autoBackup: true,
   backupInterval: 24,
-  backupLocation: '/home/user/.auraos/backups',
+  backupLocation: '',
   // Advanced
   developerMode: false,
   logLevel: 'info',
@@ -66,7 +66,14 @@ function loadSettings(): Settings {
   try {
     const stored = localStorage.getItem('auraos-settings');
     if (stored) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+      const parsed = JSON.parse(stored);
+      // Ensure cross-platform defaults for paths
+      return { 
+        ...DEFAULT_SETTINGS, 
+        ...parsed,
+        dataPath: parsed.dataPath || '',
+        backupLocation: parsed.backupLocation || '',
+      };
     }
   } catch {}
   return DEFAULT_SETTINGS;
@@ -87,9 +94,11 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [resetConfirm, setResetConfirm] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
+  // Track unsaved changes
   useEffect(() => {
-    saveSettings(settings);
+    setHasUnsavedChanges(true);
   }, [settings]);
 
   const handleChange = useCallback((key: string, value: any) => {
@@ -101,17 +110,21 @@ export function SettingsPage() {
     const success = saveSettings(settings);
     if (success) {
       setSaveStatus('saved');
+      setHasUnsavedChanges(false);
     } else {
       setSaveStatus('error');
     }
-    setTimeout(() => setSaveStatus('idle'), 2000);
+    setTimeout(() => setSaveStatus('idle'), 3000);
   }, [settings]);
 
   const handleReset = () => {
+    try {
+      localStorage.removeItem('auraos-settings');
+    } catch {}
     setSettings(DEFAULT_SETTINGS);
-    localStorage.removeItem('auraos-settings');
     setSaveStatus('saved');
-    setTimeout(() => setSaveStatus('idle'), 2000);
+    setHasUnsavedChanges(false);
+    setTimeout(() => setSaveStatus('idle'), 3000);
   };
 
   const sections: SettingSection[] = [
@@ -147,7 +160,12 @@ export function SettingsPage() {
                 Reset
               </button>
             </Tooltip>
-            <Tooltip content={saveStatus === 'saved' ? 'Settings saved' : saveStatus === 'saving' ? 'Saving...' : saveStatus === 'error' ? 'Save failed' : 'Save current settings'} position="top">
+            <Tooltip content={
+              saveStatus === 'saved' ? 'Settings saved' :
+              saveStatus === 'saving' ? 'Saving...' :
+              saveStatus === 'error' ? 'Save failed' :
+              hasUnsavedChanges ? 'Save changes' : 'No changes to save'
+            } position="top">
               <button
                 className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
                   saveStatus === 'saving'
@@ -156,10 +174,12 @@ export function SettingsPage() {
                     ? 'bg-[#10b981] text-white'
                     : saveStatus === 'error'
                     ? 'bg-[#ef4444] text-white'
-                    : 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
+                    : hasUnsavedChanges
+                    ? 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
+                    : 'bg-[#d7dfd6] text-[#7d8d82] cursor-not-allowed'
                 }`}
                 onClick={handleSave}
-                disabled={saveStatus === 'saving'}
+                disabled={saveStatus === 'saving' || (!hasUnsavedChanges && saveStatus !== 'error')}
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
                 {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Save Changes'}
@@ -475,7 +495,7 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
       <SettingGroup title="Data Location">
         <SettingItem label="Data directory" description="Where AuraOS stores its data">
           <div className="flex items-center gap-2">
-            <input type="text" value={settings.dataPath} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono" />
+            <input type="text" value={settings.dataPath || '(not set)'} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono" />
             <button className="px-3 py-1.5 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors" disabled title="Changing data directory will be implemented in Phase 4">
               Change
             </button>
@@ -518,7 +538,7 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
           </SettingItem>
         </div>
         <SettingItem label="Backup location" description="Where to store backups">
-          <input type="text" value={settings.backupLocation} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono max-w-md" />
+          <input type="text" value={settings.backupLocation || '(not set)'} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono max-w-md" />
         </SettingItem>
         <div className="flex gap-3">
           <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5" disabled title="Export backup functionality will be implemented in Phase 4">

@@ -76,22 +76,22 @@ export function ComputerPage() {
 
 function OverviewTab() {
   const systemInfo = [
-    { label: 'OS', value: 'Linux 6.8.0 (Ubuntu 24.04 LTS)', icon: Monitor, note: 'Detected' },
-    { label: 'Kernel', value: '6.8.0-31-generic', icon: Cpu, note: 'Detected' },
-    { label: 'Architecture', value: 'x86_64', icon: Cpu, note: 'Detected' },
-    { label: 'Hostname', value: 'auraos-desktop', icon: Monitor, note: 'Detected' },
-    { label: 'Uptime', value: '3 days, 4 hours', icon: Activity, note: 'Detected' },
-    { label: 'Shell', value: 'bash 5.2.21', icon: TerminalIcon, note: 'Detected' },
+    { label: 'OS', value: 'Linux 6.8.0 (Ubuntu 24.04 LTS)', icon: Monitor, note: 'Sample Data' },
+    { label: 'Kernel', value: '6.8.0-31-generic', icon: Cpu, note: 'Sample Data' },
+    { label: 'Architecture', value: 'x86_64', icon: Cpu, note: 'Sample Data' },
+    { label: 'Hostname', value: 'auraos-desktop', icon: Monitor, note: 'Sample Data' },
+    { label: 'Uptime', value: '3 days, 4 hours', icon: Activity, note: 'Sample Data' },
+    { label: 'Shell', value: 'bash 5.2.21', icon: TerminalIcon, note: 'Sample Data' },
   ];
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* System Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz (sample data)" />
-        <InfoCard icon={<MemoryStick className="w-5 h-5" />} label="Memory" value="32 GB DDR4" detail="2x16 GB • 3200 MHz • 12% used (sample data)" />
-        <InfoCard icon={<HardDrive className="w-5 h-5" />} label="Storage" value="1 TB NVMe SSD" detail="847 GB free • 153 GB used (sample data)" />
-        <InfoCard icon={<Wifi className="w-5 h-5" />} label="Network" value="Connected" detail="eth0: 1 Gbps • WiFi: 866 Mbps (sample data)" />
+        <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz (Sample Data)" />
+        <InfoCard icon={<MemoryStick className="w-5 h-5" />} label="Memory" value="32 GB DDR4" detail="2x16 GB • 3200 MHz • 12% used (Sample Data)" />
+        <InfoCard icon={<HardDrive className="w-5 h-5" />} label="Storage" value="1 TB NVMe SSD" detail="847 GB free • 153 GB used (Sample Data)" />
+        <InfoCard icon={<Wifi className="w-5 h-5" />} label="Network" value="Connected" detail="eth0: 1 Gbps • WiFi: 866 Mbps (Sample Data)" />
       </div>
 
       {/* System Information */}
@@ -236,7 +236,7 @@ function ResourcesTab() {
 
   return (
     <div className="max-w-4xl mx-auto h-full">
-      <p className="mb-4 text-sm text-[#7d8d82] text-center">Resource monitoring (sample data) - live data in Phase 4</p>
+      <p className="mb-4 text-sm text-[#7d8d82] text-center">Resource monitoring (Sample Data) - live data in Phase 4</p>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 h-full">
         {resources.map((resource) => (
           <ResourceCard key={resource.label} {...resource} />
@@ -319,7 +319,7 @@ function ResourceCard({ label, value, icon: Icon, color, progress }: { label: st
           <p className="text-[20px] font-bold text-[#2e4037]" style={{ color }}>{value}</p>
         </div>
       </div>
-      <p className="text-[12px] text-[#7d8d82] mb-3">{label} (sample)</p>
+      <p className="text-[12px] text-[#7d8d82] mb-3">{label} (Sample Data)</p>
       <div className="h-2 bg-[#d7dfd6] rounded-full overflow-hidden flex-1">
         <div className="h-full rounded-full transition-all duration-500" style={{ width: `${progress}%`, backgroundColor: color }} />
       </div>

@@ -15,14 +15,16 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
   const tooltipId = useId();
 
   const showTooltip = useCallback(() => {
+    console.log('[Tooltip] showTooltip called, disabled:', disabled);
     if (!disabled) setIsVisible(true);
   }, [disabled]);
 
   const hideTooltip = useCallback(() => {
+    console.log('[Tooltip] hideTooltip called');
     setIsVisible(false);
   }, []);
 
-  // Position tooltip relative to trigger using only CSS transform (no absolute left/top)
+  // Position tooltip relative to trigger
   useEffect(() => {
     if (!isVisible || !triggerRef.current || !tooltipRef.current) return;
 
@@ -32,70 +34,39 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
       const rect = trigger.getBoundingClientRect();
       const tooltipRect = tooltip.getBoundingClientRect();
 
-      let transform = '';
+      let top = 0;
+      let left = 0;
 
       switch (position) {
         case 'top':
-          transform = `translate(-50%, calc(-100% - 8px))`;
-          break;
-        case 'bottom':
-          transform = `translate(-50%, 8px)`;
-          break;
-        case 'left':
-          transform = `translate(calc(-100% - 8px), -50%)`;
-          break;
-        case 'right':
-          transform = `translate(8px, -50%)`;
-          break;
-      }
-
-      // Keep tooltip in viewport by adjusting transform
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-
-      // Calculate where the tooltip would be with the base transform
-      let left = 0, top = 0;
-      const triggerCenterX = rect.left + rect.width / 2;
-      const triggerCenterY = rect.top + rect.height / 2;
-
-      switch (position) {
-        case 'top':
-          left = triggerCenterX - tooltipRect.width / 2;
+          left = rect.left + rect.width / 2 - tooltipRect.width / 2;
           top = rect.top - tooltipRect.height - 8;
           break;
         case 'bottom':
-          left = triggerCenterX - tooltipRect.width / 2;
+          left = rect.left + rect.width / 2 - tooltipRect.width / 2;
           top = rect.bottom + 8;
           break;
         case 'left':
           left = rect.left - tooltipRect.width - 8;
-          top = triggerCenterY - tooltipRect.height / 2;
+          top = rect.top + rect.height / 2 - tooltipRect.height / 2;
           break;
         case 'right':
           left = rect.right + 8;
-          top = triggerCenterY - tooltipRect.height / 2;
+          top = rect.top + rect.height / 2 - tooltipRect.height / 2;
           break;
       }
 
-      // Apply viewport constraints
+      // Keep tooltip in viewport
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+
       if (left < 8) left = 8;
       if (left + tooltipRect.width > viewportWidth - 8) left = viewportWidth - tooltipRect.width - 8;
       if (top < 8) top = 8;
       if (top + tooltipRect.height > viewportHeight - 8) top = viewportHeight - tooltipRect.height - 8;
 
-      // Convert constrained position to transform
-      // The tooltip is positioned at (0,0) with transform-origin center, so we need to calculate the delta
-      const baseLeft = triggerCenterX - tooltipRect.width / 2;
-      const baseTop = position === 'top' ? rect.top - tooltipRect.height - 8 : rect.bottom + 8;
-      
-      const deltaX = left - baseLeft;
-      const deltaY = top - baseTop;
-
-      if (deltaX !== 0 || deltaY !== 0) {
-        transform += ` translate(${deltaX}px, ${deltaY}px)`;
-      }
-
-      tooltip.style.transform = transform;
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${top}px`;
     };
 
     updatePosition();
@@ -113,18 +84,22 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
     ? React.cloneElement(children as React.ReactElement, {
         ref: triggerRef,
         onMouseEnter: (e: React.MouseEvent) => {
+          console.log('[Tooltip] onMouseEnter fired');
           children.props?.onMouseEnter?.(e);
           showTooltip();
         },
         onMouseLeave: (e: React.MouseEvent) => {
+          console.log('[Tooltip] onMouseLeave fired');
           children.props?.onMouseLeave?.(e);
           hideTooltip();
         },
         onFocus: (e: React.FocusEvent) => {
+          console.log('[Tooltip] onFocus fired');
           children.props?.onFocus?.(e);
           showTooltip();
         },
         onBlur: (e: React.FocusEvent) => {
+          console.log('[Tooltip] onBlur fired');
           children.props?.onBlur?.(e);
           hideTooltip();
         },
@@ -146,7 +121,6 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
           style={{
             left: '0px',
             top: '0px',
-            transformOrigin: 'center',
           }}
         >
           {content}
@@ -171,15 +145,17 @@ export function DisabledButton({
 }) {
   return (
     <Tooltip content={title} position="top">
-      <button
-        {...props}
-        disabled
-        className={`opacity-50 cursor-not-allowed ${className}`}
-        aria-disabled="true"
-        title={title}
-      >
-        {children}
-      </button>
+      <span className="inline-block" tabIndex={0}>
+        <button
+          {...props}
+          disabled
+          className={`opacity-50 cursor-not-allowed ${className}`}
+          aria-disabled="true"
+          title={title}
+        >
+          {children}
+        </button>
+      </span>
     </Tooltip>
   );
 }
