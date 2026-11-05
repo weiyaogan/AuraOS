@@ -55,7 +55,7 @@ export function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
 
   return (
     <aside
-      className={`bg-[#dce3db] flex flex-col px-3 py-4 min-h-0 transition-all duration-300 ease-out ${
+      className={`bg-[#dce3db] flex flex-col px-3 py-4 min-h-0 transition-all duration-300 ease-out relative ${
         isCollapsed ? 'w-16' : 'w-52'
       }`}
       role="navigation"
@@ -99,28 +99,22 @@ export function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
       </nav>
 
       {/* Collapse toggle handle */}
-      <div
-        className="absolute right-0 top-1/2 -translate-y-1/2 w-2 h-12 bg-[#cbd5cb] rounded-l-lg flex items-center justify-center cursor-pointer hover:bg-[#b8c8b9] transition-colors"
+      <button
+        type="button"
+        className="absolute right-0 top-1/2 -translate-y-1/2 w-2 h-12 bg-[#cbd5cb] rounded-l-lg flex items-center justify-center cursor-pointer hover:bg-[#b8c8b9] transition-colors focus:outline-none focus:ring-2 focus:ring-[#496957] focus:ring-offset-2 focus:ring-offset-[#dce3db] z-10"
         onClick={(e) => {
           e.stopPropagation();
           onToggleCollapse(!isCollapsed);
         }}
         aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onToggleCollapse(!isCollapsed);
-          }
-        }}
+        aria-expanded={!isCollapsed}
       >
         {isCollapsed ? (
           <ChevronRight className="w-4 h-4 text-[#40554a]" aria-hidden="true" />
         ) : (
           <ChevronLeft className="w-4 h-4 text-[#40554a]" aria-hidden="true" />
         )}
-      </div>
+      </button>
 
       {/* Bottom status */}
       <div className="flex items-center gap-2 pt-4 border-t border-[#d7dfd6] flex-shrink-0">

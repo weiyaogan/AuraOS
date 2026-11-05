@@ -69,6 +69,9 @@ export function TasksPage() {
     failed: mockTasks.filter(t => t.status === 'failed').length,
   }), []);
 
+  const isEmptyDirectory = mockTasks.length === 0 && !searchQuery;
+  const isSearchNoResults = mockTasks.length > 0 && filteredTasks.length === 0 && searchQuery;
+
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
@@ -165,8 +168,22 @@ export function TasksPage() {
           {filteredTasks.length === 0 && (
             <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
               <CheckSquare className="w-12 h-12 text-[#d7dfd6] mb-3" />
-              <p className="text-[#829087]">No tasks found</p>
-              <p className="text-[12px]">Try adjusting your filters or search</p>
+              {isSearchNoResults ? (
+                <>
+                  <p className="text-[#829087]">No tasks found</p>
+                  <p className="text-[12px]">No tasks match your search &ldquo;{searchQuery}&rdquo;</p>
+                </>
+              ) : isEmptyDirectory ? (
+                <>
+                  <p className="text-[#829087]">No tasks yet</p>
+                  <p className="text-[12px]">Tasks will appear here when task management is implemented</p>
+                </>
+              ) : (
+                <>
+                  <p className="text-[#829087]">No tasks found</p>
+                  <p className="text-[12px]">Try adjusting your filters or search</p>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -377,7 +394,7 @@ function TaskBoard({ tasks, onSelect }: { tasks: Task[]; onSelect: (task: Task) 
                   <TaskCard key={task.id} task={task} onClick={() => onSelect(task)} />
                 ))}
                 {statusTasks.length === 0 && (
-                  <div className="text-center py-8 text-[#829087] text-sm">Drop tasks here</div>
+                  <div className="text-center py-8 text-[#829087] text-sm">No tasks in this status</div>
                 )}
               </div>
             </div>

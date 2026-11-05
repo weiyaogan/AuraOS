@@ -15,7 +15,7 @@ interface FileItem {
 const mockFiles: FileItem[] = [];
 
 export function FilesPage() {
-  const [currentPath, setCurrentPath] = useState<string[]>(['Home']);
+  const [currentPath, setCurrentPath] = useState<string[]>([]);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
   const [sortBy, setSortBy] = useState<'name' | 'size' | 'modified'>('name');
   const [sortAsc, setSortAsc] = useState(true);
@@ -46,6 +46,9 @@ export function FilesPage() {
     });
     return files;
   }, [searchQuery, sortBy, sortAsc]);
+
+  const isEmptyDirectory = mockFiles.length === 0 && !searchQuery;
+  const isSearchNoResults = mockFiles.length > 0 && filteredFiles.length === 0 && searchQuery;
 
   const handleNavigate = (path: string[]) => setCurrentPath(path);
   const handleFileClick = (file: FileItem) => {
@@ -206,8 +209,22 @@ export function FilesPage() {
           {filteredFiles.length === 0 && (
             <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
               <FolderOpen className="w-12 h-12 text-[#d7dfd6] mb-3" />
-              <p className="text-[#829087]">No files found</p>
-              <p className="text-[12px]">Try adjusting your search or filter</p>
+              {isSearchNoResults ? (
+                <>
+                  <p className="text-[#829087]">No files found</p>
+                  <p className="text-[12px]">No files match your search &ldquo;{searchQuery}&rdquo;</p>
+                </>
+              ) : isEmptyDirectory ? (
+                <>
+                  <p className="text-[#829087]">No files yet</p>
+                  <p className="text-[12px]">Files and folders will appear here when filesystem access is implemented</p>
+                </>
+              ) : (
+                <>
+                  <p className="text-[#829087]">No files found</p>
+                  <p className="text-[12px]">Try adjusting your search or filter</p>
+                </>
+              )}
             </div>
           )}
         </div>

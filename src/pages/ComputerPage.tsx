@@ -59,12 +59,14 @@ export function ComputerPage() {
         </div>
 
         {/* Tab Content */}
-        <div className="flex-1 min-h-0">
-          <div className="h-full overflow-auto p-[17px_16px]">
-            {activeTab === 'overview' && <OverviewTab />}
-            {activeTab === 'apps' && <AppsTab />}
-            {activeTab === 'terminal' && <TerminalTab />}
-            {activeTab === 'resources' && <ResourcesTab />}
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <div className="h-full flex flex-col">
+            <div className="flex-1 overflow-auto p-[17px_16px]">
+              {activeTab === 'overview' && <OverviewTab />}
+              {activeTab === 'apps' && <AppsTab />}
+              {activeTab === 'terminal' && <TerminalTab />}
+              {activeTab === 'resources' && <ResourcesTab />}
+            </div>
           </div>
         </div>
       </div>
@@ -83,7 +85,7 @@ function OverviewTab() {
   ];
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 h-full">
+    <div className="max-w-4xl mx-auto space-y-6">
       {/* System Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz (sample data)" />
