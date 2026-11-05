@@ -1,6 +1,7 @@
 import { PageTransition } from '../components/PageTransition';
 import { FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, Grid, List, Upload, Download, Trash2, Copy, Plus, Filter } from 'lucide-react';
 import { useState, useMemo } from 'react';
+import { Tooltip, DisabledButton } from '../components/Tooltip';
 
 interface FileItem {
   id: string;
@@ -75,8 +76,17 @@ export function FilesPage() {
     });
   };
 
+  const toggleSelectAll = () => {
+    if (selectedFiles.size === filteredFiles.length) {
+      setSelectedFiles(new Set());
+    } else {
+      setSelectedFiles(new Set(filteredFiles.map(f => f.id)));
+    }
+  };
+
   const isSelected = (id: string) => selectedFiles.has(id);
   const anySelected = selectedFiles.size > 0;
+  const allSelected = selectedFiles.size === filteredFiles.length && filteredFiles.length > 0;
 
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
@@ -93,15 +103,21 @@ export function FilesPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Upload">
-              <Upload className="w-5 h-5" aria-hidden="true" />
-            </button>
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="New folder">
-              <Plus className="w-5 h-5" aria-hidden="true" />
-            </button>
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="More options">
-              <MoreVertical className="w-5 h-5" aria-hidden="true" />
-            </button>
+            <Tooltip content="Upload files will be available in Phase 4" position="top">
+              <DisabledButton aria-label="Upload" title="Upload files will be available in Phase 4">
+                <Upload className="w-5 h-5" aria-hidden="true" />
+              </DisabledButton>
+            </Tooltip>
+            <Tooltip content="Create new folder will be available in Phase 4" position="top">
+              <DisabledButton aria-label="New folder" title="Create new folder will be available in Phase 4">
+                <Plus className="w-5 h-5" aria-hidden="true" />
+              </DisabledButton>
+            </Tooltip>
+            <Tooltip content="More options will be available in Phase 4" position="top">
+              <DisabledButton aria-label="More options" title="More options will be available in Phase 4">
+                <MoreVertical className="w-5 h-5" aria-hidden="true" />
+              </DisabledButton>
+            </Tooltip>
           </div>
         </div>
 
@@ -149,7 +165,7 @@ export function FilesPage() {
           </div>
           <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
             <Filter className="w-4 h-4 text-[#7d8d82] px-2" aria-hidden="true" />
-            <select value={sortBy} onChange={(e) => setSortBy(e.target as any)} className="bg-transparent border-none outline-none text-sm text-[#2e4037] cursor-pointer">
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value as 'name' | 'size' | 'modified')} className="bg-transparent border-none outline-none text-sm text-[#2e4037] cursor-pointer">
               <option value="name">Name</option>
               <option value="size">Size</option>
               <option value="modified">Modified</option>
@@ -173,7 +189,11 @@ export function FilesPage() {
               <table className="w-full border-collapse">
                 <thead>
                   <tr className="bg-[#f5f6f2] border-b border-[#d7dfd6]">
-                    <th className="w-10 p-3 text-left"><input type="checkbox" className="w-4 h-4 accent-[#496957]" /></th>
+                    <th className="w-10 p-3 text-left">
+                      <Tooltip content={allSelected ? 'Deselect all' : 'Select all'} position="top">
+                        <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="w-4 h-4 accent-[#496957]" />
+                      </Tooltip>
+                    </th>
                     <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('name'); setSortAsc(!sortAsc); }}>
                       Name <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
                     </th>
@@ -209,15 +229,21 @@ export function FilesPage() {
           <div className="flex items-center justify-between px-[17px_16px] py-3 bg-[#496957]/5 border-t border-[#496957]/20 flex-shrink-0">
             <span className="text-sm text-[#496957] font-medium">{selectedFiles.size} item(s) selected</span>
             <div className="flex items-center gap-2">
-              <button className="px-3 py-1.5 text-sm font-medium text-[#496957] bg-white border border-[#496957] rounded-lg hover:bg-[#496957]/10 transition-colors">
-                <Copy className="w-3.5 h-3.5 inline mr-1" /> Copy
-              </button>
-              <button className="px-3 py-1.5 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors">
-                <Download className="w-3.5 h-3.5 inline mr-1" /> Download
-              </button>
-              <button className="px-3 py-1.5 text-sm font-medium text-[#e03e3e] bg-white border border-[#e03e3e]/30 rounded-lg hover:bg-[#e03e3e]/10 transition-colors">
-                <Trash2 className="w-3.5 h-3.5 inline mr-1" /> Delete
-              </button>
+              <Tooltip content="Copy selected items will be available in Phase 4" position="top">
+                <DisabledButton title="Copy selected items will be available in Phase 4">
+                  <Copy className="w-3.5 h-3.5 inline mr-1" /> Copy
+                </DisabledButton>
+              </Tooltip>
+              <Tooltip content="Download selected items will be available in Phase 4" position="top">
+                <DisabledButton title="Download selected items will be available in Phase 4">
+                  <Download className="w-3.5 h-3.5 inline mr-1" /> Download
+                </DisabledButton>
+              </Tooltip>
+              <Tooltip content="Delete selected items will be available in Phase 4" position="top">
+                <DisabledButton title="Delete selected items will be available in Phase 4">
+                  <Trash2 className="w-3.5 h-3.5 inline mr-1" /> Delete
+                </DisabledButton>
+              </Tooltip>
             </div>
           </div>
         )}
@@ -239,7 +265,9 @@ function FileCardGrid({ file, selected, onClick, onSelect }: { file: FileItem; s
           : 'border-transparent hover:border-[#496957]/30 hover:bg-[#f5f6f2]'
       }`}
     >
-      <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="absolute top-2 left-2 w-4 h-4 accent-[#496957] z-10" />
+      <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+        <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="absolute top-2 left-2 w-4 h-4 accent-[#496957] z-10" />
+      </Tooltip>
       <div className="flex flex-col items-center text-center h-full">
         <div className={`w-16 h-16 rounded-xl flex items-center justify-center mb-3 flex-shrink-0 ${
           isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
@@ -252,9 +280,11 @@ function FileCardGrid({ file, selected, onClick, onSelect }: { file: FileItem; s
       </div>
       {!selected && (
         <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors">
-            <CheckIcon className="w-4 h-4" />
-          </button>
+          <Tooltip content="Select" position="top">
+            <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors">
+              <CheckIcon className="w-4 h-4" />
+            </button>
+          </Tooltip>
         </div>
       )}
     </div>
@@ -268,7 +298,11 @@ function FileRow({ file, selected, onClick, onSelect }: { file: FileItem; select
   
   return (
     <tr className={`border-b border-[#d7dfd6]/50 hover:bg-[#f5f6f2] transition-colors ${selected ? 'bg-[#496957]/5' : ''}`}>
-      <td className="p-3"><input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="w-4 h-4 accent-[#496957]" /></td>
+      <td className="p-3">
+        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+          <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="w-4 h-4 accent-[#496957]" />
+        </Tooltip>
+      </td>
       <td className="px-3 py-3">
         <div onClick={onClick} className="flex items-center gap-3 cursor-pointer">
           <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
@@ -285,9 +319,11 @@ function FileRow({ file, selected, onClick, onSelect }: { file: FileItem; select
       <td className="px-3 py-3 text-right text-[#7d8d82] text-sm font-mono w-32">{file.size || '—'}</td>
       <td className="px-3 py-3 text-[#7d8d82] text-sm w-40">{file.modified}</td>
       <td className="p-3 text-right">
-        <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Select">
-          <CheckIcon className="w-4 h-4" />
-        </button>
+        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+          <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Select">
+            <CheckIcon className="w-4 h-4" />
+          </button>
+        </Tooltip>
       </td>
     </tr>
   );

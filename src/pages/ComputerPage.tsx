@@ -1,6 +1,7 @@
 import { PageTransition } from '../components/PageTransition';
 import { Cpu, HardDrive, MemoryStick, Wifi, Monitor, Thermometer, Activity, Settings, Play, Square, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
+import { Tooltip, DisabledButton } from '../components/Tooltip';
 
 export function ComputerPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources'>('overview');
@@ -27,12 +28,16 @@ export function ComputerPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Refresh">
-              <RefreshCw className="w-5 h-5" aria-hidden="true" />
-            </button>
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Settings">
-              <Settings className="w-5 h-5" aria-hidden="true" />
-            </button>
+            <Tooltip content="Refresh system information will be available in Phase 4" position="top">
+              <DisabledButton aria-label="Refresh" title="Refresh system information will be available in Phase 4">
+                <RefreshCw className="w-5 h-5" aria-hidden="true" />
+              </DisabledButton>
+            </Tooltip>
+            <Tooltip content="System settings will be available in Phase 4" position="top">
+              <DisabledButton aria-label="Settings" title="System settings will be available in Phase 4">
+                <Settings className="w-5 h-5" aria-hidden="true" />
+              </DisabledButton>
+            </Tooltip>
           </div>
         </div>
 
@@ -81,16 +86,16 @@ function OverviewTab() {
     <div className="max-w-4xl mx-auto space-y-6">
       {/* System Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz" />
-        <InfoCard icon={<MemoryStick className="w-5 h-5" />} label="Memory" value="32 GB DDR4" detail="2x16 GB • 3200 MHz • 12% used" />
-        <InfoCard icon={<HardDrive className="w-5 h-5" />} label="Storage" value="1 TB NVMe SSD" detail="847 GB free • 153 GB used" />
-        <InfoCard icon={<Wifi className="w-5 h-5" />} label="Network" value="Connected" detail="eth0: 1 Gbps • WiFi: 866 Mbps" />
+        <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz (sample data)" />
+        <InfoCard icon={<MemoryStick className="w-5 h-5" />} label="Memory" value="32 GB DDR4" detail="2x16 GB • 3200 MHz • 12% used (sample data)" />
+        <InfoCard icon={<HardDrive className="w-5 h-5" />} label="Storage" value="1 TB NVMe SSD" detail="847 GB free • 153 GB used (sample data)" />
+        <InfoCard icon={<Wifi className="w-5 h-5" />} label="Network" value="Connected" detail="eth0: 1 Gbps • WiFi: 866 Mbps (sample data)" />
       </div>
 
       {/* System Information */}
       <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">System Information</h3>
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">System Information (Sample Data)</h3>
         </div>
         <div className="divide-y divide-[#d7dfd6]">
           {systemInfo.map((item) => (
@@ -113,10 +118,30 @@ function OverviewTab() {
           <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Quick Actions</h3>
         </div>
         <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <ActionButton icon={<Play className="w-4 h-4" />} label="Launch Terminal" variant="primary" />
-          <ActionButton icon={<Activity className="w-4 h-4" />} label="Resource Monitor" variant="secondary" />
-          <ActionButton icon={<Square className="w-4 h-4" />} label="App Manager" variant="secondary" />
-          <ActionButton icon={<Settings className="w-4 h-4" />} label="System Settings" variant="secondary" />
+          <Tooltip content="Launch terminal will be available in Phase 4" position="top">
+            <DisabledButton title="Launch terminal will be available in Phase 4">
+              <Play className="w-4 h-4" />
+              Launch Terminal
+            </DisabledButton>
+          </Tooltip>
+          <Tooltip content="Resource monitor will be available in Phase 4" position="top">
+            <DisabledButton title="Resource monitor will be available in Phase 4">
+              <Activity className="w-4 h-4" />
+              Resource Monitor
+            </DisabledButton>
+          </Tooltip>
+          <Tooltip content="App manager will be available in Phase 4" position="top">
+            <DisabledButton title="App manager will be available in Phase 4">
+              <Square className="w-4 h-4" />
+              App Manager
+            </DisabledButton>
+          </Tooltip>
+          <Tooltip content="System settings will be available in Phase 4" position="top">
+            <DisabledButton title="System settings will be available in Phase 4">
+              <Settings className="w-4 h-4" />
+              System Settings
+            </DisabledButton>
+          </Tooltip>
         </div>
       </div>
     </div>
@@ -136,7 +161,7 @@ function AppsTab() {
   return (
     <div className="max-w-4xl mx-auto">
       <div className="flex items-center justify-between mb-6">
-        <h3 className="text-[14px] font-semibold text-[#2e4037]">Installed Applications</h3>
+        <h3 className="text-[14px] font-semibold text-[#2e4037]">Installed Applications (Sample Data)</h3>
         <div className="flex items-center gap-2">
           <input type="text" placeholder="Search apps..." className="px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] placeholder-[#7d8d82] w-64" />
         </div>
@@ -166,8 +191,12 @@ function TerminalTab() {
             <span className="text-[12px] text-[#7d8d82] font-mono">terminal@auraos:~$</span>
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" title="New Tab">+</button>
-            <button className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" title="Split">⧉</button>
+            <Tooltip content="New tab will be available in Phase 4" position="top">
+              <DisabledButton title="New tab will be available in Phase 4">+</DisabledButton>
+            </Tooltip>
+            <Tooltip content="Split pane will be available in Phase 4" position="top">
+              <DisabledButton title="Split pane will be available in Phase 4">⧉</DisabledButton>
+            </Tooltip>
           </div>
         </div>
         <div className="p-4 font-mono text-[13px] bg-[#1e1e20] text-[#e1e1e3] h-[400px] overflow-y-auto">
@@ -179,7 +208,7 @@ function TerminalTab() {
           <div className="text-[#496957] mb-2">➜  ~ _</div>
           <div className="flex items-center gap-2">
             <span className="text-[#496957]">➜  ~ </span>
-            <input type="text" className="flex-1 bg-transparent border-none outline-none text-[#e1e1e3] font-mono text-[13px]" placeholder="Type a command..." />
+            <input type="text" className="flex-1 bg-transparent border-none outline-none text-[#e1e1e3] font-mono text-[13px]" placeholder="Type a command..." disabled title="Terminal functionality will be implemented in Phase 4" />
           </div>
         </div>
       </div>
@@ -202,6 +231,7 @@ function ResourcesTab() {
 
   return (
     <div className="max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <p className="col-span-full text-sm text-[#7d8d82] text-center">Resource monitoring (sample data) - live data in Phase 4</p>
       {resources.map((resource) => (
         <ResourceCard key={resource.label} {...resource} />
       ))}
@@ -223,19 +253,6 @@ function InfoCard({ icon, label, value, detail }: { icon: React.ReactNode; label
         </div>
       </div>
     </div>
-  );
-}
-
-function ActionButton({ icon, label, variant }: { icon: React.ReactNode; label: string; variant: 'primary' | 'secondary' }) {
-  return (
-    <button className={`flex items-center justify-center gap-2 px-4 py-3 rounded-lg font-medium text-sm transition-colors ${
-      variant === 'primary'
-        ? 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
-        : 'bg-[#f5f6f2] text-[#2e4037] border border-[#d7dfd6] hover:bg-[#d7dfd6]'
-    }`}>
-      {icon}
-      {label}
-    </button>
   );
 }
 
@@ -265,16 +282,20 @@ function AppCard({ app }: { app: { name: string; category: string; status: strin
         </span>
       </div>
       <div className="mt-3 flex gap-2">
-        <button className={`flex-1 py-2 px-3 rounded-lg text-[11px] font-medium transition-colors ${
-          isRunning
-            ? 'bg-[#e0dfa0]/20 text-[#bdbd5f] hover:bg-[#e0dfa0]/30'
-            : 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
-        }`}>
-          {isRunning ? 'Stop' : 'Launch'}
-        </button>
-        <button className="px-3 py-2 rounded-lg text-[11px] font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors">
-          Details
-        </button>
+        <Tooltip content={isRunning ? 'Stop application will be available in Phase 4' : 'Launch application will be available in Phase 4'} position="top">
+          <button className={`flex-1 py-2 px-3 rounded-lg text-[11px] font-medium transition-colors opacity-50 cursor-not-allowed ${
+            isRunning
+              ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]'
+              : 'bg-[#496957] text-white'
+          }`} disabled aria-disabled="true">
+            {isRunning ? 'Stop' : 'Launch'}
+          </button>
+        </Tooltip>
+        <Tooltip content="App details will be available in Phase 4" position="top">
+          <button className="px-3 py-2 rounded-lg text-[11px] font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors opacity-50 cursor-not-allowed" disabled aria-disabled="true">
+            Details
+          </button>
+        </Tooltip>
       </div>
     </div>
   );
@@ -291,7 +312,7 @@ function ResourceCard({ label, value, icon: Icon, color, progress }: { label: st
           <p className="text-[20px] font-bold text-[#2e4037]" style={{ color }}>{value}</p>
         </div>
       </div>
-      <p className="text-[12px] text-[#7d8d82] mb-3">{label}</p>
+      <p className="text-[12px] text-[#7d8d82] mb-3">{label} (sample)</p>
       <div className="h-2 bg-[#d7dfd6] rounded-full overflow-hidden">
         <div className="h-full rounded-full transition-all duration-500" style={{ width: `${progress}%`, backgroundColor: color }} />
       </div>
@@ -312,7 +333,7 @@ function FolderIcon({ className, style, ...props }: { className?: string; style?
   return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>;
 }
 function SettingsIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2-2h.09a1.65 1.65 0 0 0 1.51 1z"/></svg>;
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>;
 }
 function CalculatorIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
   return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="16" y1="10" x2="16" y2="14"/><line x1="12" y1="14" x2="12" y2="18"/></svg>;

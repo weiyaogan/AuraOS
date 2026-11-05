@@ -1,6 +1,7 @@
 import { PageTransition } from '../components/PageTransition';
-import { CheckSquare, Plus, Calendar, Clock, AlertTriangle, ArrowUpDown, Search, Settings, Play, Pause, Flag, X, MoreVertical } from 'lucide-react';
+import { CheckSquare, Plus, Calendar, Clock, AlertTriangle, ArrowUpDown, Search, Settings, Play, Pause, Flag, X, MoreVertical, List as ListIcon, Grid as GridIcon } from 'lucide-react';
 import { useState, useMemo } from 'react';
+import { Tooltip, DisabledButton } from '../components/Tooltip';
 
 interface Task {
   id: string;
@@ -91,13 +92,17 @@ export function TasksPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Settings">
-              <Settings className="w-5 h-5" aria-hidden="true" />
-            </button>
-            <button className="px-4 py-2 rounded-lg bg-[#496957] text-white text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-2" aria-label="New task">
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              New Task
-            </button>
+            <Tooltip content="Task settings will be available in Phase 3" position="top">
+              <DisabledButton aria-label="Settings" title="Task settings will be available in Phase 3">
+                <Settings className="w-5 h-5" aria-hidden="true" />
+              </DisabledButton>
+            </Tooltip>
+            <Tooltip content="Create new task will be available in Phase 3" position="top">
+              <button className="px-4 py-2 rounded-lg bg-[#496957] text-white text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-2" aria-label="New task" disabled>
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                New Task
+              </button>
+            </Tooltip>
           </div>
         </div>
 
@@ -141,10 +146,10 @@ export function TasksPage() {
           </div>
           <div className="flex items-center gap-2 ml-auto">
             <button onClick={() => setViewMode('list')} className={`p-2 rounded transition-colors ${viewMode === 'list' ? 'bg-white text-[#496957] shadow-sm border border-[#d7dfd6]' : 'text-[#7d8d82] hover:text-[#2e4037] bg-transparent'}`} aria-label="List view">
-              <List className="w-4 h-4" aria-hidden="true" />
+              <ListIcon className="w-4 h-4" aria-hidden="true" />
             </button>
             <button onClick={() => setViewMode('board')} className={`p-2 rounded transition-colors ${viewMode === 'board' ? 'bg-white text-[#496957] shadow-sm border border-[#d7dfd6]' : 'text-[#7d8d82] hover:text-[#2e4037] bg-transparent'}`} aria-label="Board view">
-              <Grid className="w-4 h-4" aria-hidden="true" />
+              <GridIcon className="w-4 h-4" aria-hidden="true" />
             </button>
             <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
               <ArrowUpDown className="w-4 h-4 text-[#7d8d82] px-2" aria-hidden="true" />
@@ -267,7 +272,11 @@ function TaskRow({ task, onClick }: { task: Task; onClick: () => void }) {
       </td>
       <td className="px-3 py-3 text-[#7d8d82] text-sm">{task.createdAt.toLocaleDateString()}</td>
       <td className="p-3 text-right">
-        <MoreVertical className="w-4 h-4 text-[#7d8d82] hover:text-[#2e4037]" aria-hidden="true" />
+        <Tooltip content="Task options will be available in Phase 3" position="top">
+          <DisabledButton aria-label="More options" title="Task options will be available in Phase 3">
+            <MoreVertical className="w-4 h-4" aria-hidden="true" />
+          </DisabledButton>
+        </Tooltip>
       </td>
     </tr>
   );
@@ -318,7 +327,11 @@ function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
         <span className="px-2 py-0.5 rounded-full text-[10px] font-medium text-white" style={{ backgroundColor: priority.color }}>
           {priority.label}
         </span>
-        <MoreVertical className="w-4 h-4 text-[#7d8d82] opacity-0 group-hover:opacity-100" aria-hidden="true" />
+        <Tooltip content="Task options will be available in Phase 3" position="top">
+          <DisabledButton aria-label="More options" title="Task options will be available in Phase 3">
+            <MoreVertical className="w-4 h-4" aria-hidden="true" />
+          </DisabledButton>
+        </Tooltip>
       </div>
       <p className="font-medium text-[#2e4037] text-sm mb-1">{task.title}</p>
       <p className="text-[11px] text-[#7d8d82] mb-2 line-clamp-2">{task.description}</p>
@@ -402,14 +415,18 @@ function TaskDetailModal({ task, onClose }: { task: Task; onClose: () => void })
               Close
             </button>
             {task.status === 'running' && (
-              <button className="px-4 py-2 text-sm font-medium text-[#e0dfa0] bg-white border border-[#e0dfa0] rounded-lg hover:bg-[#e0dfa0]/10 transition-colors flex items-center gap-1.5">
-                <Pause className="w-4 h-4" /> Pause
-              </button>
+              <Tooltip content="Pause task will be available in Phase 3" position="top">
+                <DisabledButton title="Pause task will be available in Phase 3">
+                  <Pause className="w-4 h-4" /> Pause
+                </DisabledButton>
+              </Tooltip>
             )}
             {task.status === 'pending' && (
-              <button className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors flex items-center gap-1.5">
-                <Play className="w-4 h-4" /> Start
-              </button>
+              <Tooltip content="Start task will be available in Phase 3" position="top">
+                <DisabledButton title="Start task will be available in Phase 3">
+                  <Play className="w-4 h-4" /> Start
+                </DisabledButton>
+              </Tooltip>
             )}
           </div>
         </div>
@@ -437,12 +454,6 @@ function UserIcon({ className }: { className?: string }) {
 }
 function Activity({ className }: { className?: string }) {
   return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>;
-}
-function List({ className }: { className?: string }) {
-  return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>;
-}
-function Grid({ className }: { className?: string }) {
-  return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>;
 }
 function priorityOrder(p: Task['priority']): number {
   const order = { critical: 0, high: 1, medium: 2, low: 3 };

@@ -1,6 +1,7 @@
 import { PageTransition } from '../components/PageTransition';
 import { Send, Mic, Paperclip, Image, Sparkles, MoreVertical, ChevronDown } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
+import { Tooltip, DisabledButton as DisabledBtn } from '../components/Tooltip';
 
 export function ChatPage() {
   const [messages, setMessages] = useState<Message[]>(initialMessages);
@@ -27,7 +28,7 @@ export function ChatPage() {
     setMessages(prev => [...prev, newMessage]);
     setInputValue('');
     
-    // Simulate AI response (visual only)
+    // Simulate AI response (visual only - Phase 3)
     setTimeout(() => {
       const aiResponse: Message = {
         id: (Date.now() + 1).toString(),
@@ -67,9 +68,11 @@ export function ChatPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="More options">
-              <MoreVertical className="w-5 h-5" aria-hidden="true" />
-            </button>
+            <Tooltip content="Chat options will be available in Phase 3" position="top">
+              <DisabledBtn aria-label="More options" title="Chat options will be available in Phase 3">
+                <MoreVertical className="w-5 h-5" aria-hidden="true" />
+              </DisabledBtn>
+            </Tooltip>
           </div>
         </div>
 
@@ -84,11 +87,13 @@ export function ChatPage() {
         {/* Input Area */}
         <form onSubmit={handleSubmit} className="flex-shrink-0 p-[17px_16px] bg-white border-t border-[#d7dfd6]">
           <div className="relative flex items-end gap-2 max-w-4xl mx-auto">
-            <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0">
-              <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
-              <span className="text-sm font-medium text-[#2e4037]">Auto</span>
-              <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
-            </div>
+            <Tooltip content="Model selection will be available in Phase 3" position="top">
+              <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed">
+                <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
+                <span className="text-sm font-medium text-[#2e4037]">Auto</span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
+              </div>
+            </Tooltip>
             
             <div className="flex-1 relative">
               <textarea
@@ -106,15 +111,21 @@ export function ChatPage() {
             </div>
             
             <div className="flex items-center gap-1">
-              <button type="button" className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Attach file">
-                <Paperclip className="w-5 h-5" aria-hidden="true" />
-              </button>
-              <button type="button" className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Add image">
-                <Image className="w-5 h-5" aria-hidden="true" />
-              </button>
-              <button type="button" className="p-2 rounded-lg text-[#7d8d82] hover:text-[#496957] hover:bg-[#496957]/10 transition-colors" aria-label="Voice input">
-                <Mic className="w-5 h-5" aria-hidden="true" />
-              </button>
+              <Tooltip content="File attachment will be available in Phase 3" position="top">
+                <DisabledBtn aria-label="Attach file" title="File attachment will be available in Phase 3">
+                  <Paperclip className="w-5 h-5" aria-hidden="true" />
+                </DisabledBtn>
+              </Tooltip>
+              <Tooltip content="Image attachment will be available in Phase 3" position="top">
+                <DisabledBtn aria-label="Add image" title="Image attachment will be available in Phase 3">
+                  <Image className="w-5 h-5" aria-hidden="true" />
+                </DisabledBtn>
+              </Tooltip>
+              <Tooltip content="Voice input will be available in Phase 3" position="top">
+                <DisabledBtn aria-label="Voice input" title="Voice input will be available in Phase 3">
+                  <Mic className="w-5 h-5" aria-hidden="true" />
+                </DisabledBtn>
+              </Tooltip>
               <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue.trim() || isComposing} aria-label="Send message">
                 <Send className="w-5 h-5" aria-hidden="true" />
               </button>

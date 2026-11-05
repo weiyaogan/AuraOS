@@ -1,5 +1,6 @@
 import { AuraCore } from '../components/AuraCore';
 import { useNavigation } from '../context/NavigationContext';
+import { Tooltip, DisabledButton as DisabledBtn } from '../components/Tooltip';
 
 export function HomePage() {
   const { navigate } = useNavigation();
@@ -52,7 +53,11 @@ export function HomePage() {
       {/* Quick Access */}
       <div className="quick-head flex items-center justify-between mb-4 mt-6 flex-shrink-0">
         <strong className="text-[14px] text-[#242b28]">QUICK ACCESS</strong>
-        <span className="view-all text-[#89958c] text-[10px] cursor-pointer hover:text-[#496957]">VIEW ALL →</span>
+        <Tooltip content="View all capabilities will be available in Phase 3" position="top">
+          <DisabledBtn className="text-[#89958c] text-[10px] cursor-pointer hover:text-[#496957]" title="View all capabilities will be available in Phase 3">
+            VIEW ALL →
+          </DisabledBtn>
+        </Tooltip>
       </div>
 
       <section className="quick-grid grid gap-4 flex-shrink-0" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} aria-label="Quick access">

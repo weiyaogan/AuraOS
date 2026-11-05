@@ -1,6 +1,7 @@
 import { PageTransition } from '../components/PageTransition';
-import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw, Trash2, Download, Upload } from 'lucide-react';
-import { useState } from 'react';
+import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { Tooltip } from '../components/Tooltip';
 
 interface SettingSection {
   id: string;
@@ -9,42 +10,105 @@ interface SettingSection {
   component: React.ReactNode;
 }
 
+const DEFAULT_SETTINGS = {
+  // General
+  language: 'en',
+  autoStart: true,
+  checkUpdates: true,
+  telemetry: false,
+  confirmClose: true,
+  minimizeToTray: true,
+  // Appearance
+  theme: 'system' as 'light' | 'dark' | 'system',
+  accentColor: 'sage',
+  fontSize: 'medium',
+  compactMode: false,
+  animations: true,
+  // Notifications
+  desktopNotifications: true,
+  soundNotifications: false,
+  notificationDuration: '10',
+  quietHours: true,
+  quietStart: '22:00',
+  quietEnd: '08:00',
+  // Privacy
+  localFirst: true,
+  dataCollection: false,
+  crashReports: true,
+  historyRetention: 30,
+  conversationHistory: true,
+  // Permissions
+  microphoneAccess: true,
+  screenRecording: false,
+  fileSystemAccess: true,
+  // Storage
+  dataPath: '/home/user/.auraos',
+  maxCacheSize: 2,
+  autoBackup: true,
+  backupInterval: 24,
+  backupLocation: '/home/user/.auraos/backups',
+  // Advanced
+  developerMode: false,
+  logLevel: 'info',
+  showDebugPanel: false,
+  hardwareAcceleration: true,
+  maxConcurrentTasks: 4,
+  memoryLimit: '8',
+  // Network
+  proxySettings: '',
+  offlineMode: false,
+};
+
+type Settings = typeof DEFAULT_SETTINGS;
+
+function loadSettings(): Settings {
+  try {
+    const stored = localStorage.getItem('auraos-settings');
+    if (stored) {
+      return { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+    }
+  } catch {}
+  return DEFAULT_SETTINGS;
+}
+
+function saveSettings(settings: Settings) {
+  try {
+    localStorage.setItem('auraos-settings', JSON.stringify(settings));
+  } catch {}
+}
+
 export function SettingsPage() {
   const [activeSection, setActiveSection] = useState<'general' | 'appearance' | 'notifications' | 'privacy' | 'storage' | 'advanced'>('general');
-  const [settings, setSettings] = useState({
-    // General
-    language: 'en',
-    autoStart: true,
-    checkUpdates: true,
-    telemetry: false,
-    // Appearance
-    theme: 'system' as 'light' | 'dark' | 'system',
-    accentColor: 'sage',
-    fontSize: 'medium',
-    compactMode: false,
-    animations: true,
-    // Notifications
-    desktopNotifications: true,
-    soundNotifications: false,
-    quietHours: true,
-    quietStart: '22:00',
-    quietEnd: '08:00',
-    // Privacy
-    localFirst: true,
-    dataCollection: false,
-    crashReports: true,
-    historyRetention: 30,
-    // Storage
-    dataPath: '/home/user/.auraos',
-    maxCacheSize: 2,
-    autoBackup: true,
-    backupInterval: 24,
-    // Advanced
-    developerMode: false,
-    logLevel: 'info',
-    hardwareAcceleration: true,
-    maxConcurrentTasks: 4,
-  });
+  const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [resetConfirm, setResetConfirm] = useState(false);
+
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  const handleChange = useCallback((key: string, value: any) => {
+    setSettings(prev => ({ ...prev, [key]: value }));
+  }, []);
+
+  const handleSave = useCallback(async () => {
+    setSaveStatus('saving');
+    try {
+      saveSettings(settings);
+      setSaveStatus('saved');
+      setTimeout(() => setSaveStatus('idle'), 2000);
+    } catch {
+      setSaveStatus('error');
+      setTimeout(() => setSaveStatus('idle'), 2000);
+    }
+  }, [settings]);
+
+  const handleReset = () => {
+    setSettings(DEFAULT_SETTINGS);
+    localStorage.removeItem('auraos-settings');
+    setSaveStatus('saved');
+    setTimeout(() => setSaveStatus('idle'), 2000);
+  };
 
   const sections: SettingSection[] = [
     { id: 'general', label: 'General', icon: SettingsIcon, component: <GeneralSettings settings={settings} onChange={handleChange} /> },
@@ -54,10 +118,6 @@ export function SettingsPage() {
     { id: 'storage', label: 'Storage', icon: HardDrive, component: <StorageSettings settings={settings} onChange={handleChange} /> },
     { id: 'advanced', label: 'Advanced', icon: Cpu, component: <AdvancedSettings settings={settings} onChange={handleChange} /> },
   ];
-
-  function handleChange(key: string, value: any) {
-    setSettings(prev => ({ ...prev, [key]: value }));
-  }
 
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
@@ -74,15 +134,51 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button className="px-4 py-2 rounded-lg text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors" onClick={() => { /* Reset */ }}>
-              <RefreshCw className="w-4 h-4 inline mr-1" /> Reset
-            </button>
-            <button className="px-4 py-2 rounded-lg bg-[#496957] text-white text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-2" onClick={() => { /* Save */ }}>
-              <Save className="w-4 h-4" aria-hidden="true" />
-              Save Changes
-            </button>
+            <Tooltip content="Reset all settings to defaults" position="top">
+              <button
+                className="px-4 py-2 rounded-lg text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors flex items-center gap-2"
+                onClick={() => setResetConfirm(true)}
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                Reset
+              </button>
+            </Tooltip>
+            <Tooltip content={saveStatus === 'saved' ? 'Settings saved' : saveStatus === 'saving' ? 'Saving...' : 'Save current settings'} position="top">
+              <button
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
+                  saveStatus === 'saving'
+                    ? 'bg-[#d7dfd6] text-[#7d8d82] cursor-wait'
+                    : saveStatus === 'saved'
+                    ? 'bg-[#10b981] text-white'
+                    : 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
+                }`}
+                onClick={handleSave}
+                disabled={saveStatus === 'saving'}
+              >
+                <Save className="w-4 h-4" aria-hidden="true" />
+                {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : 'Save Changes'}
+              </button>
+            </Tooltip>
           </div>
         </div>
+
+        {/* Reset Confirmation Modal */}
+        {resetConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4" onClick={() => setResetConfirm(false)}>
+            <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6" onClick={e => e.stopPropagation()}>
+              <h3 className="text-lg font-semibold text-[#2e4037] mb-2">Reset all settings?</h3>
+              <p className="text-[#7d8d82] mb-6">This will restore all settings to their default values. This action cannot be undone.</p>
+              <div className="flex justify-end gap-3">
+                <button onClick={() => setResetConfirm(false)} className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors">
+                  Cancel
+                </button>
+                <button onClick={() => { handleReset(); setResetConfirm(false); }} className="px-4 py-2 text-sm font-medium text-white bg-[#ef4444] rounded-lg hover:bg-[#dc2626] transition-colors">
+                  Reset All
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Settings Layout */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -128,6 +224,54 @@ export function SettingsPage() {
   );
 }
 
+interface SettingSection {
+  id: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  component: React.ReactNode;
+}
+
+function SettingsSection({ children }: { children: React.ReactNode }) {
+  return <div className="space-y-6">{children}</div>;
+}
+
+function SettingGroup({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <h4 className="text-[11px] font-semibold text-[#7d8d82] uppercase tracking-wider mb-4">{title}</h4>
+      <div className="space-y-3">{children}</div>
+    </div>
+  );
+}
+
+function SettingItem({ label, description, children }: { label: string; description: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-2">
+      <div className="flex-1 min-w-0">
+        <label className="block text-sm font-medium text-[#2e4037]">{label}</label>
+        {description && <p className="text-[12px] text-[#7d8d82] mt-0.5">{description}</p>}
+      </div>
+      <div className="flex-shrink-0">{children}</div>
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
+  return (
+    <button
+      onClick={() => !disabled && onChange(!checked)}
+      disabled={disabled}
+      className={`relative w-11 h-6 rounded-full transition-colors flex items-center px-1 ${
+        checked ? 'bg-[#496957]' : 'bg-[#d7dfd6]'
+      } ${disabled ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-80'}`}
+      aria-pressed={checked}
+      aria-label={checked ? 'On' : 'Off'}
+    >
+      <span className="w-4 h-4 rounded-full bg-white shadow-sm transition-transform" style={{ transform: checked ? 'translateX(5px)' : 'translateX(0)' }} />
+    </button>
+  );
+}
+
 function GeneralSettings({ settings, onChange }: { settings: any; onChange: (key: string, value: any) => void }) {
   return (
     <SettingsSection>
@@ -155,10 +299,10 @@ function GeneralSettings({ settings, onChange }: { settings: any; onChange: (key
 
       <SettingGroup title="Behavior">
         <SettingItem label="Confirm before closing" description="Ask for confirmation when closing the app">
-          <Toggle checked={true} onChange={() => {}} />
+          <Toggle checked={settings.confirmClose} onChange={(v) => onChange('confirmClose', v)} />
         </SettingItem>
         <SettingItem label="Minimize to tray" description="Keep running in background when window closed">
-          <Toggle checked={true} onChange={() => {}} />
+          <Toggle checked={settings.minimizeToTray} onChange={(v) => onChange('minimizeToTray', v)} />
         </SettingItem>
       </SettingGroup>
     </SettingsSection>
@@ -233,7 +377,7 @@ function NotificationSettings({ settings, onChange }: { settings: any; onChange:
           <Toggle checked={settings.soundNotifications} onChange={(v) => onChange('soundNotifications', v)} disabled={!settings.desktopNotifications} />
         </SettingItem>
         <SettingItem label="Notification duration" description="How long notifications stay visible">
-          <select className="w-48 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] cursor-pointer">
+          <select value={settings.notificationDuration} onChange={(e) => onChange('notificationDuration', e.target.value)} className="w-48 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] cursor-pointer">
             <option value="5">5 seconds</option>
             <option value="10">10 seconds</option>
             <option value="30">30 seconds</option>
@@ -257,9 +401,15 @@ function NotificationSettings({ settings, onChange }: { settings: any; onChange:
       </SettingGroup>
 
       <SettingGroup title="Notification Types">
-        {['Task completed', 'Task failed', 'System updates', 'Security alerts', 'Backup status'].map((type) => (
-          <SettingItem key={type} label={type} description="">
-            <Toggle checked={true} onChange={() => {}} />
+        {[
+          { id: 'taskCompleted', label: 'Task completed', defaultChecked: true },
+          { id: 'taskFailed', label: 'Task failed', defaultChecked: true },
+          { id: 'systemUpdates', label: 'System updates', defaultChecked: true },
+          { id: 'securityAlerts', label: 'Security alerts', defaultChecked: true },
+          { id: 'backupStatus', label: 'Backup status', defaultChecked: true },
+        ].map((type) => (
+          <SettingItem key={type.id} label={type.label} description="">
+            <input type="checkbox" checked={true} onChange={() => {}} disabled className="w-4 h-4 accent-[#496957]" title="Notification type toggles will be implemented in Phase 3" />
           </SettingItem>
         ))}
       </SettingGroup>
@@ -287,7 +437,7 @@ function PrivacySettings({ settings, onChange }: { settings: any; onChange: (key
 
       <SettingGroup title="History & Retention">
         <SettingItem label="Conversation history" description="Keep chat history for context">
-          <Toggle checked={true} onChange={() => {}} />
+          <Toggle checked={settings.conversationHistory} onChange={(v) => onChange('conversationHistory', v)} />
         </SettingItem>
         <SettingItem label="Retention period" description="Days to keep history before auto-deletion">
           <select value={settings.historyRetention} onChange={(e) => onChange('historyRetention', parseInt(e.target.value))} className="w-48 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] cursor-pointer">
@@ -299,21 +449,19 @@ function PrivacySettings({ settings, onChange }: { settings: any; onChange: (key
           </select>
         </SettingItem>
         <SettingItem label="Clear all history" description="Permanently delete all conversation history">
-          <button className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors flex items-center gap-1.5">
-            <Trash2 className="w-4 h-4" /> Clear History
-          </button>
+          <input type="button" className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors" value="Clear History" disabled title="Clear history will be implemented in Phase 3" />
         </SettingItem>
       </SettingGroup>
 
       <SettingGroup title="Permissions">
         <SettingItem label="Microphone access" description="Allow voice input">
-          <Toggle checked={true} onChange={() => {}} />
+          <Toggle checked={settings.microphoneAccess} onChange={(v) => onChange('microphoneAccess', v)} />
         </SettingItem>
         <SettingItem label="Screen recording" description="Allow screen awareness for context">
-          <Toggle checked={false} onChange={() => {}} />
+          <Toggle checked={settings.screenRecording} onChange={(v) => onChange('screenRecording', v)} />
         </SettingItem>
         <SettingItem label="File system access" description="Allow reading and writing files">
-          <Toggle checked={true} onChange={() => {}} />
+          <Toggle checked={settings.fileSystemAccess} onChange={(v) => onChange('fileSystemAccess', v)} />
         </SettingItem>
       </SettingGroup>
     </SettingsSection>
@@ -327,7 +475,9 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
         <SettingItem label="Data directory" description="Where AuraOS stores its data">
           <div className="flex items-center gap-2">
             <input type="text" value={settings.dataPath} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono" />
-            <button className="px-3 py-1.5 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors">Change</button>
+            <button className="px-3 py-1.5 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors" disabled title="Changing data directory will be implemented in Phase 4">
+              Change
+            </button>
           </div>
         </SettingItem>
         <SettingItem label="Current usage" description="Disk space used by AuraOS">
@@ -348,9 +498,7 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
           </div>
         </SettingItem>
         <SettingItem label="Clear cache now" description="Remove all cached data">
-          <button className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors flex items-center gap-1.5">
-            <Trash2 className="w-4 h-4" /> Clear Cache
-          </button>
+          <input type="button" className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors" value="Clear Cache" disabled title="Clear cache functionality will be implemented in Phase 4" />
         </SettingItem>
       </SettingGroup>
 
@@ -369,14 +517,14 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
           </SettingItem>
         </div>
         <SettingItem label="Backup location" description="Where to store backups">
-          <input type="text" value="/home/user/.auraos/backups" readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono max-w-md" />
+          <input type="text" value={settings.backupLocation} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono max-w-md" />
         </SettingItem>
         <div className="flex gap-3">
-          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5">
-            <Download className="w-4 h-4" /> Export Backup
+          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5" disabled title="Export backup functionality will be implemented in Phase 4">
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export Backup
           </button>
-          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5">
-            <Upload className="w-4 h-4" /> Import Backup
+          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5" disabled title="Import backup functionality will be implemented in Phase 4">
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Import Backup
           </button>
         </div>
       </SettingGroup>
@@ -401,7 +549,7 @@ function AdvancedSettings({ settings, onChange }: { settings: any; onChange: (ke
             </select>
           </SettingItem>
           <SettingItem label="Show debug panel" description="">
-            <Toggle checked={false} onChange={() => {}} />
+            <Toggle checked={settings.showDebugPanel} onChange={(v) => onChange('showDebugPanel', v)} disabled={!settings.developerMode} />
           </SettingItem>
         </div>
       </SettingGroup>
@@ -417,7 +565,7 @@ function AdvancedSettings({ settings, onChange }: { settings: any; onChange: (ke
           </div>
         </SettingItem>
         <SettingItem label="Memory limit" description="Maximum RAM for AuraOS processes">
-          <select className="w-48 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] cursor-pointer">
+          <select value={settings.memoryLimit} onChange={(e) => onChange('memoryLimit', e.target.value)} className="w-48 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] cursor-pointer">
             <option value="2">2 GB</option>
             <option value="4">4 GB</option>
             <option value="8">8 GB</option>
@@ -429,72 +577,25 @@ function AdvancedSettings({ settings, onChange }: { settings: any; onChange: (ke
 
       <SettingGroup title="Network">
         <SettingItem label="Proxy settings" description="Configure network proxy">
-          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors">Configure</button>
+          <input type="button" className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors" value="Configure" disabled title="Proxy configuration will be implemented in Phase 4" />
         </SettingItem>
         <SettingItem label="Offline mode" description="Disable all network connections">
-          <Toggle checked={false} onChange={() => {}} />
+          <Toggle checked={settings.offlineMode} onChange={(v) => onChange('offlineMode', v)} />
         </SettingItem>
       </SettingGroup>
 
       <SettingGroup title="Reset & Recovery" className="border-t border-[#d7dfd6] pt-4">
         <SettingItem label="Export settings" description="Save all settings to a file">
-          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5">
-            <Download className="w-4 h-4" /> Export
-          </button>
+          <input type="button" className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors" value="Export" disabled title="Export settings to file will be implemented in Phase 4" />
         </SettingItem>
         <SettingItem label="Import settings" description="Load settings from a file">
-          <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5">
-            <Upload className="w-4 h-4" /> Import
-          </button>
+          <input type="button" className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors" value="Import" disabled title="Import settings from file will be implemented in Phase 4" />
         </SettingItem>
         <SettingItem label="Reset to defaults" description="Restore all settings to factory values">
-          <button className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors flex items-center gap-1.5">
-            <RefreshCw className="w-4 h-4" /> Reset All
-          </button>
+          <input type="button" className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors" value="Reset All" disabled title="Reset all settings to factory defaults" />
         </SettingItem>
       </SettingGroup>
     </SettingsSection>
-  );
-}
-
-function SettingsSection({ children }: { children: React.ReactNode }) {
-  return <div className="space-y-6">{children}</div>;
-}
-
-function SettingGroup({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) {
-  return (
-    <div className={className}>
-      <h4 className="text-[11px] font-semibold text-[#7d8d82] uppercase tracking-wider mb-4">{title}</h4>
-      <div className="space-y-3">{children}</div>
-    </div>
-  );
-}
-
-function SettingItem({ label, description, children }: { label: string; description: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-start justify-between gap-4 py-2">
-      <div className="flex-1 min-w-0">
-        <label className="block text-sm font-medium text-[#2e4037]">{label}</label>
-        {description && <p className="text-[12px] text-[#7d8d82] mt-0.5">{description}</p>}
-      </div>
-      <div className="flex-shrink-0">{children}</div>
-    </div>
-  );
-}
-
-function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
-  return (
-    <button
-      onClick={() => !disabled && onChange(!checked)}
-      disabled={disabled}
-      className={`relative w-11 h-6 rounded-full transition-colors flex items-center px-1 ${
-        checked ? 'bg-[#496957]' : 'bg-[#d7dfd6]'
-      } ${disabled ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-80'}`}
-      aria-pressed={checked}
-      aria-label={checked ? 'On' : 'Off'}
-    >
-      <span className="w-4 h-4 rounded-full bg-white shadow-sm transition-transform" style={{ transform: checked ? 'translateX(5px)' : 'translateX(0)' }} />
-    </button>
   );
 }
 
