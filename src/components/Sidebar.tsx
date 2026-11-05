@@ -1,5 +1,6 @@
 import { Home, MessageSquare, Monitor, FolderOpen, CheckSquare, Settings } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
+import { useRef, useEffect } from 'react';
 import type { PageName } from '../types';
 
 const navItems: { id: PageName; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -13,6 +14,39 @@ const navItems: { id: PageName; label: string; icon: React.ComponentType<{ class
 
 export function Sidebar() {
   const { currentPage, navigate } = useNavigation();
+  const navButtonsRef = useRef<(HTMLButtonElement | null)[]>([]);
+  const activeIndex = navItems.findIndex(item => item.id === currentPage);
+
+  useEffect(() => {
+    if (activeIndex >= 0 && navButtonsRef.current[activeIndex]) {
+      navButtonsRef.current[activeIndex]?.focus();
+    }
+  }, [activeIndex]);
+
+  const handleKeyDown = (e: React.KeyboardEvent, index: number) => {
+    let newIndex = index;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      newIndex = Math.min(index + 1, navItems.length - 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      newIndex = Math.max(index - 1, 0);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      newIndex = 0;
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      newIndex = navItems.length - 1;
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      navigate(navItems[index].id);
+      return;
+    }
+    
+    if (newIndex !== index && navButtonsRef.current[newIndex]) {
+      navButtonsRef.current[newIndex]?.focus();
+    }
+  };
 
   return (
     <aside className="w-52 bg-[#dce3db] flex flex-col px-3 py-4 min-h-0" role="navigation" aria-label="Main navigation">
@@ -24,13 +58,15 @@ export function Sidebar() {
 
       {/* Navigation */}
       <nav className="flex flex-col gap-1 flex-1 min-h-0 overflow-y-auto" aria-label="Workspace navigation">
-        {navItems.map((item) => {
+        {navItems.map((item, index) => {
           const isActive = currentPage === item.id;
           const Icon = item.icon;
           return (
             <button
+              ref={(el) => { navButtonsRef.current[index] = el; }}
               key={item.id}
               onClick={() => navigate(item.id)}
+              onKeyDown={(e) => handleKeyDown(e, index)}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[#40554a] text-sm font-medium transition-all justify-start ${
                 isActive
                   ? 'bg-[#c9d7cc] text-[#263c31]'

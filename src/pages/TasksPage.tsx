@@ -2,6 +2,7 @@ import { PageTransition } from '../components/PageTransition';
 import { CheckSquare, Plus, Calendar, Clock, AlertTriangle, ArrowUpDown, Search, Settings, Play, Pause, Flag, X, MoreVertical, List as ListIcon, Grid as GridIcon } from 'lucide-react';
 import { useState, useMemo } from 'react';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
+import { FocusTrap } from '../components/FocusTrap';
 
 interface Task {
   id: string;
@@ -182,7 +183,87 @@ export function TasksPage() {
 
       {/* Task Detail Modal */}
       {selectedTask && (
-        <TaskDetailModal task={selectedTask} onClose={() => setSelectedTask(null)} />
+        <FocusTrap active={true} onEscape={() => setSelectedTask(null)}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4">
+            <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+              <div className="flex items-center justify-between p-5 border-b border-[#d7dfd6] sticky top-0 bg-white">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ backgroundColor: statusConfig[selectedTask.status].bg, color: statusConfig[selectedTask.status].color }}>
+                    {(() => {
+                      const status = statusConfig[selectedTask.status];
+                      const StatusIcon = status.icon;
+                      return <StatusIcon className="w-6 h-6" aria-hidden="true" />;
+                    })()}
+                  </div>
+                  <div>
+                    <h3 id="task-modal-title" className="text-lg font-semibold text-[#2e4037]">{selectedTask.title}</h3>
+                    <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-medium" style={{ backgroundColor: statusConfig[selectedTask.status].bg, color: statusConfig[selectedTask.status].color }}>
+                      {(() => {
+                        const status = statusConfig[selectedTask.status];
+                        const StatusIcon = status.icon;
+                        return <StatusIcon className="w-3 h-3" aria-hidden="true" />;
+                      })()}
+                      {statusConfig[selectedTask.status].label}
+                    </span>
+                  </div>
+                </div>
+                <button onClick={() => setSelectedTask(null)} className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Close task details">
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
+              
+              <div className="p-5 space-y-6">
+                <div>
+                  <h4 className="text-sm font-medium text-[#7d8d82] uppercase tracking-wider mb-2">Description</h4>
+                  <p className="text-[#2e4037]">{selectedTask.description}</p>
+                </div>
+                
+                <div className="grid grid-cols-2 gap-4">
+                  <InfoItem label="Priority" value={priorityConfig[selectedTask.priority].label} icon={<Flag className="w-4 h-4" />} color={priorityConfig[selectedTask.priority].color} />
+                  <InfoItem label="Assignee" value={selectedTask.assignee} icon={<UserIcon className="w-4 h-4" />} color="#496957" />
+                  <InfoItem label="Progress" value={`${selectedTask.progress}%`} icon={<Activity className="w-4 h-4" />} color={selectedTask.status === 'completed' ? '#10b981' : selectedTask.status === 'running' ? '#496957' : '#e0dfa0'} />
+                  <InfoItem label="Created" value={selectedTask.createdAt.toLocaleString()} icon={<Calendar className="w-4 h-4" />} color="#7d8d82" />
+                </div>
+                
+                {selectedTask.startedAt && (
+                  <InfoItem label="Started" value={selectedTask.startedAt.toLocaleString()} icon={<Play className="w-4 h-4" />} color="#496957" />
+                )}
+                {selectedTask.completedAt && (
+                  <InfoItem label="Completed" value={selectedTask.completedAt.toLocaleString()} icon={<CheckSquare className="w-4 h-4" />} color="#10b981" />
+                )}
+                
+                <div>
+                  <h4 className="text-sm font-medium text-[#7d8d82] uppercase tracking-wider mb-2">Tags</h4>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedTask.tags.map((tag) => (
+                      <span key={tag} className="px-2 py-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded text-[11px] text-[#7d8d82]">{tag}</span>
+                    ))}
+                  </div>
+                </div>
+                
+                <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#d7dfd6]">
+                  <button onClick={() => setSelectedTask(null)} className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors">
+                    Close
+                  </button>
+                  {selectedTask.status === 'running' && (
+                    <Tooltip content="Pause task will be available in Phase 3" position="top">
+                      <DisabledButton title="Pause task will be available in Phase 3">
+                        <Pause className="w-4 h-4" /> Pause
+                      </DisabledButton>
+                    </Tooltip>
+                  )}
+                  {selectedTask.status === 'pending' && (
+                    <Tooltip content="Start task will be available in Phase 3" position="top">
+                      <DisabledButton title="Start task will be available in Phase 3">
+                        <Play className="w-4 h-4" /> Start
+                      </DisabledButton>
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </FocusTrap>
       )}
     </PageTransition>
   );
@@ -350,86 +431,6 @@ function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
             <div className="h-full rounded-full" style={{ width: `${task.progress}%`, backgroundColor: task.status === 'completed' ? '#10b981' : task.status === 'running' ? '#496957' : '#e0dfa0' }} />
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-function TaskDetailModal({ task, onClose }: { task: Task; onClose: () => void }) {
-  const status = statusConfig[task.status];
-  const priority = priorityConfig[task.priority];
-  const StatusIcon = status.icon;
-  
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between p-5 border-b border-[#d7dfd6] sticky top-0 bg-white">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ backgroundColor: status.bg, color: status.color }}>
-              <StatusIcon className="w-6 h-6" aria-hidden="true" />
-            </div>
-            <div>
-              <h3 className="text-lg font-semibold text-[#2e4037]">{task.title}</h3>
-              <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-medium" style={{ backgroundColor: status.bg, color: status.color }}>
-                <StatusIcon className="w-3 h-3" aria-hidden="true" />
-                {status.label}
-              </span>
-            </div>
-          </div>
-          <button onClick={onClose} className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors">
-            <X className="w-5 h-5" aria-hidden="true" />
-          </button>
-        </div>
-        
-        <div className="p-5 space-y-6">
-          <div>
-            <h4 className="text-sm font-medium text-[#7d8d82] uppercase tracking-wider mb-2">Description</h4>
-            <p className="text-[#2e4037]">{task.description}</p>
-          </div>
-          
-          <div className="grid grid-cols-2 gap-4">
-            <InfoItem label="Priority" value={priority.label} icon={<Flag className="w-4 h-4" />} color={priority.color} />
-            <InfoItem label="Assignee" value={task.assignee} icon={<UserIcon className="w-4 h-4" />} color="#496957" />
-            <InfoItem label="Progress" value={`${task.progress}%`} icon={<Activity className="w-4 h-4" />} color={task.status === 'completed' ? '#10b981' : task.status === 'running' ? '#496957' : '#e0dfa0'} />
-            <InfoItem label="Created" value={task.createdAt.toLocaleString()} icon={<Calendar className="w-4 h-4" />} color="#7d8d82" />
-          </div>
-          
-          {task.startedAt && (
-            <InfoItem label="Started" value={task.startedAt.toLocaleString()} icon={<Play className="w-4 h-4" />} color="#496957" />
-          )}
-          {task.completedAt && (
-            <InfoItem label="Completed" value={task.completedAt.toLocaleString()} icon={<CheckSquare className="w-4 h-4" />} color="#10b981" />
-          )}
-          
-          <div>
-            <h4 className="text-sm font-medium text-[#7d8d82] uppercase tracking-wider mb-2">Tags</h4>
-            <div className="flex flex-wrap gap-2">
-              {task.tags.map((tag) => (
-                <span key={tag} className="px-2 py-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded text-[11px] text-[#7d8d82]">{tag}</span>
-              ))}
-            </div>
-          </div>
-          
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#d7dfd6]">
-            <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors">
-              Close
-            </button>
-            {task.status === 'running' && (
-              <Tooltip content="Pause task will be available in Phase 3" position="top">
-                <DisabledButton title="Pause task will be available in Phase 3">
-                  <Pause className="w-4 h-4" /> Pause
-                </DisabledButton>
-              </Tooltip>
-            )}
-            {task.status === 'pending' && (
-              <Tooltip content="Start task will be available in Phase 3" position="top">
-                <DisabledButton title="Start task will be available in Phase 3">
-                  <Play className="w-4 h-4" /> Start
-                </DisabledButton>
-              </Tooltip>
-            )}
-          </div>
-        </div>
       </div>
     </div>
   );

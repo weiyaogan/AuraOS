@@ -7,21 +7,15 @@ interface PageTransitionProps {
 }
 
 export function PageTransition({ children, isActive, className = '' }: PageTransitionProps) {
-  const [isMounted, setIsMounted] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
 
   useEffect(() => {
     if (isActive) {
-      setIsMounted(true);
       setIsExiting(false);
-    } else if (isMounted) {
+    } else {
       setIsExiting(true);
-      const timer = setTimeout(() => setIsMounted(false), 200);
-      return () => clearTimeout(timer);
     }
-  }, [isActive, isMounted]);
-
-  if (!isMounted) return null;
+  }, [isActive]);
 
   return (
     <div
@@ -30,7 +24,15 @@ export function PageTransition({ children, isActive, className = '' }: PageTrans
           ? 'opacity-0 scale-95 pointer-events-none'
           : 'opacity-100 scale-100'
       }`}
-      style={{ willChange: 'opacity, transform' }}
+      style={{ 
+        willChange: 'opacity, transform',
+        position: isActive ? 'relative' : 'absolute',
+        inset: 0,
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+      hidden={!isActive && !isExiting}
+      aria-hidden={!isActive}
     >
       {children}
     </div>

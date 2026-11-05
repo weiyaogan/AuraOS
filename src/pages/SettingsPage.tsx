@@ -2,6 +2,7 @@ import { PageTransition } from '../components/PageTransition';
 import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
 import { Tooltip } from '../components/Tooltip';
+import { FocusTrap } from '../components/FocusTrap';
 
 interface SettingSection {
   id: string;
@@ -164,20 +165,22 @@ export function SettingsPage() {
 
         {/* Reset Confirmation Modal */}
         {resetConfirm && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4" onClick={() => setResetConfirm(false)}>
-            <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6" onClick={e => e.stopPropagation()}>
-              <h3 className="text-lg font-semibold text-[#2e4037] mb-2">Reset all settings?</h3>
-              <p className="text-[#7d8d82] mb-6">This will restore all settings to their default values. This action cannot be undone.</p>
-              <div className="flex justify-end gap-3">
-                <button onClick={() => setResetConfirm(false)} className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors">
-                  Cancel
-                </button>
-                <button onClick={() => { handleReset(); setResetConfirm(false); }} className="px-4 py-2 text-sm font-medium text-white bg-[#ef4444] rounded-lg hover:bg-[#dc2626] transition-colors">
-                  Reset All
-                </button>
+          <FocusTrap active={true} onEscape={() => setResetConfirm(false)}>
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4">
+              <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6" role="dialog" aria-modal="true" aria-labelledby="reset-modal-title">
+                <h3 id="reset-modal-title" className="text-lg font-semibold text-[#2e4037] mb-2">Reset all settings?</h3>
+                <p className="text-[#7d8d82] mb-6">This will restore all settings to their default values. This action cannot be undone.</p>
+                <div className="flex justify-end gap-3">
+                  <button onClick={() => setResetConfirm(false)} className="px-4 py-2 text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#d7dfd6] transition-colors">
+                    Cancel
+                  </button>
+                  <button onClick={() => { handleReset(); setResetConfirm(false); }} className="px-4 py-2 text-sm font-medium text-white bg-[#ef4444] rounded-lg hover:bg-[#dc2626] transition-colors">
+                    Reset All
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
+          </FocusTrap>
         )}
 
         {/* Settings Layout */}
@@ -424,8 +427,8 @@ function PrivacySettings({ settings, onChange }: { settings: any; onChange: (key
         <SettingItem label="Local-first processing" description="Prefer local AI models over cloud (recommended)">
           <Toggle checked={settings.localFirst} onChange={(v) => onChange('localFirst', v)} />
         </SettingItem>
-        <SettingItem label="Allow cloud AI" description="Enable cloud AI providers for complex tasks">
-          <Toggle checked={!settings.localFirst} onChange={(v) => onChange('localFirst', !v)} />
+        <SettingItem label="Allow cloud AI providers" description="Enable cloud AI providers for complex tasks (requires disabling local-first)">
+          <Toggle checked={!settings.localFirst} onChange={(v) => onChange('localFirst', !v)} disabled={settings.localFirst} />
         </SettingItem>
         <SettingItem label="Data collection" description="Share anonymous usage data to improve AuraOS">
           <Toggle checked={settings.dataCollection} onChange={(v) => onChange('dataCollection', v)} />

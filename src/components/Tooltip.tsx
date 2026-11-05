@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ReactNode, useState, useRef } from 'react';
+import { ReactNode, useState, useRef, useCallback } from 'react';
 
 interface TooltipProps {
   children: ReactNode;
@@ -10,17 +10,21 @@ interface TooltipProps {
 
 export function Tooltip({ children, content, position = 'top', disabled = false }: TooltipProps) {
   const [isVisible, setIsVisible] = useState(false);
-  const childRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
 
-  const showTooltip = () => {
+  const showTooltip = useCallback(() => {
     if (!disabled) setIsVisible(true);
-  };
-  const hideTooltip = () => setIsVisible(false);
+  }, [disabled]);
+
+  const hideTooltip = useCallback(() => {
+    setIsVisible(false);
+  }, []);
 
   // Clone child and add event listeners
   const childWithProps = React.isValidElement(children)
     ? React.cloneElement(children as React.ReactElement, {
-        ref: childRef,
+        ref: triggerRef,
         onMouseEnter: showTooltip,
         onMouseLeave: hideTooltip,
         onFocus: showTooltip,
@@ -28,31 +32,39 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
       })
     : children;
 
-  if (!isVisible || disabled) return childWithProps;
+  if (disabled) return childWithProps;
+
+  // Position tooltip using CSS transform
+  const getTransform = () => {
+    switch (position) {
+      case 'top': return 'translate(-50%, calc(-100% - 8px))';
+      case 'bottom': return 'translate(-50%, 8px)';
+      case 'left': return 'translate(calc(-100% - 8px), -50%)';
+      case 'right': return 'translate(8px, -50%)';
+    }
+  };
+
+  if (disabled) return childWithProps;
 
   return (
     <>
       {childWithProps}
-      <div
-        className="fixed z-50 px-2 py-1 text-[10px] font-medium text-white bg-[#2e4037] rounded shadow-lg pointer-events-none animate-fade-in"
-        style={{
-          transform: getTransform(position),
-        }}
-      >
-        {content}
-      </div>
+      {isVisible && (
+        <div
+          ref={tooltipRef}
+          className="fixed z-50 px-2 py-1 text-[10px] font-medium text-white bg-[#2e4037] rounded shadow-lg pointer-events-none animate-fade-in"
+          role="tooltip"
+          style={{
+            left: '0px',
+            top: '0px',
+            transform: getTransform(),
+          }}
+        >
+          {content}
+        </div>
+      )}
     </>
   );
-}
-
-function getTransform(position: string): string {
-  switch (position) {
-    case 'top': return 'translate(-50%, calc(-100% - 8px))';
-    case 'bottom': return 'translate(-50%, 8px)';
-    case 'left': return 'translate(calc(-100% - 8px), -50%)';
-    case 'right': return 'translate(8px, -50%)';
-    default: return 'translate(-50%, calc(-100% - 8px))';
-  }
 }
 
 interface DisabledButtonProps {

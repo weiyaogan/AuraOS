@@ -190,8 +190,15 @@ export function FilesPage() {
                 <thead>
                   <tr className="bg-[#f5f6f2] border-b border-[#d7dfd6]">
                     <th className="w-10 p-3 text-left">
+                      <label className="sr-only" htmlFor="select-all-files">{allSelected ? 'Deselect all' : 'Select all'} files</label>
                       <Tooltip content={allSelected ? 'Deselect all' : 'Select all'} position="top">
-                        <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="w-4 h-4 accent-[#496957]" />
+                        <input 
+                          id="select-all-files"
+                          type="checkbox" 
+                          checked={allSelected} 
+                          onChange={toggleSelectAll} 
+                          className="w-4 h-4 accent-[#496957]" 
+                        />
                       </Tooltip>
                     </th>
                     <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('name'); setSortAsc(!sortAsc); }}>
