@@ -61,11 +61,13 @@ export function ComputerPage() {
         </div>
 
         {/* Tab Content */}
-        <div className="flex-1 overflow-auto p-[17px_16px] min-h-0">
-          {activeTab === 'overview' && <OverviewTab />}
-          {activeTab === 'apps' && <AppsTab />}
-          {activeTab === 'terminal' && <TerminalTab />}
-          {activeTab === 'resources' && <ResourcesTab />}
+        <div className="flex-1 min-h-0">
+          <div className="h-full overflow-auto p-[17px_16px]">
+            {activeTab === 'overview' && <OverviewTab />}
+            {activeTab === 'apps' && <AppsTab />}
+            {activeTab === 'terminal' && <TerminalTab />}
+            {activeTab === 'resources' && <ResourcesTab />}
+          </div>
         </div>
       </div>
     </PageTransition>
@@ -83,7 +85,7 @@ function OverviewTab() {
   ];
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 h-full">
       {/* System Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz (sample data)" />
@@ -159,7 +161,7 @@ function AppsTab() {
   ];
 
   return (
-    <div className="max-w-4xl mx-auto">
+    <div className="max-w-4xl mx-auto h-full">
       <div className="flex items-center justify-between mb-6">
         <h3 className="text-[14px] font-semibold text-[#2e4037]">Installed Applications (Sample Data)</h3>
         <div className="flex items-center gap-2">
@@ -179,7 +181,7 @@ function AppsTab() {
 
 function TerminalTab() {
   return (
-    <div className="max-w-4xl mx-auto">
+    <div className="max-w-4xl mx-auto h-full">
       <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
         <div className="px-5 py-3 border-b border-[#d7dfd6] bg-[#f5f6f2] flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -230,7 +232,7 @@ function ResourcesTab() {
   ];
 
   return (
-    <div className="max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div className="max-w-4xl mx-auto h-full">
       <p className="col-span-full text-sm text-[#7d8d82] text-center">Resource monitoring (sample data) - live data in Phase 4</p>
       {resources.map((resource) => (
         <ResourceCard key={resource.label} {...resource} />
