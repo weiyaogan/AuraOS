@@ -184,8 +184,8 @@ export function TasksPage() {
       {/* Task Detail Modal */}
       {selectedTask && (
         <FocusTrap active={true} onEscape={() => setSelectedTask(null)}>
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4">
-            <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-black/30 backdrop-blur-sm p-4">
+            <div className="relative w-full max-w-2xl max-h-[90vh] mx-auto my-auto bg-white rounded-xl shadow-xl overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
               <div className="flex items-center justify-between p-5 border-b border-[#d7dfd6] sticky top-0 bg-white">
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ backgroundColor: statusConfig[selectedTask.status].bg, color: statusConfig[selectedTask.status].color }}>
