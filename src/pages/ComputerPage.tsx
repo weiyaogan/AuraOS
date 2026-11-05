@@ -6,13 +6,6 @@ import { Tooltip, DisabledButton } from '../components/Tooltip';
 export function ComputerPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources'>('overview');
 
-  const tabs = [
-    { id: 'overview', label: 'Overview', icon: Monitor },
-    { id: 'apps', label: 'Applications', icon: Square },
-    { id: 'terminal', label: 'Terminal', icon: Cpu },
-    { id: 'resources', label: 'Resources', icon: Activity },
-  ];
-
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
@@ -43,7 +36,12 @@ export function ComputerPage() {
 
         {/* Tab Navigation */}
         <div className="flex border-b border-[#d7dfd6] bg-white px-[17px_16px] flex-shrink-0 overflow-x-auto">
-          {tabs.map((tab) => (
+          {[
+            { id: 'overview' as const, label: 'Overview', icon: Monitor },
+            { id: 'apps' as const, label: 'Applications', icon: Square },
+            { id: 'terminal' as const, label: 'Terminal', icon: Cpu },
+            { id: 'resources' as const, label: 'Resources', icon: Activity },
+          ].map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as typeof activeTab)}
@@ -76,12 +74,12 @@ export function ComputerPage() {
 
 function OverviewTab() {
   const systemInfo = [
-    { label: 'OS', value: 'Linux 6.8.0 (Ubuntu 24.04 LTS)', icon: Monitor },
-    { label: 'Kernel', value: '6.8.0-31-generic', icon: Cpu },
-    { label: 'Architecture', value: 'x86_64', icon: Cpu },
-    { label: 'Hostname', value: 'auraos-desktop', icon: Monitor },
-    { label: 'Uptime', value: '3 days, 4 hours', icon: Activity },
-    { label: 'Shell', value: 'bash 5.2.21', icon: TerminalIcon },
+    { label: 'OS', value: 'Linux 6.8.0 (Ubuntu 24.04 LTS)', icon: Monitor, note: 'Detected' },
+    { label: 'Kernel', value: '6.8.0-31-generic', icon: Cpu, note: 'Detected' },
+    { label: 'Architecture', value: 'x86_64', icon: Cpu, note: 'Detected' },
+    { label: 'Hostname', value: 'auraos-desktop', icon: Monitor, note: 'Detected' },
+    { label: 'Uptime', value: '3 days, 4 hours', icon: Activity, note: 'Detected' },
+    { label: 'Shell', value: 'bash 5.2.21', icon: TerminalIcon, note: 'Detected' },
   ];
 
   return (
@@ -106,7 +104,10 @@ function OverviewTab() {
                 <div className="w-8 h-8 rounded-lg bg-[#496957]/10 flex items-center justify-center flex-shrink-0">
                   <item.icon className="w-4 h-4 text-[#496957]" aria-hidden="true" />
                 </div>
-                <span className="text-[13px] font-medium text-[#2e4037]">{item.label}</span>
+                <div>
+                  <span className="text-[13px] font-medium text-[#2e4037]">{item.label}</span>
+                  <span className="text-[10px] text-[#496957] ml-2 px-1.5 py-0.5 rounded text-[9px] font-medium">{item.note}</span>
+                </div>
               </div>
               <span className="text-[13px] text-[#7d8d82] font-mono">{item.value}</span>
             </div>
@@ -168,8 +169,8 @@ function AppsTab() {
           <input type="text" placeholder="Search apps..." className="px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] placeholder-[#7d8d82] w-64" />
         </div>
       </div>
-      <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
+      <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden h-full">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-4 h-full">
           {apps.map((app) => (
             <AppCard key={app.name} app={app} />
           ))}
@@ -182,8 +183,8 @@ function AppsTab() {
 function TerminalTab() {
   return (
     <div className="max-w-4xl mx-auto h-full">
-      <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-[#d7dfd6] bg-[#f5f6f2] flex items-center justify-between">
+      <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden h-full flex flex-col">
+        <div className="px-5 py-3 border-b border-[#d7dfd6] bg-[#f5f6f2] flex items-center justify-between flex-shrink-0">
           <div className="flex items-center gap-2">
             <div className="flex gap-1.5">
               <div className="w-3 h-3 rounded-full bg-[#e03e3e]" />
@@ -233,10 +234,12 @@ function ResourcesTab() {
 
   return (
     <div className="max-w-4xl mx-auto h-full">
-      <p className="col-span-full text-sm text-[#7d8d82] text-center">Resource monitoring (sample data) - live data in Phase 4</p>
-      {resources.map((resource) => (
-        <ResourceCard key={resource.label} {...resource} />
-      ))}
+      <p className="mb-4 text-sm text-[#7d8d82] text-center">Resource monitoring (sample data) - live data in Phase 4</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 h-full">
+        {resources.map((resource) => (
+          <ResourceCard key={resource.label} {...resource} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -305,7 +308,7 @@ function AppCard({ app }: { app: { name: string; category: string; status: strin
 
 function ResourceCard({ label, value, icon: Icon, color, progress }: { label: string; value: string; icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>; color: string; progress: number }) {
   return (
-    <div className="bg-white border border-[#d7dfd6] rounded-xl p-5">
+    <div className="bg-white border border-[#d7dfd6] rounded-xl p-5 flex flex-col">
       <div className="flex items-center justify-between mb-4">
         <div className="w-10 h-10 rounded-lg flex items-center justify-center" style={{ backgroundColor: `${color}15` }}>
           <Icon className="w-5 h-5" style={{ color }} aria-hidden="true" />
@@ -315,7 +318,7 @@ function ResourceCard({ label, value, icon: Icon, color, progress }: { label: st
         </div>
       </div>
       <p className="text-[12px] text-[#7d8d82] mb-3">{label} (sample)</p>
-      <div className="h-2 bg-[#d7dfd6] rounded-full overflow-hidden">
+      <div className="h-2 bg-[#d7dfd6] rounded-full overflow-hidden flex-1">
         <div className="h-full rounded-full transition-all duration-500" style={{ width: `${progress}%`, backgroundColor: color }} />
       </div>
     </div>

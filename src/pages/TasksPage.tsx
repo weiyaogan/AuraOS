@@ -18,7 +18,16 @@ interface Task {
   tags: string[];
 }
 
-const mockTasks: Task[] = [];
+const mockTasks: Task[] = [
+  { id: '1', title: 'Organize Downloads folder', description: 'Sort files by type and date', status: 'completed', priority: 'medium', assignee: 'AuraOS', createdAt: new Date(Date.now() - 86400000), startedAt: new Date(Date.now() - 86000000), completedAt: new Date(Date.now() - 85000000), progress: 100, tags: ['files', 'organization'] },
+  { id: '2', title: 'Research TypeScript best practices', description: 'Find latest patterns for React projects', status: 'running', priority: 'high', assignee: 'Agent', createdAt: new Date(Date.now() - 3600000), startedAt: new Date(Date.now() - 300000), progress: 45, tags: ['research', 'typescript'] },
+  { id: '3', title: 'Create backup of project files', description: 'Backup to external drive', status: 'pending', priority: 'high', assignee: 'User', createdAt: new Date(Date.now() - 7200000), progress: 0, tags: ['backup', 'maintenance'] },
+  { id: '4', title: 'System resource monitoring', description: 'Track CPU, RAM, disk usage', status: 'running', priority: 'low', assignee: 'AuraOS', createdAt: new Date(Date.now() - 1800000), startedAt: new Date(Date.now() - 1700000), progress: 60, tags: ['monitoring', 'system'] },
+  { id: '5', title: 'Email response drafting', description: 'Draft replies to pending emails', status: 'paused', priority: 'medium', assignee: 'Agent', createdAt: new Date(Date.now() - 5400000), startedAt: new Date(Date.now() - 5000000), progress: 30, tags: ['communication', 'email'] },
+  { id: '6', title: 'Code review for PR #234', description: 'Review authentication changes', status: 'failed', priority: 'critical', assignee: 'User', createdAt: new Date(Date.now() - 10800000), startedAt: new Date(Date.now() - 10000000), completedAt: new Date(Date.now() - 9500000), progress: 0, tags: ['code-review', 'security'] },
+  { id: '7', title: 'Generate weekly summary', description: 'Compile activity report', status: 'pending', priority: 'low', assignee: 'AuraOS', createdAt: new Date(), progress: 0, tags: ['reporting', 'automation'] },
+  { id: '8', title: 'Clean temporary files', description: 'Remove cache and temp files', status: 'pending', priority: 'medium', assignee: 'AuraOS', createdAt: new Date(), progress: 0, tags: ['cleanup', 'maintenance'] },
+];
 
 const statusConfig = {
   pending: { label: 'Pending', color: '#e0dfa0', bg: '#fefce8', icon: Clock },
@@ -181,8 +190,7 @@ export function TasksPage() {
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ backgroundColor: statusConfig[selectedTask.status].bg, color: statusConfig[selectedTask.status].color }}>
                     {(() => {
-                      const status = statusConfig[selectedTask.status];
-                      const StatusIcon = status.icon;
+                      const StatusIcon = statusConfig[selectedTask.status].icon;
                       return <StatusIcon className="w-6 h-6" aria-hidden="true" />;
                     })()}
                   </div>
@@ -190,8 +198,7 @@ export function TasksPage() {
                     <h3 id="task-modal-title" className="text-lg font-semibold text-[#2e4037]">{selectedTask.title}</h3>
                     <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-medium" style={{ backgroundColor: statusConfig[selectedTask.status].bg, color: statusConfig[selectedTask.status].color }}>
                       {(() => {
-                        const status = statusConfig[selectedTask.status];
-                        const StatusIcon = status.icon;
+                        const StatusIcon = statusConfig[selectedTask.status].icon;
                         return <StatusIcon className="w-3 h-3" aria-hidden="true" />;
                       })()}
                       {statusConfig[selectedTask.status].label}

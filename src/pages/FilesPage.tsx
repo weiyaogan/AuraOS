@@ -12,7 +12,20 @@ interface FileItem {
   extension?: string;
 }
 
-const mockFiles: FileItem[] = [];
+const mockFiles: FileItem[] = [
+  { id: '1', name: 'Documents', type: 'folder', modified: '2 hours ago' },
+  { id: '2', name: 'Downloads', type: 'folder', modified: '1 day ago' },
+  { id: '3', name: 'Pictures', type: 'folder', modified: '3 days ago' },
+  { id: '4', name: 'Projects', type: 'folder', modified: '1 hour ago' },
+  { id: '5', name: 'report.pdf', type: 'file', size: '2.4 MB', modified: '2 hours ago', extension: 'pdf' },
+  { id: '6', name: 'presentation.pptx', type: 'file', size: '5.1 MB', modified: '1 day ago', extension: 'pptx' },
+  { id: '7', name: 'budget.xlsx', type: 'file', size: '847 KB', modified: '3 days ago', extension: 'xlsx' },
+  { id: '8', name: 'notes.txt', type: 'file', size: '12 KB', modified: '5 hours ago', extension: 'txt' },
+  { id: '9', name: 'image.png', type: 'file', size: '3.2 MB', modified: '1 week ago', extension: 'png' },
+  { id: '10', name: 'archive.zip', type: 'file', size: '45 MB', modified: '2 weeks ago', extension: 'zip' },
+  { id: '11', name: 'script.js', type: 'file', size: '8 KB', modified: '1 day ago', extension: 'js' },
+  { id: '12', name: 'README.md', type: 'file', size: '4 KB', modified: '3 hours ago', extension: 'md' },
+];
 
 export function FilesPage() {
   const [currentPath, setCurrentPath] = useState<string[]>(['Home']);
@@ -179,13 +192,7 @@ export function FilesPage() {
                     <th className="w-10 p-3 text-left">
                       <label className="sr-only" htmlFor="select-all-files">{allSelected ? 'Deselect all' : 'Select all'} files</label>
                       <Tooltip content={allSelected ? 'Deselect all' : 'Select all'} position="top">
-                        <input 
-                          id="select-all-files"
-                          type="checkbox" 
-                          checked={allSelected} 
-                          onChange={toggleSelectAll} 
-                          className="w-4 h-4 accent-[#496957]" 
-                        />
+                        <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="w-4 h-4 accent-[#496957]" />
                       </Tooltip>
                     </th>
                     <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('name'); setSortAsc(!sortAsc); }}>

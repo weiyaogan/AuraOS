@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing
+coverage/
+
+# Tauri
+src-tauri/target/
+src-tauri/*.app
+src-tauri/*.dmg
+src-tauri/*.exe
+src-tauri/*.msi
+
+# Tauri specific
+**/target/
+**/*.dylib
+**/*.so
+**/*.dll
+
+# IDE specific
+*.local
+
+# Temporary files
+*.tmp
+*.temp
+.cache/

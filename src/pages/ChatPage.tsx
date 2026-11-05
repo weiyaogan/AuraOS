@@ -27,17 +27,7 @@ export function ChatPage() {
     
     setMessages(prev => [...prev, newMessage]);
     setInputValue('');
-    
-    // Simulate AI response (visual only - Phase 3)
-    setTimeout(() => {
-      const aiResponse: Message = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: "This is a visual demo. Message sending will be implemented in Phase 3.",
-        timestamp: new Date(),
-      };
-      setMessages(prev => [...prev, aiResponse]);
-    }, 500);
+    // AI response simulation removed - messages only send from user
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -86,7 +76,7 @@ export function ChatPage() {
 
         {/* Input Area */}
         <form onSubmit={handleSubmit} className="flex-shrink-0 py-[17px] px-0 bg-transparent border-t border-[#d7dfd6]">
-          <div className="relative flex items-end gap-2 max-w-full">
+          <div className="relative flex items-end gap-2 mx-4 mt-4">
             <div className="bg-white rounded-2xl border border-[#d7dfd6] p-4 shadow-xl w-full">
               <Tooltip content="Model selection will be available in Phase 3" position="top">
                 <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed">
@@ -132,6 +122,7 @@ export function ChatPage() {
                 </button>
               </div>
             </div>
+          
           </div>
         </form>
       </div>

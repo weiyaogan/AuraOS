@@ -60,7 +60,6 @@ export function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
       }`}
       role="navigation"
       aria-label="Main navigation"
-      onClick={() => onToggleCollapse(!isCollapsed)}
     >
       {/* Logo at top */}
       <div className="flex items-center gap-3 mb-6 flex-shrink-0">

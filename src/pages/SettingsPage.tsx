@@ -72,10 +72,14 @@ function loadSettings(): Settings {
   return DEFAULT_SETTINGS;
 }
 
-function saveSettings(settings: Settings) {
+function saveSettings(settings: Settings): boolean {
   try {
     localStorage.setItem('auraos-settings', JSON.stringify(settings));
-  } catch {}
+    return true;
+  } catch (e) {
+    console.error('Failed to save settings:', e);
+    return false;
+  }
 }
 
 export function SettingsPage() {
@@ -94,14 +98,13 @@ export function SettingsPage() {
 
   const handleSave = useCallback(async () => {
     setSaveStatus('saving');
-    try {
-      saveSettings(settings);
+    const success = saveSettings(settings);
+    if (success) {
       setSaveStatus('saved');
-      setTimeout(() => setSaveStatus('idle'), 2000);
-    } catch {
+    } else {
       setSaveStatus('error');
-      setTimeout(() => setSaveStatus('idle'), 2000);
     }
+    setTimeout(() => setSaveStatus('idle'), 2000);
   }, [settings]);
 
   const handleReset = () => {
@@ -144,20 +147,22 @@ export function SettingsPage() {
                 Reset
               </button>
             </Tooltip>
-            <Tooltip content={saveStatus === 'saved' ? 'Settings saved' : saveStatus === 'saving' ? 'Saving...' : 'Save current settings'} position="top">
+            <Tooltip content={saveStatus === 'saved' ? 'Settings saved' : saveStatus === 'saving' ? 'Saving...' : saveStatus === 'error' ? 'Save failed' : 'Save current settings'} position="top">
               <button
                 className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
                   saveStatus === 'saving'
                     ? 'bg-[#d7dfd6] text-[#7d8d82] cursor-wait'
                     : saveStatus === 'saved'
                     ? 'bg-[#10b981] text-white'
+                    : saveStatus === 'error'
+                    ? 'bg-[#ef4444] text-white'
                     : 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
                 }`}
                 onClick={handleSave}
                 disabled={saveStatus === 'saving'}
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
-                {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : 'Save Changes'}
+                {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Save Changes'}
               </button>
             </Tooltip>
           </div>
@@ -225,13 +230,6 @@ export function SettingsPage() {
       </div>
     </PageTransition>
   );
-}
-
-interface SettingSection {
-  id: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  component: React.ReactNode;
 }
 
 function SettingsSection({ children }: { children: React.ReactNode }) {
