@@ -85,65 +85,65 @@ export function ChatPage() {
         </div>
 
         {/* Input Area */}
-        <form onSubmit={handleSubmit} className="flex-shrink-0 p-[17px_16px] bg-white border-t border-[#d7dfd6]">
-          <div className="relative flex items-end gap-2 max-w-4xl mx-auto">
-            <div className="bg-white rounded-2xl border border-[#d7dfd6] p-3 shadow-lg">
-            <Tooltip content="Model selection will be available in Phase 3" position="top">
-              <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed">
-                <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
-                <span className="text-sm font-medium text-[#2e4037]">Auto</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
+        <form onSubmit={handleSubmit} className="flex-shrink-0 p-[17px_16px] bg-transparent border-t border-[#d7dfd6]">
+          <div className="relative flex items-end gap-2 max-w-4xl mx-auto mt-4">
+            <div className="bg-white rounded-2xl border border-[#d7dfd6] p-4 shadow-xl">
+              <Tooltip content="Model selection will be available in Phase 3" position="top">
+                <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed">
+                  <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
+                  <span className="text-sm font-medium text-[#2e4037]">Auto</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
+                </div>
+              </Tooltip>
+              
+              <div className="flex-1 relative">
+                <textarea
+                  ref={inputRef}
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  onCompositionStart={handleCompositionStart}
+                  onCompositionEnd={handleCompositionEnd}
+                  className="w-full bg-transparent resize-none border-none outline-none text-[#2e4037] placeholder-[#7d8d82] text-base py-2 pr-16 font-sans text-sm leading-relaxed min-h-[24px] max-h-48"
+                  placeholder="Ask AuraOS anything..."
+                  rows={1}
+                  aria-label="Message input"
+                />
               </div>
-            </Tooltip>
-            
-            <div className="flex-1 relative">
-              <textarea
-                ref={inputRef}
-                value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
-                onKeyDown={handleKeyDown}
-                onCompositionStart={handleCompositionStart}
-                onCompositionEnd={handleCompositionEnd}
-                className="w-full bg-transparent resize-none border-none outline-none text-[#2e4037] placeholder-[#7d8d82] text-base py-2 pr-16 font-sans text-sm leading-relaxed min-h-[24px] max-h-48"
-                placeholder="Ask AuraOS anything..."
-                rows={1}
-                aria-label="Message input"
-              />
+              
+              <div className="flex items-center gap-1">
+                <Tooltip content="File attachment will be available in Phase 3" position="top">
+                  <DisabledBtn aria-label="Attach file" title="File attachment will be available in Phase 3">
+                    <Paperclip className="w-5 h-5" aria-hidden="true" />
+                  </DisabledBtn>
+                </Tooltip>
+                <Tooltip content="Image attachment will be available in Phase 3" position="top">
+                  <DisabledBtn aria-label="Add image" title="Image attachment will be available in Phase 3">
+                    <Image className="w-5 h-5" aria-hidden="true" />
+                  </DisabledBtn>
+                </Tooltip>
+                <Tooltip content="Voice input will be available in Phase 3" position="top">
+                  <DisabledBtn aria-label="Voice input" title="Voice input will be available in Phase 3">
+                    <Mic className="w-5 h-5" aria-hidden="true" />
+                  </DisabledBtn>
+                </Tooltip>
+                <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue.trim() || isComposing} aria-label="Send message">
+                  <Send className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
-            
-            <div className="flex items-center gap-1">
-              <Tooltip content="File attachment will be available in Phase 3" position="top">
-                <DisabledBtn aria-label="Attach file" title="File attachment will be available in Phase 3">
-                  <Paperclip className="w-5 h-5" aria-hidden="true" />
-                </DisabledBtn>
-              </Tooltip>
-              <Tooltip content="Image attachment will be available in Phase 3" position="top">
-                <DisabledBtn aria-label="Add image" title="Image attachment will be available in Phase 3">
-                  <Image className="w-5 h-5" aria-hidden="true" />
-                </DisabledBtn>
-              </Tooltip>
-              <Tooltip content="Voice input will be available in Phase 3" position="top">
-                <DisabledBtn aria-label="Voice input" title="Voice input will be available in Phase 3">
-                  <Mic className="w-5 h-5" aria-hidden="true" />
-                </DisabledBtn>
-              </Tooltip>
-              <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue.trim() || isComposing} aria-label="Send message">
-                <Send className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          </div>
           
-          {/* Privacy indicators only - no shortcuts */}
-          <div className="mt-3 flex items-center justify-end gap-3 text-xs">
-            <span className="flex items-center gap-1.5 px-2 py-1 bg-[#496957]/10 border border-[#496957]/20 rounded-full">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#496957]" aria-hidden="true" />
-              <span className="text-[#496957] font-medium">Local-first</span>
-            </span>
-            <span className="flex items-center gap-1.5 px-2 py-1 bg-[#e0dfa0]/20 border border-[#e0dfa0]/30 rounded-full">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#e0dfa0]" aria-hidden="true" />
-              <span className="text-[#bdbd5f] font-medium">Private</span>
-            </span>
+            {/* Privacy indicators only - no shortcuts */}
+            <div className="mt-3 flex items-center justify-end gap-3 text-xs">
+              <span className="flex items-center gap-1.5 px-2 py-1 bg-[#496957]/10 border border-[#496957]/20 rounded-full">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#496957]" aria-hidden="true" />
+                <span className="text-[#496957] font-medium">Local-first</span>
+              </span>
+              <span className="flex items-center gap-1.5 px-2 py-1 bg-[#e0dfa0]/20 border border-[#e0dfa0]/30 rounded-full">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#e0dfa0]" aria-hidden="true" />
+                <span className="text-[#bdbd5f] font-medium">Private</span>
+              </span>
+            </div>
           </div>
         </form>
       </div>
@@ -198,11 +198,6 @@ function MessageBubble({ message }: { message: Message }) {
           )}
         </div>
       </div>
-      {isUser && (
-        <div className="w-8 h-8 rounded-full bg-[#e0dfa0]/30 flex items-center justify-center flex-shrink-0 mt-1">
-          <span className="text-[11px] font-semibold text-[#bdbd5f]">U</span>
-        </div>
-      )}
     </div>
   );
 }
