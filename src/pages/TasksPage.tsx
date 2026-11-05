@@ -87,13 +87,11 @@ export function TasksPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Tooltip content="Task settings will be available in Phase 3" position="top">
-              <DisabledButton aria-label="Settings" title="Task settings will be available in Phase 3">
-                <Settings className="w-5 h-5" aria-hidden="true" />
-              </DisabledButton>
-            </Tooltip>
+            <DisabledButton aria-label="Settings" title="Task settings will be available in Phase 3">
+              <Settings className="w-5 h-5" aria-hidden="true" />
+            </DisabledButton>
             <Tooltip content="Create new task will be available in Phase 3" position="top">
-              <button className="px-4 py-2 rounded-lg bg-[#496957] text-white text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-2" aria-label="New task" disabled>
+              <button className="px-4 py-2 rounded-lg bg-[#496957] text-white text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-2 cursor-not-allowed" aria-label="New task" aria-disabled="true">
                 <Plus className="w-4 h-4" aria-hidden="true" />
                 New Task
               </button>
@@ -252,18 +250,14 @@ export function TasksPage() {
                     Close
                   </button>
                   {selectedTask.status === 'running' && (
-                    <Tooltip content="Pause task will be available in Phase 3" position="top">
-                      <DisabledButton title="Pause task will be available in Phase 3">
-                        <Pause className="w-4 h-4" /> Pause
-                      </DisabledButton>
-                    </Tooltip>
+                    <DisabledButton title="Pause task will be available in Phase 3">
+                      <Pause className="w-4 h-4" /> Pause
+                    </DisabledButton>
                   )}
                   {selectedTask.status === 'pending' && (
-                    <Tooltip content="Start task will be available in Phase 3" position="top">
-                      <DisabledButton title="Start task will be available in Phase 3">
-                        <Play className="w-4 h-4" /> Start
-                      </DisabledButton>
-                    </Tooltip>
+                    <DisabledButton title="Start task will be available in Phase 3">
+                      <Play className="w-4 h-4" /> Start
+                    </DisabledButton>
                   )}
                 </div>
               </div>
@@ -359,11 +353,9 @@ function TaskRow({ task, onClick }: { task: Task; onClick: () => void }) {
       </td>
       <td className="px-3 py-3 text-[#7d8d82] text-sm">{task.createdAt.toLocaleDateString()}</td>
       <td className="p-3 text-right">
-        <Tooltip content="Task options will be available in Phase 3" position="top">
-          <DisabledButton aria-label="More options" title="Task options will be available in Phase 3">
-            <MoreVertical className="w-4 h-4" aria-hidden="true" />
-          </DisabledButton>
-        </Tooltip>
+        <DisabledButton aria-label="More options" title="Task options will be available in Phase 3">
+          <MoreVertical className="w-4 h-4" aria-hidden="true" />
+        </DisabledButton>
       </td>
     </tr>
   );
@@ -414,11 +406,9 @@ function TaskCard({ task, onClick }: { task: Task; onClick: () => void }) {
         <span className="px-2 py-0.5 rounded-full text-[10px] font-medium text-white" style={{ backgroundColor: priority.color }}>
           {priority.label}
         </span>
-        <Tooltip content="Task options will be available in Phase 3" position="top">
-          <DisabledButton aria-label="More options" title="Task options will be available in Phase 3">
-            <MoreVertical className="w-4 h-4" aria-hidden="true" />
-          </DisabledButton>
-        </Tooltip>
+        <DisabledButton aria-label="More options" title="Task options will be available in Phase 3">
+          <MoreVertical className="w-4 h-4" aria-hidden="true" />
+        </DisabledButton>
       </div>
       <p className="font-medium text-[#2e4037] text-sm mb-1">{task.title}</p>
       <p className="text-[11px] text-[#7d8d82] mb-2 line-clamp-2">{task.description}</p>

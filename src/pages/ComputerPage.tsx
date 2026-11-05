@@ -21,16 +21,12 @@ export function ComputerPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Tooltip content="Refresh system information will be available in Phase 4" position="top">
-              <DisabledButton aria-label="Refresh" title="Refresh system information will be available in Phase 4">
-                <RefreshCw className="w-5 h-5" aria-hidden="true" />
-              </DisabledButton>
-            </Tooltip>
-            <Tooltip content="System settings will be available in Phase 4" position="top">
-              <DisabledButton aria-label="Settings" title="System settings will be available in Phase 4">
-                <Settings className="w-5 h-5" aria-hidden="true" />
-              </DisabledButton>
-            </Tooltip>
+            <DisabledButton aria-label="Refresh" title="Refresh system information will be available in Phase 4">
+              <RefreshCw className="w-5 h-5" aria-hidden="true" />
+            </DisabledButton>
+            <DisabledButton aria-label="Settings" title="System settings will be available in Phase 4">
+              <Settings className="w-5 h-5" aria-hidden="true" />
+            </DisabledButton>
           </div>
         </div>
 
@@ -123,30 +119,22 @@ function OverviewTab() {
           <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Quick Actions</h3>
         </div>
         <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <Tooltip content="Launch terminal will be available in Phase 4" position="top">
-            <DisabledButton title="Launch terminal will be available in Phase 4">
-              <Play className="w-4 h-4" />
-              Launch Terminal
-            </DisabledButton>
-          </Tooltip>
-          <Tooltip content="Resource monitor will be available in Phase 4" position="top">
-            <DisabledButton title="Resource monitor will be available in Phase 4">
-              <Activity className="w-4 h-4" />
-              Resource Monitor
-            </DisabledButton>
-          </Tooltip>
-          <Tooltip content="App manager will be available in Phase 4" position="top">
-            <DisabledButton title="App manager will be available in Phase 4">
-              <Square className="w-4 h-4" />
-              App Manager
-            </DisabledButton>
-          </Tooltip>
-          <Tooltip content="System settings will be available in Phase 4" position="top">
-            <DisabledButton title="System settings will be available in Phase 4">
-              <Settings className="w-4 h-4" />
-              System Settings
-            </DisabledButton>
-          </Tooltip>
+          <DisabledButton title="Launch terminal will be available in Phase 4">
+            <Play className="w-4 h-4" />
+            Launch Terminal
+          </DisabledButton>
+          <DisabledButton title="Resource monitor will be available in Phase 4">
+            <Activity className="w-4 h-4" />
+            Resource Monitor
+          </DisabledButton>
+          <DisabledButton title="App manager will be available in Phase 4">
+            <Square className="w-4 h-4" />
+            App Manager
+          </DisabledButton>
+          <DisabledButton title="System settings will be available in Phase 4">
+            <Settings className="w-4 h-4" />
+            System Settings
+          </DisabledButton>
         </div>
       </div>
     </div>
@@ -193,15 +181,11 @@ function TerminalTab() {
               <div className="w-3 h-3 rounded-full bg-[#ecc94b]" />
               <div className="w-3 h-3 rounded-full bg-[#38a169]" />
             </div>
-            <span className="text-[12px] text-[#7d8d82] font-mono">terminal@auraos:~$</span>
+            <span className="text-[12px] text-[#7d8d82] font-mono">terminal@auraos:~$ — Sample Data</span>
           </div>
           <div className="flex items-center gap-2">
-            <Tooltip content="New tab will be available in Phase 4" position="top">
-              <DisabledButton title="New tab will be available in Phase 4">+</DisabledButton>
-            </Tooltip>
-            <Tooltip content="Split pane will be available in Phase 4" position="top">
-              <DisabledButton title="Split pane will be available in Phase 4">⧉</DisabledButton>
-            </Tooltip>
+            <DisabledButton title="New tab will be available in Phase 4">+</DisabledButton>
+            <DisabledButton title="Split pane will be available in Phase 4">⧉</DisabledButton>
           </div>
         </div>
         <div className="p-4 font-mono text-[13px] bg-[#1e1e20] text-[#e1e1e3] h-[400px] overflow-y-auto">
@@ -294,12 +278,12 @@ function AppCard({ app }: { app: { name: string; category: string; status: strin
             isRunning
               ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]'
               : 'bg-[#496957] text-white'
-          }`} disabled aria-disabled="true">
+          }`} aria-disabled="true">
             {isRunning ? 'Stop' : 'Launch'}
           </button>
         </Tooltip>
         <Tooltip content="App details will be available in Phase 4" position="top">
-          <button className="px-3 py-2 rounded-lg text-[11px] font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors opacity-50 cursor-not-allowed" disabled aria-disabled="true">
+          <button className="px-3 py-2 rounded-lg text-[11px] font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors opacity-50 cursor-not-allowed" aria-disabled="true">
             Details
           </button>
         </Tooltip>

@@ -93,21 +93,15 @@ export function FilesPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Tooltip content="Upload files will be available in Phase 4" position="top">
-              <DisabledButton aria-label="Upload" title="Upload files will be available in Phase 4">
-                <Upload className="w-5 h-5" aria-hidden="true" />
-              </DisabledButton>
-            </Tooltip>
-            <Tooltip content="Create new folder will be available in Phase 4" position="top">
-              <DisabledButton aria-label="New folder" title="Create new folder will be available in Phase 4">
-                <Plus className="w-5 h-5" aria-hidden="true" />
-              </DisabledButton>
-            </Tooltip>
-            <Tooltip content="More options will be available in Phase 4" position="top">
-              <DisabledButton aria-label="More options" title="More options will be available in Phase 4">
-                <MoreVertical className="w-5 h-5" aria-hidden="true" />
-              </DisabledButton>
-            </Tooltip>
+            <DisabledButton aria-label="Upload" title="Upload files will be available in Phase 4">
+              <Upload className="w-5 h-5" aria-hidden="true" />
+            </DisabledButton>
+            <DisabledButton aria-label="New folder" title="Create new folder will be available in Phase 4">
+              <Plus className="w-5 h-5" aria-hidden="true" />
+            </DisabledButton>
+            <DisabledButton aria-label="More options" title="More options will be available in Phase 4">
+              <MoreVertical className="w-5 h-5" aria-hidden="true" />
+            </DisabledButton>
           </div>
         </div>
 
@@ -234,21 +228,15 @@ export function FilesPage() {
           <div className="flex items-center justify-between px-[17px_16px] py-3 bg-[#496957]/5 border-t border-[#496957]/20 flex-shrink-0">
             <span className="text-sm text-[#496957] font-medium">{selectedFiles.size} item(s) selected</span>
             <div className="flex items-center gap-2">
-              <Tooltip content="Copy selected items will be available in Phase 4" position="top">
-                <DisabledButton title="Copy selected items will be available in Phase 4">
-                  <Copy className="w-3.5 h-3.5 inline mr-1" /> Copy
-                </DisabledButton>
-              </Tooltip>
-              <Tooltip content="Download selected items will be available in Phase 4" position="top">
-                <DisabledButton title="Download selected items will be available in Phase 4">
-                  <Download className="w-3.5 h-3.5 inline mr-1" /> Download
-                </DisabledButton>
-              </Tooltip>
-              <Tooltip content="Delete selected items will be available in Phase 4" position="top">
-                <DisabledButton title="Delete selected items will be available in Phase 4">
-                  <Trash2 className="w-3.5 h-3.5 inline mr-1" /> Delete
-                </DisabledButton>
-              </Tooltip>
+              <DisabledButton title="Copy selected items will be available in Phase 4">
+                <Copy className="w-3.5 h-3.5 inline mr-1" /> Copy
+              </DisabledButton>
+              <DisabledButton title="Download selected items will be available in Phase 4">
+                <Download className="w-3.5 h-3.5 inline mr-1" /> Download
+              </DisabledButton>
+              <DisabledButton title="Delete selected items will be available in Phase 4">
+                <Trash2 className="w-3.5 h-3.5 inline mr-1" /> Delete
+              </DisabledButton>
             </div>
           </div>
         )}

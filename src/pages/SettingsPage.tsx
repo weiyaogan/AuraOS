@@ -1,6 +1,6 @@
 import { PageTransition } from '../components/PageTransition';
 import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw } from 'lucide-react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
 
@@ -93,39 +93,51 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] = useState<'general' | 'appearance' | 'notifications' | 'privacy' | 'storage' | 'advanced'>('general');
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [statusMessage, setStatusMessage] = useState('');
   const [resetConfirm, setResetConfirm] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
-  // Track unsaved changes
-  useEffect(() => {
-    setHasUnsavedChanges(true);
-  }, [settings]);
-
   const handleChange = useCallback((key: string, value: any) => {
     setSettings(prev => ({ ...prev, [key]: value }));
+    setHasUnsavedChanges(true);
+    setSaveStatus('idle');
+    setStatusMessage('');
   }, []);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(() => {
     setSaveStatus('saving');
     const success = saveSettings(settings);
     if (success) {
       setSaveStatus('saved');
       setHasUnsavedChanges(false);
+      setStatusMessage('Settings saved.');
     } else {
       setSaveStatus('error');
+      setStatusMessage('Failed to save settings.');
     }
     setTimeout(() => setSaveStatus('idle'), 3000);
   }, [settings]);
 
   const handleReset = () => {
+    let cleared = true;
     try {
       localStorage.removeItem('auraos-settings');
-    } catch {}
+    } catch {
+      cleared = false;
+    }
     setSettings(DEFAULT_SETTINGS);
-    setSaveStatus('saved');
     setHasUnsavedChanges(false);
+    if (cleared) {
+      setSaveStatus('saved');
+      setStatusMessage('Settings reset to defaults.');
+    } else {
+      setSaveStatus('error');
+      setStatusMessage('Settings reset for this session, but saved settings could not be cleared.');
+    }
     setTimeout(() => setSaveStatus('idle'), 3000);
   };
+
+  const isSaveDisabled = saveStatus === 'saving' || (!hasUnsavedChanges && saveStatus !== 'error');
 
   const sections: SettingSection[] = [
     { id: 'general', label: 'General', icon: SettingsIcon, component: <GeneralSettings settings={settings} onChange={handleChange} /> },
@@ -178,13 +190,17 @@ export function SettingsPage() {
                     ? 'bg-[#496957] text-white hover:bg-[#3d5a4b]'
                     : 'bg-[#d7dfd6] text-[#7d8d82] cursor-not-allowed'
                 }`}
-                onClick={handleSave}
-                disabled={saveStatus === 'saving' || (!hasUnsavedChanges && saveStatus !== 'error')}
+                onClick={isSaveDisabled ? undefined : handleSave}
+                aria-disabled={isSaveDisabled}
+                disabled={saveStatus === 'saving'}
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
                 {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Save Changes'}
               </button>
             </Tooltip>
+            <span role="status" aria-live="polite" className="sr-only">
+              {statusMessage}
+            </span>
           </div>
         </div>
 
@@ -495,7 +511,7 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
       <SettingGroup title="Data Location">
         <SettingItem label="Data directory" description="Where AuraOS stores its data">
           <div className="flex items-center gap-2">
-            <input type="text" value={settings.dataPath || '(not set)'} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono" />
+            <input type="text" value={settings.dataPath} placeholder="(not set)" readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono" />
             <button className="px-3 py-1.5 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors" disabled title="Changing data directory will be implemented in Phase 4">
               Change
             </button>
@@ -538,7 +554,7 @@ function StorageSettings({ settings, onChange }: { settings: any; onChange: (key
           </SettingItem>
         </div>
         <SettingItem label="Backup location" description="Where to store backups">
-          <input type="text" value={settings.backupLocation || '(not set)'} readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono max-w-md" />
+          <input type="text" value={settings.backupLocation} placeholder="(not set)" readOnly className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono max-w-md" />
         </SettingItem>
         <div className="flex gap-3">
           <button className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-1.5" disabled title="Export backup functionality will be implemented in Phase 4">

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ReactNode, useState, useRef, useEffect, useCallback, useId } from 'react';
+import { ReactNode, useState, useRef, useLayoutEffect, useCallback, useId } from 'react';
 
 interface TooltipProps {
   children: ReactNode;
@@ -8,29 +8,39 @@ interface TooltipProps {
   disabled?: boolean;
 }
 
+type AnyRef = React.Ref<HTMLElement> | undefined;
+
+function setRef(ref: AnyRef, node: HTMLElement | null) {
+  if (!ref) return;
+  if (typeof ref === 'function') {
+    ref(node);
+  } else {
+    (ref as React.MutableRefObject<HTMLElement | null>).current = node;
+  }
+}
+
 export function Tooltip({ children, content, position = 'top', disabled = false }: TooltipProps) {
   const [isVisible, setIsVisible] = useState(false);
-  const triggerRef = useRef<HTMLElement>(null);
-  const tooltipRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tooltipId = useId();
 
   const showTooltip = useCallback(() => {
-    console.log('[Tooltip] showTooltip called, disabled:', disabled);
     if (!disabled) setIsVisible(true);
   }, [disabled]);
 
   const hideTooltip = useCallback(() => {
-    console.log('[Tooltip] hideTooltip called');
     setIsVisible(false);
   }, []);
 
-  // Position tooltip relative to trigger
-  useEffect(() => {
-    if (!isVisible || !triggerRef.current || !tooltipRef.current) return;
+  // Position the tooltip next to its trigger, clamped to the viewport.
+  useLayoutEffect(() => {
+    if (!isVisible) return;
+    const trigger = triggerRef.current;
+    const tooltip = tooltipRef.current;
+    if (!trigger || !tooltip) return;
 
     const updatePosition = () => {
-      const trigger = triggerRef.current!;
-      const tooltip = tooltipRef.current!;
       const rect = trigger.getBoundingClientRect();
       const tooltipRect = tooltip.getBoundingClientRect();
 
@@ -56,14 +66,11 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
           break;
       }
 
-      // Keep tooltip in viewport
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-
-      if (left < 8) left = 8;
-      if (left + tooltipRect.width > viewportWidth - 8) left = viewportWidth - tooltipRect.width - 8;
-      if (top < 8) top = 8;
-      if (top + tooltipRect.height > viewportHeight - 8) top = viewportHeight - tooltipRect.height - 8;
+      const margin = 8;
+      const maxLeft = window.innerWidth - tooltipRect.width - margin;
+      const maxTop = window.innerHeight - tooltipRect.height - margin;
+      left = Math.min(Math.max(left, margin), Math.max(margin, maxLeft));
+      top = Math.min(Math.max(top, margin), Math.max(margin, maxTop));
 
       tooltip.style.left = `${left}px`;
       tooltip.style.top = `${top}px`;
@@ -77,37 +84,45 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
       window.removeEventListener('scroll', updatePosition, true);
       window.removeEventListener('resize', updatePosition);
     };
-  }, [isVisible, position]);
+  }, [isVisible, position, content]);
 
-  // Clone child and add event listeners while preserving existing ones
-  const childWithProps = React.isValidElement(children)
-    ? React.cloneElement(children as React.ReactElement, {
-        ref: triggerRef,
-        onMouseEnter: (e: React.MouseEvent) => {
-          console.log('[Tooltip] onMouseEnter fired');
-          children.props?.onMouseEnter?.(e);
-          showTooltip();
-        },
-        onMouseLeave: (e: React.MouseEvent) => {
-          console.log('[Tooltip] onMouseLeave fired');
-          children.props?.onMouseLeave?.(e);
-          hideTooltip();
-        },
-        onFocus: (e: React.FocusEvent) => {
-          console.log('[Tooltip] onFocus fired');
-          children.props?.onFocus?.(e);
-          showTooltip();
-        },
-        onBlur: (e: React.FocusEvent) => {
-          console.log('[Tooltip] onBlur fired');
-          children.props?.onBlur?.(e);
-          hideTooltip();
-        },
-        'aria-describedby': isVisible ? tooltipId : undefined,
-      })
-    : children;
+  // Clone the child, preserving its own handlers and ref, and add tooltip behaviour.
+  let childWithProps = children;
+  if (React.isValidElement(children)) {
+    const child = children as React.ReactElement & { ref?: AnyRef };
+    const childProps = (child.props ?? {}) as {
+      onMouseEnter?: React.MouseEventHandler;
+      onMouseLeave?: React.MouseEventHandler;
+      onFocus?: React.FocusEventHandler;
+      onBlur?: React.FocusEventHandler;
+    };
 
-  if (disabled) return childWithProps;
+    childWithProps = React.cloneElement(child as React.ReactElement<any>, {
+      ref: (node: HTMLElement | null) => {
+        triggerRef.current = node;
+        setRef(child.ref, node);
+      },
+      onMouseEnter: (e: React.MouseEvent) => {
+        childProps.onMouseEnter?.(e);
+        showTooltip();
+      },
+      onMouseLeave: (e: React.MouseEvent) => {
+        childProps.onMouseLeave?.(e);
+        hideTooltip();
+      },
+      onFocus: (e: React.FocusEvent) => {
+        childProps.onFocus?.(e);
+        showTooltip();
+      },
+      onBlur: (e: React.FocusEvent) => {
+        childProps.onBlur?.(e);
+        hideTooltip();
+      },
+      'aria-describedby': isVisible ? tooltipId : undefined,
+    });
+  }
+
+  if (disabled) return <>{childWithProps}</>;
 
   return (
     <>
@@ -116,12 +131,9 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
         <div
           ref={tooltipRef}
           id={tooltipId}
-          className="fixed z-50 px-2 py-1 text-[10px] font-medium text-white bg-[#2e4037] rounded shadow-lg pointer-events-none animate-fade-in"
+          className="fixed z-50 px-2 py-1 text-[10px] font-medium text-white bg-[#2e4037] rounded shadow-lg pointer-events-none"
           role="tooltip"
-          style={{
-            left: '0px',
-            top: '0px',
-          }}
+          style={{ left: '0px', top: '0px', maxWidth: 'calc(100vw - 16px)' }}
         >
           {content}
         </div>
@@ -145,13 +157,12 @@ export function DisabledButton({
 }) {
   return (
     <Tooltip content={title} position="top">
-      <span className="inline-block" tabIndex={0}>
+      <span className="inline-flex" tabIndex={0}>
         <button
           {...props}
           disabled
           className={`opacity-50 cursor-not-allowed ${className}`}
           aria-disabled="true"
-          title={title}
         >
           {children}
         </button>
