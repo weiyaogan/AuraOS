@@ -24,7 +24,7 @@
 @layer components {
   .desktop {
     @apply bg-page border border-[#cbd5cb] grid overflow-hidden;
-    grid-template-columns: 208px 1fr;
+    grid-template-columns: var(--sidebar-width, 208px) 1fr;
     /* Fill entire viewport */
     width: 100vw;
     height: 100vh;

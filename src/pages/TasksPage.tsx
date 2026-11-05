@@ -18,16 +18,7 @@ interface Task {
   tags: string[];
 }
 
-const mockTasks: Task[] = [
-  { id: '1', title: 'Organize Downloads folder', description: 'Sort files by type and date', status: 'completed', priority: 'medium', assignee: 'AuraOS', createdAt: new Date(Date.now() - 86400000), startedAt: new Date(Date.now() - 86000000), completedAt: new Date(Date.now() - 85000000), progress: 100, tags: ['files', 'organization'] },
-  { id: '2', title: 'Research TypeScript best practices', description: 'Find latest patterns for React projects', status: 'running', priority: 'high', assignee: 'Agent', createdAt: new Date(Date.now() - 3600000), startedAt: new Date(Date.now() - 300000), progress: 45, tags: ['research', 'typescript'] },
-  { id: '3', title: 'Create backup of project files', description: 'Backup to external drive', status: 'pending', priority: 'high', assignee: 'User', createdAt: new Date(Date.now() - 7200000), progress: 0, tags: ['backup', 'maintenance'] },
-  { id: '4', title: 'System resource monitoring', description: 'Track CPU, RAM, disk usage', status: 'running', priority: 'low', assignee: 'AuraOS', createdAt: new Date(Date.now() - 1800000), startedAt: new Date(Date.now() - 1700000), progress: 60, tags: ['monitoring', 'system'] },
-  { id: '5', title: 'Email response drafting', description: 'Draft replies to pending emails', status: 'paused', priority: 'medium', assignee: 'Agent', createdAt: new Date(Date.now() - 5400000), startedAt: new Date(Date.now() - 5000000), progress: 30, tags: ['communication', 'email'] },
-  { id: '6', title: 'Code review for PR #234', description: 'Review authentication changes', status: 'failed', priority: 'critical', assignee: 'User', createdAt: new Date(Date.now() - 10800000), startedAt: new Date(Date.now() - 10000000), completedAt: new Date(Date.now() - 9500000), progress: 0, tags: ['code-review', 'security'] },
-  { id: '7', title: 'Generate weekly summary', description: 'Compile activity report', status: 'pending', priority: 'low', assignee: 'AuraOS', createdAt: new Date(), progress: 0, tags: ['reporting', 'automation'] },
-  { id: '8', title: 'Clean temporary files', description: 'Remove cache and temp files', status: 'pending', priority: 'medium', assignee: 'AuraOS', createdAt: new Date(), progress: 0, tags: ['cleanup', 'maintenance'] },
-];
+const mockTasks: Task[] = [];
 
 const statusConfig = {
   pending: { label: 'Pending', color: '#e0dfa0', bg: '#fefce8', icon: Clock },
