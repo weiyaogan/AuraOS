@@ -75,7 +75,7 @@ export function TasksPage() {
         {/* Header */}
         <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-auto">
               <CheckSquare className="w-5 h-5 text-[#496957]" aria-hidden="true" />
             </div>
             <div>

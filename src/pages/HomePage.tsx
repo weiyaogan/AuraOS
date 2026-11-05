@@ -1,6 +1,7 @@
 import { AuraCore } from '../components/AuraCore';
 import { useNavigation } from '../context/NavigationContext';
-import { Tooltip, DisabledButton as DisabledBtn } from '../components/Tooltip';
+import { Tooltip } from '../components/Tooltip';
+import { Plus } from 'lucide-react';
 
 export function HomePage() {
   const { navigate } = useNavigation();
@@ -22,10 +23,6 @@ export function HomePage() {
       {/* Top line */}
       <div className="topline flex-shrink-0 mb-6">
         <span>{getDay().toUpperCase()} · YOUR WORKSPACE</span>
-        <span className="online flex items-center gap-[5px] font-normal text-[10px]">
-          <i className="dot w-[6px] h-[6px] rounded-full bg-[#76a486]" aria-hidden="true" />
-          ONLINE <b className="dots text-[#6e7f74] text-[17px] leading-[8px] ml-[3px]" aria-hidden="true">···</b>
-        </span>
       </div>
 
       {/* Greeting section */}
@@ -36,8 +33,12 @@ export function HomePage() {
           </h1>
           <p className="subtitle text-[#829087] text-[12px] m-0">Your digital space is ready.</p>
         </div>
-        <div className="ready bg-[#f5f6f2] text-[#617467] rounded-[20px] px-[11px] py-[9px] text-[10px] whitespace-nowrap font-medium flex-shrink-0">
-          ALL SYSTEMS READY
+        <div className="ml-auto flex items-center gap-3">
+          <Tooltip content="Create new task" position="left">
+            <button onClick={() => navigate('tasks')} className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center text-[#496957] hover:bg-[#496957]/20 transition-colors" aria-label="New task">
+              <Plus className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </Tooltip>
         </div>
       </section>
 
@@ -53,10 +54,10 @@ export function HomePage() {
       {/* Quick Access */}
       <div className="quick-head flex items-center justify-between mb-4 mt-6 flex-shrink-0">
         <strong className="text-[14px] text-[#242b28]">QUICK ACCESS</strong>
-        <Tooltip content="View all capabilities will be available in Phase 3" position="top">
-          <DisabledBtn className="text-[#89958c] text-[10px] cursor-pointer hover:text-[#496957]" title="View all capabilities will be available in Phase 3">
+        <Tooltip content="View all capabilities" position="top">
+          <button onClick={() => navigate('computer')} className="text-[#89958c] text-[10px] cursor-pointer hover:text-[#496957] font-medium" aria-label="View all capabilities">
             VIEW ALL →
-          </DisabledBtn>
+          </button>
         </Tooltip>
       </div>
 
@@ -64,7 +65,7 @@ export function HomePage() {
         <QuickCard icon={<ComputerIcon />} label="Computer" onClick={() => navigate('computer')} />
         <QuickCard icon={<FilesIcon />} label="Files" onClick={() => navigate('files')} />
         <QuickCard icon={<TasksIcon />} label="Tasks" onClick={() => navigate('tasks')} />
-        <QuickCard icon={<AppsIcon />} label="Apps" onClick={() => navigate('computer')} />
+        <QuickCard icon={<ChatIcon />} label="Chat" onClick={() => navigate('chat')} />
       </section>
     </main>
   );
@@ -118,11 +119,10 @@ function TasksIcon() {
   );
 }
 
-function AppsIcon() {
+function ChatIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M3 9h18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
