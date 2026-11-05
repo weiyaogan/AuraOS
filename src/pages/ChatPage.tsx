@@ -85,9 +85,9 @@ export function ChatPage() {
         </div>
 
         {/* Input Area */}
-        <form onSubmit={handleSubmit} className="flex-shrink-0 p-[17px_16px] bg-transparent border-t border-[#d7dfd6]">
-          <div className="relative flex items-end gap-2 mx-4 mt-4">
-            <div className="bg-white rounded-2xl border border-[#d7dfd6] p-4 shadow-xl">
+        <form onSubmit={handleSubmit} className="flex-shrink-0 py-[17px] px-0 bg-transparent border-t border-[#d7dfd6]">
+          <div className="relative flex items-end gap-2 max-w-full">
+            <div className="bg-white rounded-2xl border border-[#d7dfd6] p-4 shadow-xl w-full">
               <Tooltip content="Model selection will be available in Phase 3" position="top">
                 <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed">
                   <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
