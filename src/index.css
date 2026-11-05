@@ -1,0 +1,193 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    @apply box-border;
+  }
+  
+  html, body {
+    @apply m-0 bg-white;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+  
+  body {
+    @apply font-sans text-ink antialiased;
+    font-family: Inter, "Segoe UI", Arial, sans-serif;
+  }
+}
+
+@layer components {
+  .desktop {
+    @apply bg-page border border-[#cbd5cb] grid overflow-hidden;
+    grid-template-columns: 208px 1fr;
+    /* Fill entire viewport */
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    border-radius: 0;
+  }
+  
+  .sidebar {
+    @apply bg-sidebar flex flex-col min-w-0 overflow-hidden;
+  }
+  
+  .brand {
+    @apply flex items-center gap-[9px] mb-[17px] flex-shrink-0;
+  }
+  
+  .brand-mark {
+    @apply w-[31px] h-[31px] rounded-[8px] bg-[#263a32] grid place-items-center flex-none;
+  }
+  
+  .brand-mark svg {
+    @apply w-[23px] h-[23px];
+  }
+  
+  .brand-name {
+    @apply text-[14px] font-bold tracking-[-0.3px] text-[#17251f];
+  }
+  
+  .nav-label {
+    @apply mb-[14px] text-[#829187] text-[10px] font-bold tracking-[0.2px] flex-shrink-0;
+  }
+  
+  .nav {
+    @apply flex flex-col gap-[9px] flex-1 min-h-0 overflow-y-auto;
+  }
+  
+  .nav-item {
+    @apply min-h-[32px] flex items-center gap-[9px] px-[8px] rounded-[8px] text-[#40554a] text-[12px] whitespace-nowrap cursor-pointer transition-colors flex-shrink-0;
+  }
+  
+  .nav-item:hover {
+    @apply bg-green-soft/50;
+  }
+  
+  .nav-item.active {
+    @apply bg-green-soft text-[#263c31] font-semibold;
+  }
+  
+  .nav-item svg,
+  .setting svg,
+  .quick-icon svg {
+    @apply w-[15px] h-[15px] fill-none stroke-current stroke-[1.7] flex-shrink-0;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  
+  .setting {
+    @apply mt-auto flex items-center gap-[9px] p-[8px_1px] text-[#6e7f74] text-[12px] cursor-pointer flex-shrink-0;
+  }
+  
+  .setting:hover {
+    @apply text-green;
+  }
+  
+  main {
+    @apply min-w-0 p-[17px_16px_24px] flex flex-col min-h-0;
+  }
+  
+  .topline {
+    @apply flex items-center justify-between text-[#829087] text-[10px] font-bold flex-shrink-0;
+  }
+  
+  .online {
+    @apply flex items-center gap-[5px] font-normal text-[10px];
+  }
+  
+  .dot {
+    @apply w-[6px] h-[6px] rounded-full bg-[#76a486];
+  }
+  
+  .dots {
+    @apply text-[#6e7f74] text-[17px] leading-[8px] ml-[3px];
+  }
+  
+  .intro {
+    @apply flex items-center justify-between mb-[12px] mt-[19px] flex-shrink-0;
+  }
+  
+  h1 {
+    @apply text-[clamp(27px,4.8vw,36px)] leading-[1.05] font-normal tracking-[-1px] mb-[6px];
+  }
+  
+  .subtitle {
+    @apply text-[#829087] text-[12px] m-0;
+  }
+  
+  .ready {
+    @apply bg-card text-[#617467] rounded-[20px] px-[11px] py-[9px] text-[10px] whitespace-nowrap font-medium flex-shrink-0;
+  }
+  
+  .core-panel {
+    @apply min-h-0 flex-1 border border-border rounded-[16px] bg-panel flex flex-col items-center justify-center gap-4 overflow-hidden;
+  }
+  
+  .core-logo {
+    @apply w-[100px] h-[100px] flex-shrink-0;
+  }
+  
+  .core-title {
+    @apply text-[24px] font-normal m-0 text-[#385244] flex-shrink-0;
+  }
+  
+  .core-subtitle {
+    @apply text-[12px] text-[#87958b] m-0 flex-shrink-0;
+  }
+  
+  .quick-head {
+    @apply flex items-center justify-between mb-4 mt-6 flex-shrink-0;
+  }
+  
+  .quick-head strong {
+    @apply text-[14px] text-[#242b28];
+  }
+  
+  .view-all {
+    @apply text-[#89958c] text-[10px] cursor-pointer;
+  }
+  
+  .view-all:hover {
+    @apply text-green;
+  }
+  
+  .quick-grid {
+    @apply grid gap-4 flex-shrink-0;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  
+  .quick-card {
+    @apply min-w-0 h-[64px] border border-[#d7dfd6] rounded-[12px] bg-[#f5f6f2] p-4 flex flex-col justify-between text-[#42594b] text-[12px] cursor-pointer transition-colors;
+  }
+  
+  .quick-card:hover {
+    @apply border-[#496957]/50 shadow-sm;
+  }
+  
+  .quick-icon {
+    @apply text-[#557662] h-[17px] w-[17px] flex-shrink-0;
+  }
+  
+  /* Responsive - only for very small viewports */
+  @media (max-width: 560px) {
+    .desktop { 
+      grid-template-columns: 112px 1fr; 
+      border-radius: 0;
+    }
+    .sidebar { padding: 10px 7px; }
+    .brand { gap: 6px; }
+    .brand-name { font-size: 12px; }
+    .nav-item { font-size: 10px; gap: 6px; padding: 0 5px; }
+    main { padding: 12px 10px 0; }
+    .ready { display: none; }
+    .core-logo { width: 78px; height: 78px; }
+    .core-title { font-size: 19px; }
+    .quick-card { padding: 7px; font-size: 10px; height: 56px; }
+    .quick-grid { gap: 5px; }
+  }
+}
