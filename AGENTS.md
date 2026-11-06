@@ -59,3 +59,24 @@ Project skills live in `.opencode/skills/<skill-id>/SKILL.md` and are auto-disco
 ## Open decisions
 
 `requirement.md` Part 4 lists unresolved decisions: stack details, supported platforms, hardware, local and cloud AI, voice, browser support, updates, license, performance targets, and agent execution limits. Propose options and record the decision before implementing dependent work.
+
+
+---
+
+## Default AuraOS Engineering Skill
+
+For all development work in this repository, use the `auraos-engineer` skill as the default engineering guideline.
+
+Before performing coding, debugging, testing, code review, feature implementation, or architectural work:
+
+1. Read `.opencode/skills/auraos-engineer/SKILL.md`.
+2. Follow its applicable project-specific instructions throughout the task.
+3. Respect the approved AuraOS roadmap, current development phase, and current priorities.
+4. Follow its safety, coding, and verification standards.
+5. Use its final reporting format.
+
+Do not require the user to explicitly type `@auraos-engineer` for ordinary AuraOS development tasks.
+
+If the skill file is missing or cannot be read, report that clearly. Do not claim that the skill was loaded or followed when it was not.
+
+These instructions supplement the existing `AGENTS.md` content. They do not replace or override unrelated existing project instructions.
