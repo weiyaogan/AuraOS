@@ -65,7 +65,7 @@ export function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
       <div className="flex items-center gap-3 mb-6 flex-shrink-0">
         <AuraLogo size={36} />
         {!isCollapsed && (
-          <span className="font-bold text-[14px] tracking-[-0.3px] text-[#17251f]">AURA</span>
+          <span className="font-bold text-[14px] tracking-[-0.3px] text-[#17251f]">AuraOS</span>
         )}
       </div>
 

@@ -15,6 +15,10 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_AMBIGUOUS_CANDIDATES: usize = 12;
 const MAX_SCAN_DEPTH: usize = 6;
 const BUILTIN_CALCULATOR_ID: &str = "builtin:calculator";
+const FUZZY_MATCH_SCORE: u8 = 4;
+const AUTO_LAUNCH_MAX_SCORE: u8 = 3;
+const MAX_FUZZY_DISTANCE: usize = 2;
+const SUGGESTION_COUNT: usize = 3;
 
 #[cfg(target_os = "linux")]
 const PLATFORM_NAME: &str = "Linux";
@@ -273,17 +277,23 @@ pub fn find_by_name(raw_name: &str) -> FindResponse {
         }
     };
 
-    match select_match(&applications, &query) {
-        MatchSelection::None => FindResponse::NotFound {
-            message: format!("I couldn't find {query} on this computer."),
+    let (score, matches) = best_matches(&applications, &query);
+    let Some(score) = score else {
+        return FindResponse::NotFound {
+            message: not_found_message(&query, &applications),
             query,
-        },
-        MatchSelection::One(application) => FindResponse::Found {
+        };
+    };
+
+    if matches.len() == 1 && score <= AUTO_LAUNCH_MAX_SCORE {
+        let application = matches[0];
+        return FindResponse::Found {
             message: format!("{} found. Launching...", application.summary.name),
             application: application.summary.clone(),
-        },
-        MatchSelection::Many(matches) => ambiguous_find_response(&query, matches),
+        };
     }
+
+    ambiguous_find_response(&query, matches)
 }
 
 /// Resolve and launch a name in one call for callers that do not need
@@ -399,6 +409,15 @@ fn ambiguous_parts(
 }
 
 fn ambiguous_find_response(query: &str, matches: Vec<&ApplicationEntry>) -> FindResponse {
+    if matches.len() == 1 {
+        let application = matches[0];
+        return FindResponse::Ambiguous {
+            message: format!("Did you mean {}?", application.summary.name),
+            query: query.to_string(),
+            candidates: vec![application.summary.clone()],
+        };
+    }
+
     let (message, candidates) = ambiguous_parts(query, matches);
     FindResponse::Ambiguous {
         message,
@@ -407,20 +426,70 @@ fn ambiguous_find_response(query: &str, matches: Vec<&ApplicationEntry>) -> Find
     }
 }
 
+/// Build the user-facing message for a query that matched nothing, including
+/// the closest installed applications as suggestions.
+fn not_found_message(query: &str, applications: &Arc<Vec<ApplicationEntry>>) -> String {
+    let mut message = format!("I couldn't find {query} on this computer.");
+
+    let suggestions = closest_applications(applications, &query, SUGGESTION_COUNT);
+    if !suggestions.is_empty() {
+        let names: Vec<&str> = suggestions
+            .iter()
+            .map(|application| application.summary.name.as_str())
+            .collect();
+        message = format!("I couldn't find {query} on this computer. Did you mean {}?", names.join(", "));
+    }
+
+    message
+}
+
+/// Return the closest installed applications for a query, ordered by match
+/// quality and limited to the configured suggestion count.
+fn closest_applications<'a>(
+    applications: &'a [ApplicationEntry],
+    query: &str,
+    limit: usize,
+) -> Vec<&'a ApplicationEntry> {
+    let normalized_query = normalize_name(query);
+    let mut scored: Vec<(&'a ApplicationEntry, u8)> = Vec::new();
+
+    for application in applications {
+        if let Some(score) = match_score(&application.normalized_name, &normalized_query) {
+            scored.push((application, score));
+        }
+    }
+
+    scored.sort_by(|left, right| {
+        left.1
+            .cmp(&right.1)
+            .then_with(|| left.0.normalized_name.cmp(&right.0.normalized_name))
+    });
+
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(application, _)| application)
+        .collect()
+}
+
+#[cfg(test)]
 enum MatchSelection<'a> {
     None,
     One(&'a ApplicationEntry),
     Many(Vec<&'a ApplicationEntry>),
 }
 
-fn select_match<'a>(applications: &'a [ApplicationEntry], query: &str) -> MatchSelection<'a> {
+fn best_matches<'a>(
+    applications: &'a [ApplicationEntry],
+    query: &str,
+) -> (Option<u8>, Vec<&'a ApplicationEntry>) {
     let normalized_query = normalize_name(query);
     if normalized_query.is_empty() {
-        return MatchSelection::None;
+        return (None, Vec::new());
     }
 
     let mut best_score = None;
-    let mut matches = Vec::new();
+    let mut matches: Vec<&ApplicationEntry> = Vec::new();
 
     for application in applications {
         let Some(score) = match_score(&application.normalized_name, &normalized_query) else {
@@ -443,17 +512,36 @@ fn select_match<'a>(applications: &'a [ApplicationEntry], query: &str) -> MatchS
         }
     }
 
+    let Some(score) = best_score else {
+        return (None, Vec::new());
+    };
+
+    if matches.len() == 1 {
+        return (Some(score), matches);
+    }
+
+    let mut sorted = matches;
+    sorted.sort_by(|left, right| {
+        left.normalized_name
+            .cmp(&right.normalized_name)
+            .then_with(|| left.summary.id.cmp(&right.summary.id))
+    });
+
+    (Some(score), sorted)
+}
+
+#[cfg(test)]
+fn select_match<'a>(applications: &'a [ApplicationEntry], query: &str) -> MatchSelection<'a> {
+    let (score, matches) = best_matches(applications, query);
+
+    if score.is_none() {
+        return MatchSelection::None;
+    }
+
     match matches.len() {
         0 => MatchSelection::None,
         1 => MatchSelection::One(matches[0]),
-        _ => {
-            matches.sort_by(|left, right| {
-                left.normalized_name
-                    .cmp(&right.normalized_name)
-                    .then_with(|| left.summary.id.cmp(&right.summary.id))
-            });
-            MatchSelection::Many(matches)
-        }
+        _ => MatchSelection::Many(matches),
     }
 }
 
@@ -474,8 +562,64 @@ fn match_score(normalized_name: &str, normalized_query: &str) -> Option<u8> {
     } else if normalized_name.contains(normalized_query) {
         Some(3)
     } else {
-        None
+        fuzzy_score(normalized_name, normalized_query)
     }
+}
+
+/// Typo-tolerant fallback scoring. Returns the fuzzy confidence tier only when
+/// the normalised names are close enough that a minor spelling mistake is a
+/// plausible explanation for the difference (for example "firefx" for "firefox").
+/// Multi-word display names (for example "Firefox Web Browser") are also compared
+/// against each individual token so that a typo of a single application word
+/// (for example "firefx" for the "Firefox" token) is still recognised.
+fn fuzzy_score(normalized_name: &str, normalized_query: &str) -> Option<u8> {
+    let name_length = normalized_name.chars().count();
+    let query_length = normalized_query.chars().count();
+    if name_length < 3 || query_length < 3 {
+        return None;
+    }
+
+    if levenshtein_distance(normalized_name, normalized_query) <= MAX_FUZZY_DISTANCE {
+        return Some(FUZZY_MATCH_SCORE);
+    }
+
+    let tokens: Vec<&str> = normalized_name
+        .split_whitespace()
+        .map(|token| token.trim())
+        .filter(|token| !token.is_empty())
+        .collect();
+
+    for token in tokens {
+        if token.chars().count() < 3 {
+            continue;
+        }
+        if levenshtein_distance(token, normalized_query) <= MAX_FUZZY_DISTANCE {
+            return Some(FUZZY_MATCH_SCORE);
+        }
+    }
+
+    None
+}
+
+fn levenshtein_distance(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0usize; right.len() + 1];
+
+    for (index, left_character) in left.iter().enumerate() {
+        current[0] = index + 1;
+        for (position, right_character) in right.iter().enumerate() {
+            let substitution = previous[position] + usize::from(left_character != right_character);
+            current[position + 1] = substitution
+                .min(previous[position + 1] + 1)
+                .min(current[position] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+
+    previous[right.len()]
 }
 
 fn normalize_name(value: &str) -> String {
@@ -1405,6 +1549,138 @@ mod tests {
         let mut applications = vec![application("gnome-calculator", "Calculator")];
         add_builtin_calculator(&mut applications);
         assert_eq!(applications.len(), 1);
+    }
+
+    #[test]
+    fn fuzzy_matching_corrects_application_name_typos() {
+        let applications = vec![
+            application("firefox", "Firefox"),
+            application("chrome", "Google Chrome"),
+            application("calculator", "Calculator"),
+        ];
+
+        let (score, matches) = best_matches(&applications, "firefx");
+        assert_eq!(score, Some(FUZZY_MATCH_SCORE));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].summary.id, "firefox");
+
+        let (score, matches) = best_matches(&applications, "calcultor");
+        assert_eq!(score, Some(FUZZY_MATCH_SCORE));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].summary.id, "calculator");
+    }
+
+    #[test]
+    fn fuzzy_matching_handles_multi_word_application_names() {
+        let applications = vec![application("firefox", "Firefox Web Browser")];
+
+        let (score, matches) = best_matches(&applications, "firefx");
+        assert_eq!(score, Some(FUZZY_MATCH_SCORE));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].summary.id, "firefox");
+    }
+
+    #[test]
+    fn fuzzy_matching_handles_escaped_typo_in_multi_word_names() {
+        let applications = vec![application("firefox", "Firefox Web Browser")];
+
+        let (score, matches) = best_matches(&applications, "firef0x");
+        assert_eq!(score, Some(FUZZY_MATCH_SCORE));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].summary.id, "firefox");
+    }
+
+    #[test]
+    fn exact_match_on_multi_word_application_name_still_auto_launches() {
+        let applications = vec![application("firefox", "Firefox Web Browser")];
+
+        let (score, matches) = best_matches(&applications, "firefox");
+        assert_eq!(score, Some(1));
+        assert_eq!(matches.len(), 1);
+    }
+
+    #[test]
+    fn unrelated_names_do_not_get_incorrect_suggestions() {
+        let applications = vec![
+            application("firefox", "Firefox Web Browser"),
+            application("chrome", "Google Chrome"),
+        ];
+
+        let (score, matches) = best_matches(&applications, "xyzzy");
+        assert_eq!(score, None);
+        assert!(matches.is_empty());
+
+        let suggestions = closest_applications(&applications, "xyzzy", SUGGESTION_COUNT);
+        assert!(suggestions.is_empty());
+    }
+
+    #[test]
+    fn multiple_similarly_named_applications_request_confirmation() {
+        let applications = vec![
+            application("firefox-web", "Firefox Web Browser"),
+            application("firefox-browser", "Firefox Browser"),
+        ];
+
+        let (score, matches) = best_matches(&applications, "firefx");
+        assert_eq!(score, Some(FUZZY_MATCH_SCORE));
+        assert_eq!(matches.len(), 2);
+    }
+
+    #[test]
+    fn exact_matches_stay_auto_launchable_without_confirmation() {
+        let applications = vec![application("firefox", "Firefox")];
+
+        let (score, matches) = best_matches(&applications, "Firefox");
+        assert_eq!(score, Some(0));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].summary.id, "firefox");
+    }
+
+    #[test]
+    fn fuzzy_single_match_requests_user_confirmation() {
+        let applications = vec![application("firefox", "Firefox")];
+
+        let (score, matches) = best_matches(&applications, "firefx");
+        assert_eq!(score, Some(FUZZY_MATCH_SCORE));
+        assert_eq!(matches.len(), 1);
+
+        let response = ambiguous_find_response("firefx", matches);
+        match response {
+            FindResponse::Ambiguous { message, candidates, .. } => {
+                assert_eq!(message, "Did you mean Firefox?");
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].id, "firefox");
+            }
+            _ => panic!("expected an ambiguous response for a fuzzy match"),
+        }
+    }
+
+    #[test]
+    fn no_match_returns_low_confidence_and_suggests_closest_applications() {
+        let applications = vec![
+            application("firefox", "Firefox"),
+            application("chrome", "Google Chrome"),
+        ];
+
+        let (score, matches) = best_matches(&applications, "gta 6");
+        assert_eq!(score, None);
+        assert!(matches.is_empty());
+
+        let suggestions = closest_applications(&applications, "firef", SUGGESTION_COUNT);
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].summary.id, "firefox");
+    }
+
+    #[test]
+    fn multiple_equal_best_matches_still_request_confirmation() {
+        let applications = vec![
+            application("alpha", "Alpha Tool"),
+            application("beta", "Beta Tool"),
+        ];
+
+        let (score, matches) = best_matches(&applications, "tool");
+        assert_eq!(score, Some(2));
+        assert_eq!(matches.len(), 2);
     }
 
     #[test]

@@ -97,19 +97,70 @@ function invokeWithTimeout<T>(
   });
 }
 
-const LAUNCH_COMMAND_PATTERN = /^\s*(open|launch)\b([\s\S]*)$/i;
+const LAUNCH_COMMAND_PATTERN = /^\s*([a-z][a-z]*)\b([\s\S]*)$/i;
 
-function parseLaunchCommand(input: string): { applicationName: string } | null {
-  const match = input.match(LAUNCH_COMMAND_PATTERN);
-  if (!match) return null;
+const LAUNCH_COMMAND_ALIASES: Record<string, string> = {
+  open: 'open',
+  launch: 'launch',
+  start: 'start',
+  run: 'run',
+  execute: 'execute',
+  opn: 'open',
+  launc: 'launch',
+  strt: 'start',
+  runn: 'run',
+  exect: 'execute',
+};
 
-  const applicationName = match[2]
+interface ParsedLaunchCommand {
+  command: string;
+  applicationNames: string[];
+}
+
+function trimApplicationName(value: string): string {
+  return value
     .replace(/^[\s"'“”‘’.,!?;:()[\]{}]+/, '')
     .replace(/[\s"'“”‘’.,!?;:()[\]{}]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
 
-  return { applicationName };
+function parseLaunchCommand(input: string): ParsedLaunchCommand | null {
+  const match = input.match(LAUNCH_COMMAND_PATTERN);
+  if (!match) return null;
+
+  const command = LAUNCH_COMMAND_ALIASES[match[1].toLowerCase()];
+  if (!command) return null;
+
+  const rest = (match[2] ?? '').trim();
+  const rawNames = rest
+    .split(/\s*(?:,|&|\band\b)\s*/i)
+    .map((name) => trimApplicationName(name))
+    .filter((name) => name.length > 0);
+
+  const applicationNames: string[] = [];
+  for (const rawName of rawNames) {
+    const words = rawName.split(/\s+/).filter((word) => word.length > 0);
+    const dedupedWords: string[] = [];
+    for (const word of words) {
+      const previous = dedupedWords[dedupedWords.length - 1];
+      if (previous && previous.toLowerCase() === word.toLowerCase()) continue;
+      dedupedWords.push(word);
+    }
+    const applicationName = dedupedWords.join(' ');
+    if (
+      applicationName &&
+      !applicationNames.some(
+        (name) => name.toLowerCase() === applicationName.toLowerCase(),
+      )
+    ) {
+      applicationNames.push(applicationName);
+    }
+  }
+
+  if (applicationNames.length === 0) return null;
+
+  return { command, applicationNames };
 }
 
 export function ChatPage() {
@@ -288,7 +339,15 @@ export function ChatPage() {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const cancelCandidateLaunch = (messageId: string) => {
+    updateMessage(messageId, {
+      content: 'Launch cancelled.',
+      tone: 'info',
+      candidates: undefined,
+    });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim() || isComposing) return;
 
@@ -309,7 +368,9 @@ export function ChatPage() {
     setInputValue('');
 
     if (launchCommand) {
-      void startLaunch(launchCommand.applicationName);
+      for (const applicationName of launchCommand.applicationNames) {
+        await startLaunch(applicationName);
+      }
     }
   };
 
@@ -355,6 +416,7 @@ export function ChatPage() {
               message={message}
               launchPending={launchPending}
               onChooseApplication={chooseApplication}
+              onCancelCandidates={cancelCandidateLaunch}
             />
           ))}
           <div ref={messagesEndRef} />
@@ -422,10 +484,12 @@ function MessageBubble({
   message,
   launchPending,
   onChooseApplication,
+  onCancelCandidates,
 }: {
   message: Message;
   launchPending: boolean;
   onChooseApplication: (messageId: string, application: ApplicationChoice) => void;
+  onCancelCandidates?: (messageId: string) => void;
 }) {
   const isUser = message.role === 'user';
   const tone = message.tone;
@@ -481,6 +545,13 @@ function MessageBubble({
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={() => onCancelCandidates?.(message.id)}
+                className="mt-2 text-[11px] font-medium text-[#7d8d82] underline underline-offset-2 hover:text-[#b45454] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 rounded"
+              >
+                No, cancel
+              </button>
             </div>
           )}
         </div>
