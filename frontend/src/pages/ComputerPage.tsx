@@ -15,13 +15,27 @@ function getLaunchErrorMessage(error: unknown) {
   return 'Unable to launch Calculator. Please try again.';
 }
 
-export interface SystemStorageInfo {
+export interface PartitionInfo {
   name: string;
-  mount_point: string;
+  mount_point: string | null;
   total_bytes: number | null;
   available_bytes: number | null;
   used_bytes: number | null;
-  usage_percent: number | null;
+  file_system: string | null;
+}
+
+export interface PhysicalDiskInfo {
+  name: string;
+  total_bytes: number | null;
+  model: string | null;
+  transport: string | null;
+  partitions: PartitionInfo[];
+  disk_type: string;
+}
+
+export interface GpuAdapter {
+  name: string;
+  manufacturer: string | null;
 }
 
 export interface SystemInfo {
@@ -38,7 +52,8 @@ export interface SystemInfo {
     model: string | null;
     physical_cores: number | null;
     logical_cores: number | null;
-    frequency_hz: number | null;
+    current_frequency_mhz: number | null;
+    max_frequency_mhz: number | null;
   };
   memory: {
     total_bytes: number | null;
@@ -49,8 +64,9 @@ export interface SystemInfo {
   graphics: {
     name: string | null;
     manufacturer: string | null;
+    adapters: GpuAdapter[];
   };
-  storage: SystemStorageInfo[];
+  storage: PhysicalDiskInfo[];
   display: {
     resolution: string | null;
     connected_displays: number | null;
@@ -182,11 +198,11 @@ function OverviewTab({
   const storage = systemInfo?.storage ?? [];
   const display = systemInfo?.display;
 
+  // Format bytes using binary units (GiB, MiB) with clear labels
   const formatBytes = (bytes: number | null | undefined): string => {
-    if (bytes === null || bytes === undefined) return '—';
-    if (bytes < 1024) return `${bytes} B`;
-    const units = ['KB', 'MB', 'GB', 'TB'];
-    let value = bytes / 1024;
+    if (bytes === null || bytes === undefined || bytes === 0) return '—';
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let value = bytes;
     let unitIndex = 0;
     while (value >= 1024 && unitIndex < units.length - 1) {
       value /= 1024;
@@ -195,11 +211,36 @@ function OverviewTab({
     return `${value.toFixed(1)} ${units[unitIndex]}`;
   };
 
-  const formatFrequency = (hz: number | null | undefined): string => {
-    if (hz === null || hz === undefined) return '—';
-    const ghz = hz / 1_000_000_000;
-    if (ghz >= 1) return `${ghz.toFixed(1)} GHz`;
-    return `${Math.round(hz / 1_000)} MHz`;
+  // Also provide decimal GB for reference where useful
+  const formatBytesDecimal = (bytes: number | null | undefined): string => {
+    if (bytes === null || bytes === undefined || bytes === 0) return '—';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = bytes;
+    let unitIndex = 0;
+    while (value >= 1000 && unitIndex < units.length - 1) {
+      value /= 1000;
+      unitIndex += 1;
+    }
+    return `${value.toFixed(1)} ${units[unitIndex]}`;
+  };
+
+  const formatFrequency = (mhz: number | null | undefined): string => {
+    if (mhz === null || mhz === undefined || mhz === 0) return 'Unavailable';
+    if (mhz >= 1000) return `${(mhz / 1000).toFixed(1)} GHz`;
+    return `${mhz} MHz`;
+  };
+
+  const formatDiskType = (type: string): string => {
+    const labels: Record<string, string> = {
+      hdd: 'HDD',
+      ssd: 'SSD',
+      nvme: 'NVMe',
+      removable: 'Removable',
+      optical: 'Optical',
+      virtual: 'Virtual',
+      unknown: 'Unknown',
+    };
+    return labels[type.toLowerCase()] ?? type;
   };
 
   if (isLoading) {
@@ -226,15 +267,13 @@ function OverviewTab({
     );
   }
 
-  const osValue = [os?.name, os?.version].filter(Boolean).join(' ') || '—';
   const cpuValue = [processor?.manufacturer, processor?.model].filter(Boolean).join(' ') || '—';
   const memoryTotal = memory?.total_bytes ?? null;
   const memoryUsed = memory?.used_bytes ?? null;
   const memoryUsagePercent = memory?.usage_percent ?? null;
-  const storageTotal = storage.length > 0 ? formatBytes(storage[0].total_bytes ?? null) : '—';
 
   const osRows: Array<{ label: string; value: string }> = [
-    { label: 'OS', value: osValue },
+    { label: 'Distribution', value: os?.name ?? '—' },
     { label: 'Version', value: os?.version ?? '—' },
     { label: 'Edition', value: os?.edition ?? '—' },
     { label: 'Architecture', value: os?.architecture ?? '—' },
@@ -250,7 +289,8 @@ function OverviewTab({
     { label: 'CPU Model', value: processor?.model ?? '—' },
     { label: 'Physical Cores', value: physicalCores !== null ? String(physicalCores) : '—' },
     { label: 'Logical Cores', value: logicalCores !== null ? String(logicalCores) : '—' },
-    { label: 'CPU Frequency', value: formatFrequency(processor?.frequency_hz) },
+    { label: 'Current Frequency', value: formatFrequency(processor?.current_frequency_mhz) },
+    { label: 'Max Frequency', value: formatFrequency(processor?.max_frequency_mhz) },
   ];
 
   const memoryRows: Array<{ label: string; value: string }> = [
@@ -260,12 +300,56 @@ function OverviewTab({
     { label: 'Memory Usage', value: memoryUsagePercent !== null ? `${memoryUsagePercent.toFixed(0)}%` : '—' },
   ];
 
-  const storageRows: Array<{ label: string; value: string }> = storage.map((device) => ({
-    label: device.mount_point ? `${device.name} (${device.mount_point})` : device.name,
-    value: `${formatBytes(device.total_bytes ?? null)} • ${formatBytes(device.available_bytes ?? null)} available`,
-  }));
+  // Build storage rows with physical disks and their partitions
+  const buildStorageRows = () => {
+    const rows: Array<{ label: string; value: string; indent?: number; isDisk?: boolean }> = [];
 
-  const graphicsValue = graphics?.name ?? '—';
+    for (const disk of storage) {
+      const diskLabel = disk.model
+        ? `${disk.name} (${disk.model})`
+        : disk.name;
+      const diskType = formatDiskType(disk.disk_type);
+      const diskSize = formatBytes(disk.total_bytes);
+      const diskSizeDecimal = formatBytesDecimal(disk.total_bytes);
+
+      rows.push({
+        label: diskLabel,
+        value: `${diskSize} (${diskSizeDecimal}) • ${diskType}`,
+        isDisk: true,
+      });
+
+      for (const partition of disk.partitions) {
+        const partLabel = partition.name;
+        const partSize = formatBytes(partition.total_bytes);
+        const partSizeDecimal = formatBytesDecimal(partition.total_bytes);
+        const mountInfo = partition.mount_point ? ` • ${partition.mount_point}` : ' • (unmounted)';
+        const fsInfo = partition.file_system ? ` • ${partition.file_system}` : '';
+        let usageInfo = '';
+        if (partition.used_bytes !== null && partition.available_bytes !== null) {
+          const total = partition.total_bytes ?? 0;
+          const used = partition.used_bytes;
+          const pct = total > 0 ? Math.round((used / total) * 100) : 0;
+          usageInfo = ` • ${formatBytes(used)} used (${pct}%)`;
+        } else if (partition.available_bytes !== null) {
+          usageInfo = ` • ${formatBytes(partition.available_bytes)} free`;
+        }
+
+        rows.push({
+          label: partLabel,
+          value: `${partSize} (${partSizeDecimal})${mountInfo}${fsInfo}${usageInfo}`,
+          indent: 1,
+        });
+      }
+    }
+
+    return rows;
+  };
+
+  const storageRows = buildStorageRows();
+
+  // Graphics - show all adapters
+  const graphicsAdapters = graphics?.adapters ?? [];
+  const primaryGraphics = graphics?.name ?? (graphicsAdapters[0]?.name ?? '—');
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -277,7 +361,7 @@ function OverviewTab({
             icon={<Cpu className="w-5 h-5" />}
             label="CPU"
             value={cpuValue}
-            detail={`${processor?.physical_cores ?? processor?.logical_cores ?? 0} cores • ${formatFrequency(processor?.frequency_hz)}`}
+            detail={`${processor?.physical_cores ?? processor?.logical_cores ?? 0} cores • ${formatFrequency(processor?.current_frequency_mhz)}`}
           />
           <InfoCard
             icon={<MemoryStick className="w-5 h-5" />}
@@ -288,8 +372,8 @@ function OverviewTab({
           <InfoCard
             icon={<HardDrive className="w-5 h-5" />}
             label="Storage"
-            value={storageTotal}
-            detail={`${storage.length} device(s) detected`}
+            value={storage.length > 0 ? formatBytes(storage[0].total_bytes) : '—'}
+            detail={`${storage.length} physical disk(s) detected`}
           />
           <InfoCard
             icon={<Monitor className="w-5 h-5" />}
@@ -350,9 +434,24 @@ function OverviewTab({
         <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
           <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Graphics</h3>
         </div>
-        <div className="px-5 py-4 flex items-center justify-between">
-          <span className="text-[13px] font-medium text-[#2e4037]">GPU</span>
-          <span className="text-[13px] text-[#7d8d82] font-mono">{graphicsValue}</span>
+        <div className="divide-y divide-[#d7dfd6]">
+          {graphicsAdapters.length > 0 ? (
+            graphicsAdapters.map((adapter, index) => (
+              <div key={`${adapter.name}-${index}`} className="px-5 py-4 flex items-center justify-between">
+                <span className="text-[13px] font-medium text-[#2e4037]">
+                  GPU {graphicsAdapters.length > 1 ? `#${index + 1}` : ''}
+                </span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">
+                  {adapter.manufacturer ? `${adapter.manufacturer} ${adapter.name}` : adapter.name}
+                </span>
+              </div>
+            ))
+          ) : (
+            <div className="px-5 py-4 flex items-center justify-between">
+              <span className="text-[13px] font-medium text-[#2e4037]">GPU</span>
+              <span className="text-[13px] text-[#7d8d82] font-mono">{primaryGraphics}</span>
+            </div>
+          )}
         </div>
       </section>
 
@@ -361,11 +460,17 @@ function OverviewTab({
         <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
           <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Storage</h3>
         </div>
-        {storage.length > 0 ? (
+        {storageRows.length > 0 ? (
           <div className="divide-y divide-[#d7dfd6]">
-            {storageRows.map((row) => (
-              <div key={row.label} className="flex items-center justify-between px-5 py-4">
-                <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
+            {storageRows.map((row, index) => (
+              <div
+                key={`${row.label}-${index}`}
+                className={`flex items-center justify-between px-5 py-4 ${row.indent ? 'pl-10 bg-[#fafbf9]' : ''}`}
+                style={{ fontWeight: row.isDisk ? 600 : 400 }}
+              >
+                <span className={`text-[13px] text-[#2e4037] ${row.indent ? 'font-mono' : 'font-medium'}`}>
+                  {row.indent ? '└─ ' : ''}{row.label}
+                </span>
                 <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
               </div>
             ))}
