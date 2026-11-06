@@ -1,33 +1,316 @@
 import { PageTransition } from '../components/PageTransition';
-import { Send, Mic, Paperclip, Image, Sparkles, MoreVertical, ChevronDown } from 'lucide-react';
-import { useState, useRef, useEffect } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  Image,
+  Info,
+  Loader2,
+  Mic,
+  MoreVertical,
+  Paperclip,
+  Play,
+  Send,
+  Sparkles,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, DisabledButton as DisabledBtn } from '../components/Tooltip';
+
+type MessageTone = 'loading' | 'success' | 'info' | 'error';
+
+interface ApplicationChoice {
+  id: string;
+  name: string;
+}
+
+interface FindResponse {
+  status: 'found' | 'not_found' | 'ambiguous' | 'discovery_failed';
+  message: string;
+  application?: ApplicationChoice;
+  candidates?: ApplicationChoice[];
+  query?: string;
+}
+
+interface LaunchResponse {
+  status: 'launched' | 'not_found' | 'ambiguous' | 'discovery_failed' | 'launch_failed';
+  message: string;
+  application?: ApplicationChoice;
+  candidates?: ApplicationChoice[];
+  query?: string;
+}
+
+interface Message {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: Date;
+  tone?: MessageTone;
+  candidates?: ApplicationChoice[];
+}
+
+const FIND_TIMEOUT_MS = 12_000;
+const LAUNCH_TIMEOUT_MS = 8_000;
+
+class RequestTimeoutError extends Error {
+  constructor() {
+    super('request timed out');
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+class TauriInvokeUnavailableError extends Error {
+  constructor(command: string) {
+    super(`Tauri IPC invoke is unavailable for command ${command}`);
+    this.name = 'TauriInvokeUnavailableError';
+  }
+}
+
+function invokeWithTimeout<T>(
+  command: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new RequestTimeoutError()), timeoutMs);
+
+    const tauriInvoke = (window as unknown as {
+      __TAURI_INTERNALS__?: { invoke?: unknown };
+    }).__TAURI_INTERNALS__?.invoke;
+
+    if (typeof tauriInvoke !== 'function') {
+      window.clearTimeout(timer);
+      reject(new TauriInvokeUnavailableError(command));
+      return;
+    }
+
+    invoke<T>(command, args).then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+const LAUNCH_COMMAND_PATTERN = /^\s*(open|launch)\b([\s\S]*)$/i;
+
+function parseLaunchCommand(input: string): { applicationName: string } | null {
+  const match = input.match(LAUNCH_COMMAND_PATTERN);
+  if (!match) return null;
+
+  const applicationName = match[2]
+    .replace(/^[\s"'“”‘’.,!?;:()[\]{}]+/, '')
+    .replace(/[\s"'“”‘’.,!?;:()[\]{}]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { applicationName };
+}
 
 export function ChatPage() {
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [inputValue, setInputValue] = useState('');
   const [isComposing, setIsComposing] = useState(false);
+  const [launchPending, setLaunchPending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const launchInProgressRef = useRef(false);
+  const messageCounterRef = useRef(0);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  const nextMessageId = () => {
+    messageCounterRef.current += 1;
+    return `message-${Date.now()}-${messageCounterRef.current}`;
+  };
+
+  const updateMessage = (id: string, update: Partial<Message>) => {
+    setMessages((previous) =>
+      previous.map((message) => (message.id === id ? { ...message, ...update } : message)),
+    );
+  };
+
+  const applyLaunchResponse = (messageId: string, response: LaunchResponse) => {
+    const tone: MessageTone =
+      response.status === 'launched'
+        ? 'success'
+        : response.status === 'not_found' || response.status === 'ambiguous'
+          ? 'info'
+          : 'error';
+
+    updateMessage(messageId, {
+      content: response.message,
+      tone,
+      candidates: response.status === 'ambiguous' ? response.candidates ?? [] : undefined,
+    });
+  };
+
+  const showFindResponse = (messageId: string, response: FindResponse) => {
+    const tone: MessageTone =
+      response.status === 'not_found' || response.status === 'ambiguous' ? 'info' : 'error';
+
+    updateMessage(messageId, {
+      content: response.message,
+      tone,
+      candidates: response.status === 'ambiguous' ? response.candidates ?? [] : undefined,
+    });
+  };
+
+  const runLaunch = async (messageId: string, application: ApplicationChoice) => {
+    try {
+      const response = await invokeWithTimeout<LaunchResponse>(
+        'launch_application_by_id',
+        { id: application.id },
+        LAUNCH_TIMEOUT_MS,
+      );
+      applyLaunchResponse(messageId, response);
+    } catch (error) {
+      updateMessage(messageId, {
+        content:
+          error instanceof RequestTimeoutError
+            ? `Launching ${application.name} timed out. Please try again.`
+            : error instanceof TauriInvokeUnavailableError
+              ? `${application.name} was found, but AuraOS couldn't send the launch request. Please try again.`
+              : `${application.name} was found, but AuraOS couldn't send the launch request. Please try again.`,
+        tone: 'error',
+      });
+    }
+  };
+
+  const startLaunch = async (applicationName: string) => {
+    if (launchInProgressRef.current) return;
+
+    launchInProgressRef.current = true;
+    setLaunchPending(true);
+
+    const assistantId = nextMessageId();
+    const loadingMessage: Message = {
+      id: assistantId,
+      role: 'assistant',
+      content: applicationName
+        ? `Finding ${applicationName}...`
+        : 'Checking the application name...',
+      timestamp: new Date(),
+      tone: 'loading',
+    };
+    setMessages((previous) => [...previous, loadingMessage]);
+
+    try {
+      let pingSucceeded = true;
+      try {
+        const pong = await invokeWithTimeout<string>('ping', {}, Math.min(FIND_TIMEOUT_MS, 5_000));
+        if (pong !== 'pong') {
+          pingSucceeded = false;
+        }
+      } catch (error) {
+        console.error('[AuraOS] ping failed', { command: 'ping', error });
+        pingSucceeded = false;
+      }
+
+      if (!pingSucceeded) {
+        updateMessage(assistantId, {
+          content: "AuraOS couldn't reach the application launcher. Please try again.",
+          tone: 'error',
+        });
+        return;
+      }
+
+      let findResponse: FindResponse;
+      try {
+        findResponse = await invokeWithTimeout<FindResponse>(
+          'find_application',
+          { name: applicationName },
+          FIND_TIMEOUT_MS,
+        );
+      } catch (error) {
+        console.error('[AuraOS] find_application failed', { command: 'find_application', error });
+
+        updateMessage(assistantId, {
+          content:
+            error instanceof RequestTimeoutError
+              ? 'Application discovery timed out. Please try again.'
+              : error instanceof TauriInvokeUnavailableError
+                ? "AuraOS couldn't reach the application launcher. Please try again."
+                : "AuraOS couldn't search for installed applications. Please try again.",
+          tone: 'error',
+        });
+        return;
+      }
+
+      if (findResponse.status !== 'found' || !findResponse.application) {
+        if (findResponse.status === 'found') {
+          updateMessage(assistantId, {
+            content: "AuraOS couldn't complete the application search. Please try again.",
+            tone: 'error',
+          });
+        } else {
+          showFindResponse(assistantId, findResponse);
+        }
+        return;
+      }
+
+      const application = findResponse.application;
+      updateMessage(assistantId, {
+        content: findResponse.message || `${application.name} found. Launching...`,
+        tone: 'loading',
+      });
+
+      await runLaunch(assistantId, application);
+    } finally {
+      launchInProgressRef.current = false;
+      setLaunchPending(false);
+    }
+  };
+
+  const chooseApplication = async (messageId: string, application: ApplicationChoice) => {
+    if (launchInProgressRef.current) return;
+
+    launchInProgressRef.current = true;
+    setLaunchPending(true);
+    updateMessage(messageId, {
+      content: `Launching ${application.name}...`,
+      tone: 'loading',
+      candidates: undefined,
+    });
+
+    try {
+      await runLaunch(messageId, application);
+    } finally {
+      launchInProgressRef.current = false;
+      setLaunchPending(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim() || isComposing) return;
-    
+
+    const content = inputValue;
+    const launchCommand = parseLaunchCommand(content);
+
+    // Ignore rapid repeat commands while a launch request is still running.
+    if (launchCommand && launchInProgressRef.current) return;
+
     const newMessage: Message = {
-      id: Date.now().toString(),
+      id: nextMessageId(),
       role: 'user',
-      content: inputValue,
+      content,
       timestamp: new Date(),
     };
-    
-    setMessages(prev => [...prev, newMessage]);
+
+    setMessages((previous) => [...previous, newMessage]);
     setInputValue('');
-    // AI response simulation removed - messages only send from user
+
+    if (launchCommand) {
+      void startLaunch(launchCommand.applicationName);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -49,7 +332,7 @@ export function ChatPage() {
         {/* Chat Header */}
         <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-auto">
+            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
               <Sparkles className="w-5 h-5 text-[#496957]" aria-hidden="true" />
             </div>
             <div>
@@ -67,7 +350,12 @@ export function ChatPage() {
         {/* Messages Area */}
         <div className="flex-1 overflow-y-auto p-[17px_16px] space-y-5 min-h-0">
           {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} />
+            <MessageBubble
+              key={message.id}
+              message={message}
+              launchPending={launchPending}
+              onChooseApplication={chooseApplication}
+            />
           ))}
           <div ref={messagesEndRef} />
         </div>
@@ -83,7 +371,7 @@ export function ChatPage() {
                   <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
                 </div>
               </Tooltip>
-              
+
               <div className="flex-1 relative">
                 <textarea
                   ref={inputRef}
@@ -98,7 +386,7 @@ export function ChatPage() {
                   aria-label="Message input"
                 />
               </div>
-              
+
               <div className="flex items-center gap-1">
                 <DisabledBtn aria-label="Attach file" title="File attachment will be available in Phase 3">
                   <Paperclip className="w-5 h-5" aria-hidden="true" />
@@ -114,19 +402,11 @@ export function ChatPage() {
                 </button>
               </div>
             </div>
-          
           </div>
         </form>
       </div>
     </PageTransition>
   );
-}
-
-interface Message {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: Date;
 }
 
 const initialMessages: Message[] = [
@@ -138,9 +418,29 @@ const initialMessages: Message[] = [
   },
 ];
 
-function MessageBubble({ message }: { message: Message }) {
+function MessageBubble({
+  message,
+  launchPending,
+  onChooseApplication,
+}: {
+  message: Message;
+  launchPending: boolean;
+  onChooseApplication: (messageId: string, application: ApplicationChoice) => void;
+}) {
   const isUser = message.role === 'user';
-  
+  const tone = message.tone;
+  const hasStatus = !isUser && tone !== undefined;
+
+  const bubbleClassName = isUser
+    ? 'bg-[#496957] text-white rounded-tr-sm'
+    : `bg-white text-[#2e4037] border rounded-tl-sm shadow-sm ${
+        tone === 'success'
+          ? 'border-[#496957]/40'
+          : tone === 'error'
+            ? 'border-[#b45454]/40'
+            : 'border-[#d7dfd6]'
+      }`;
+
   return (
     <div className={`flex gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
       {!isUser && (
@@ -150,13 +450,39 @@ function MessageBubble({ message }: { message: Message }) {
       )}
       <div className={`flex-1 max-w-[75%] ${isUser ? 'text-right' : ''}`}>
         <div
-          className={`inline-block px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
-            isUser
-              ? 'bg-[#496957] text-white rounded-tr-sm'
-              : 'bg-white text-[#2e4037] border border-[#d7dfd6] rounded-tl-sm shadow-sm'
-          }`}
+          className={`inline-block max-w-full px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${bubbleClassName}`}
         >
-          {message.content}
+          <div
+            role={hasStatus ? 'status' : undefined}
+            aria-live={hasStatus ? 'polite' : undefined}
+            aria-atomic={hasStatus ? 'true' : undefined}
+            className="flex items-start gap-2"
+          >
+            {hasStatus && <MessageToneIcon tone={tone} />}
+            <span className="whitespace-pre-wrap break-words">{message.content}</span>
+          </div>
+
+          {!isUser && message.candidates && message.candidates.length > 0 && (
+            <div className="mt-3 border-t border-[#d7dfd6] pt-3">
+              <p className="text-[10px] uppercase tracking-wide text-[#7d8d82] mb-2">
+                Matching applications
+              </p>
+              <div className="flex flex-col gap-2" role="group" aria-label="Matching applications">
+                {message.candidates.map((candidate) => (
+                  <button
+                    key={candidate.id}
+                    type="button"
+                    onClick={() => onChooseApplication(message.id, candidate)}
+                    disabled={launchPending}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#d7dfd6] bg-[#f5f6f2] px-3 py-2 text-left text-[12px] font-medium text-[#2e4037] transition-colors hover:border-[#496957]/50 hover:bg-[#496957]/5 disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                  >
+                    <span className="truncate">{candidate.name}</span>
+                    <Play className="w-3.5 h-3.5 flex-shrink-0 text-[#496957]" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         <div className={`flex items-center gap-1.5 mt-1.5 text-[10px] text-[#7d8d82] ${isUser ? 'justify-end' : ''}`}>
           <span>{message.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -171,4 +497,19 @@ function MessageBubble({ message }: { message: Message }) {
       </div>
     </div>
   );
+}
+
+function MessageToneIcon({ tone }: { tone: MessageTone }) {
+  const className = 'w-4 h-4 flex-shrink-0 mt-0.5';
+
+  switch (tone) {
+    case 'loading':
+      return <Loader2 className={`${className} animate-spin text-[#496957]`} aria-hidden="true" />;
+    case 'success':
+      return <CheckCircle2 className={`${className} text-[#496957]`} aria-hidden="true" />;
+    case 'error':
+      return <AlertCircle className={`${className} text-[#b45454]`} aria-hidden="true" />;
+    case 'info':
+      return <Info className={`${className} text-[#7d8d82]`} aria-hidden="true" />;
+  }
 }

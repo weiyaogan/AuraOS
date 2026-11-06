@@ -1,7 +1,19 @@
 import { PageTransition } from '../components/PageTransition';
-import { Cpu, HardDrive, MemoryStick, Wifi, Monitor, Thermometer, Activity, Settings, Play, Square, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { AlertCircle, CheckCircle2, Cpu, HardDrive, Loader2, MemoryStick, Wifi, Monitor, Thermometer, Activity, Settings, Play, Square, RefreshCw } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
+
+type CalculatorLaunchState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'success'; message: string }
+  | { status: 'error'; message: string };
+
+function getLaunchErrorMessage(error: unknown) {
+  if (typeof error === 'string' && error.trim()) return error;
+  return 'Unable to launch Calculator. Please try again.';
+}
 
 export function ComputerPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources'>('overview');
@@ -12,7 +24,7 @@ export function ComputerPage() {
         {/* Page Header */}
         <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-auto">
+            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
               <Monitor className="w-5 h-5 text-[#496957]" aria-hidden="true" />
             </div>
             <div>
@@ -142,6 +154,9 @@ function OverviewTab() {
 }
 
 function AppsTab() {
+  const [calculatorLaunch, setCalculatorLaunch] = useState<CalculatorLaunchState>({ status: 'idle' });
+  const launchInProgress = useRef(false);
+
   const apps = [
     { name: 'Firefox', category: 'Web Browser', status: 'running', icon: GlobeIcon },
     { name: 'VS Code', category: 'Development', status: 'running', icon: CodeIcon },
@@ -150,6 +165,28 @@ function AppsTab() {
     { name: 'Settings', category: 'System', status: 'stopped', icon: SettingsIcon },
     { name: 'Calculator', category: 'Utility', status: 'stopped', icon: CalculatorIcon },
   ];
+
+  const handleLaunchCalculator = async () => {
+    if (launchInProgress.current) return;
+
+    launchInProgress.current = true;
+    setCalculatorLaunch({ status: 'loading' });
+
+    try {
+      const message = await invoke<string>('launch_calculator');
+      setCalculatorLaunch({
+        status: 'success',
+        message: message || 'Calculator launched.',
+      });
+    } catch (error) {
+      setCalculatorLaunch({
+        status: 'error',
+        message: getLaunchErrorMessage(error),
+      });
+    } finally {
+      launchInProgress.current = false;
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto h-full">
@@ -162,7 +199,12 @@ function AppsTab() {
       <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden h-full">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-4 h-full">
           {apps.map((app) => (
-            <AppCard key={app.name} app={app} />
+            <AppCard
+              key={app.name}
+              app={app}
+              launchState={app.name === 'Calculator' ? calculatorLaunch : undefined}
+              onLaunch={app.name === 'Calculator' ? handleLaunchCalculator : undefined}
+            />
           ))}
         </div>
       </div>
@@ -247,10 +289,31 @@ function InfoCard({ icon, label, value, detail }: { icon: React.ReactNode; label
   );
 }
 
-function AppCard({ app }: { app: { name: string; category: string; status: string; icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }> } }) {
+function AppCard({
+  app,
+  launchState,
+  onLaunch,
+}: {
+  app: { name: string; category: string; status: string; icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }> };
+  launchState?: CalculatorLaunchState;
+  onLaunch?: () => void;
+}) {
   const Icon = app.icon;
   const isRunning = app.status === 'running';
-  
+  const isLaunching = launchState?.status === 'loading';
+  const launchMessage =
+    launchState?.status === 'loading'
+      ? 'Launching Calculator...'
+      : launchState?.status === 'success' || launchState?.status === 'error'
+        ? launchState.message
+        : '';
+  const launchMessageClasses =
+    launchState?.status === 'success'
+      ? 'border-[#496957]/30 bg-[#496957]/10 text-[#385244]'
+      : launchState?.status === 'error'
+        ? 'border-[#b45454]/30 bg-[#fbeaea] text-[#984747]'
+        : 'border-[#d7dfd6] bg-white text-[#7d8d82]';
+
   return (
     <div className="p-4 bg-[#f5f6f2] rounded-lg border border-[#d7dfd6] hover:border-[#496957]/50 transition-colors">
       <div className="flex items-start justify-between gap-3">
@@ -273,21 +336,60 @@ function AppCard({ app }: { app: { name: string; category: string; status: strin
         </span>
       </div>
       <div className="mt-3 flex gap-2">
-        <Tooltip content={isRunning ? 'Stop application will be available in Phase 4' : 'Launch application will be available in Phase 4'} position="top">
-          <button className={`flex-1 py-2 px-3 rounded-lg text-[11px] font-medium transition-colors opacity-50 cursor-not-allowed ${
-            isRunning
-              ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]'
-              : 'bg-[#496957] text-white'
-          }`} aria-disabled="true">
-            {isRunning ? 'Stop' : 'Launch'}
+        {onLaunch ? (
+          <button
+            type="button"
+            onClick={onLaunch}
+            disabled={isLaunching}
+            aria-busy={isLaunching}
+            aria-label={isLaunching ? 'Launching Calculator' : 'Launch Calculator'}
+            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-[11px] font-medium transition-colors bg-[#496957] text-white hover:bg-[#3d5a4b] active:bg-[#385244] disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f6f2]"
+          >
+            {isLaunching ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                Launching...
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                Launch
+              </>
+            )}
           </button>
-        </Tooltip>
+        ) : (
+          <Tooltip content={isRunning ? 'Stop application will be available in Phase 4' : 'Launch application will be available in Phase 4'} position="top">
+            <button className={`flex-1 py-2 px-3 rounded-lg text-[11px] font-medium transition-colors opacity-50 cursor-not-allowed ${
+              isRunning
+                ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]'
+                : 'bg-[#496957] text-white'
+            }`} aria-disabled="true">
+              {isRunning ? 'Stop' : 'Launch'}
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content="App details will be available in Phase 4" position="top">
           <button className="px-3 py-2 rounded-lg text-[11px] font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors opacity-50 cursor-not-allowed" aria-disabled="true">
             Details
           </button>
         </Tooltip>
       </div>
+      {onLaunch && (
+        <div role="status" aria-live="polite" aria-atomic="true">
+          {launchMessage && (
+            <div className={`mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] font-medium leading-snug ${launchMessageClasses}`}>
+              {launchState?.status === 'loading' ? (
+                <Loader2 className="w-3.5 h-3.5 flex-shrink-0 mt-px animate-spin" aria-hidden="true" />
+              ) : launchState?.status === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0 mt-px" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-px" aria-hidden="true" />
+              )}
+              <span>{launchMessage}</span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -35,7 +35,12 @@ export function HomePage() {
         </div>
         <div className="ml-auto flex items-center gap-3">
           <Tooltip content="Create new task" position="left">
-            <button onClick={() => navigate('tasks')} className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center text-[#496957] hover:bg-[#496957]/20 transition-colors" aria-label="New task">
+            <button
+              type="button"
+              onClick={() => navigate('tasks')}
+              className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center text-[#496957] hover:bg-[#496957]/20 active:bg-[#496957]/30 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f2f4ef] transition-[background-color,transform]"
+              aria-label="New task"
+            >
               <Plus className="w-5 h-5" aria-hidden="true" />
             </button>
           </Tooltip>
@@ -55,7 +60,12 @@ export function HomePage() {
       <div className="quick-head flex items-center justify-between mb-4 mt-6 flex-shrink-0">
         <strong className="text-[14px] text-[#242b28]">QUICK ACCESS</strong>
         <Tooltip content="View all capabilities" position="top">
-          <button onClick={() => navigate('computer')} className="text-[#89958c] text-[10px] cursor-pointer hover:text-[#496957] font-medium" aria-label="View all capabilities">
+          <button
+            type="button"
+            onClick={() => navigate('computer')}
+            className="text-[#89958c] text-[10px] cursor-pointer hover:text-[#496957] active:text-[#385244] font-medium rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f2f4ef] transition-colors"
+            aria-label="View all capabilities"
+          >
             VIEW ALL →
           </button>
         </Tooltip>
@@ -80,8 +90,9 @@ interface QuickCardProps {
 function QuickCard({ icon, label, onClick }: QuickCardProps) {
   return (
     <button
+      type="button"
       onClick={onClick}
-      className="quick-card min-w-0 h-[64px] border border-[#d7dfd6] rounded-[12px] bg-[#f5f6f2] p-4 flex flex-col justify-between text-[#42594b] text-[12px] cursor-pointer transition-colors hover:border-[#496957]/50 hover:shadow-sm"
+      className="quick-card min-w-0 h-[64px] border border-[#d7dfd6] rounded-[12px] bg-[#f5f6f2] p-4 flex flex-col justify-between text-[#42594b] text-[12px] cursor-pointer transition-[background-color,border-color,transform] hover:border-[#496957]/50 hover:bg-[#f8f9f5] hover:shadow-sm active:border-[#496957]/70 active:bg-[#e9ede5] active:shadow-none active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f2f4ef]"
       aria-label={label}
     >
       <div className="flex items-start gap-3">

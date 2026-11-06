@@ -1,7 +1,46 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod applications;
+mod calculator;
+
+#[tauri::command(async)]
+fn launch_calculator() -> Result<String, String> {
+    calculator::launch()
+}
+
+#[tauri::command(async)]
+fn find_application(name: String) -> applications::FindResponse {
+    applications::find_by_name(&name)
+}
+
+#[tauri::command(async)]
+fn launch_application(name: String) -> applications::LaunchResponse {
+    applications::launch_by_name(&name)
+}
+
+#[tauri::command(async)]
+fn launch_application_by_id(id: String) -> applications::LaunchResponse {
+    applications::launch_by_id(&id)
+}
+
+#[tauri::command(async)]
+fn refresh_application_catalogue() -> Result<usize, String> {
+    applications::refresh_catalogue()
+}
+
+#[tauri::command(async)]
+fn ping() -> String {
+    "pong".to_string()
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|_| {
+            // Warm the application catalogue on a background thread so the
+            // first launch command is fast without delaying the main window.
+            applications::warm_up();
+            Ok(())
+        })
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
@@ -10,8 +49,14 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::init())
-        .plugin(tauri_plugin_tray_icon::init())
-        .plugin(tauri_plugin_app_monitor::init())
+        .invoke_handler(tauri::generate_handler![
+            ping,
+            launch_calculator,
+            find_application,
+            launch_application,
+            launch_application_by_id,
+            refresh_application_catalogue
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
