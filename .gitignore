@@ -31,11 +31,11 @@ pnpm-debug.log*
 coverage/
 
 # Tauri
-src-tauri/target/
-src-tauri/*.app
-src-tauri/*.dmg
-src-tauri/*.exe
-src-tauri/*.msi
+backend/target/
+backend/*.app
+backend/*.dmg
+backend/*.exe
+backend/*.msi
 
 # Tauri specific
 **/target/

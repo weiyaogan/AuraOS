@@ -4,14 +4,30 @@ AuraOS is a free, open-source, cross-platform autonomous AI computer agent for W
 
 ## Source of truth
 
-- `requirement.md` — product requirements, technical requirements, roadmap, and unresolved decisions.
-- `tools.md` — agreed technology stack.
+- `docs/requirement.md` — product requirements, technical requirements, roadmap, and unresolved decisions.
+- `docs/tools.md` — agreed technology stack.
 
 Read the relevant sections before planning or implementing. Do not edit either file unless the user explicitly asks.
 
 ## Current state
 
-This repository currently contains only the requirements and stack documents. There is no source tree, build command, or test suite yet. Do not invent paths or scripts. When the scaffold is created, update this file with the real commands.
+The repository contains a Tauri 2 scaffold. There is no test suite yet.
+
+Repository layout:
+
+- `frontend/` — React, TypeScript, Tailwind CSS, and Vite UI.
+- `backend/` — Rust/Tauri host, OS commands, and Tauri configuration.
+- `docs/` — requirements, technical notes, and agreed stack.
+
+The Tauri app folder is named `backend/` instead of the default `src-tauri/`. Tauri is pointed at it through `TAURI_APP_PATH` and `TAURI_FRONTEND_PATH`, set by `frontend/scripts/tauri.mjs`.
+
+Commands:
+
+- `cd frontend && npm install` — install frontend and Tauri CLI dependencies.
+- `cd frontend && npm run tauri dev` — run the desktop app.
+- `cd frontend && npm run dev` — run the browser-only Vite preview without Tauri IPC.
+- `cd frontend && npm run build` — type-check and build the frontend.
+- `cd backend && cargo check` — check the Rust host.
 
 ## Planned stack
 
@@ -48,7 +64,7 @@ This repository currently contains only the requirements and stack documents. Th
 - Keep changes scoped. Do not add dependencies without approval.
 - Add tests for new behavior and run the relevant checks.
 - Update documentation when behavior or architecture changes.
-- Surface unresolved decisions from `requirement.md` Part 4 instead of choosing silently.
+- Surface unresolved decisions from `docs/requirement.md` Part 4 instead of choosing silently.
 - Use project skills in `.opencode/skills/` when their description matches the task.
 - The initial release is English-only unless the user says otherwise.
 
@@ -58,7 +74,7 @@ Project skills live in `.opencode/skills/<skill-id>/SKILL.md` and are auto-disco
 
 ## Open decisions
 
-`requirement.md` Part 4 lists unresolved decisions: stack details, supported platforms, hardware, local and cloud AI, voice, browser support, updates, license, performance targets, and agent execution limits. Propose options and record the decision before implementing dependent work.
+`docs/requirement.md` Part 4 lists unresolved decisions: stack details, supported platforms, hardware, local and cloud AI, voice, browser support, updates, license, performance targets, and agent execution limits. Propose options and record the decision before implementing dependent work.
 
 
 ---
