@@ -1,6 +1,6 @@
 import { PageTransition } from '../components/PageTransition';
 import { AlertCircle, CheckCircle2, Cpu, HardDrive, Loader2, MemoryStick, Wifi, Monitor, Thermometer, Activity, Settings, Play, Square, RefreshCw } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
 
@@ -15,8 +15,76 @@ function getLaunchErrorMessage(error: unknown) {
   return 'Unable to launch Calculator. Please try again.';
 }
 
+export interface SystemStorageInfo {
+  name: string;
+  mount_point: string;
+  total_bytes: number | null;
+  available_bytes: number | null;
+  used_bytes: number | null;
+  usage_percent: number | null;
+}
+
+export interface SystemInfo {
+  os: {
+    name: string | null;
+    version: string | null;
+    edition: string | null;
+    architecture: string | null;
+    kernel_version: string | null;
+    hostname: string | null;
+  };
+  processor: {
+    manufacturer: string | null;
+    model: string | null;
+    physical_cores: number | null;
+    logical_cores: number | null;
+    frequency_hz: number | null;
+  };
+  memory: {
+    total_bytes: number | null;
+    available_bytes: number | null;
+    used_bytes: number | null;
+    usage_percent: number | null;
+  };
+  graphics: {
+    name: string | null;
+    manufacturer: string | null;
+  };
+  storage: SystemStorageInfo[];
+  display: {
+    resolution: string | null;
+    connected_displays: number | null;
+  };
+}
+
 export function ComputerPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources'>('overview');
+  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadSystemInfo = async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const info = await invoke<SystemInfo>('get_system_info');
+      setSystemInfo(info);
+    } catch {
+      setError('AuraOS could not collect system information. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const refreshSystemInfo = async () => {
+    await loadSystemInfo();
+  };
+
+  useEffect(() => {
+    void loadSystemInfo();
+    // Load once on mount; refresh is triggered explicitly via the refresh button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
@@ -33,9 +101,16 @@ export function ComputerPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <DisabledButton aria-label="Refresh" title="Refresh system information will be available in Phase 4">
-              <RefreshCw className="w-5 h-5" aria-hidden="true" />
-            </DisabledButton>
+            <button
+              type="button"
+              onClick={() => void refreshSystemInfo()}
+              disabled={isLoading}
+              aria-label="Refresh"
+              title="Refresh system information"
+              className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#f5f6f2] transition-colors disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f6f2]"
+            >
+              <RefreshCw className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
             <DisabledButton aria-label="Settings" title="System settings will be available in Phase 4">
               <Settings className="w-5 h-5" aria-hidden="true" />
             </DisabledButton>
@@ -70,7 +145,14 @@ export function ComputerPage() {
         <div className="flex-1 min-h-0 overflow-hidden">
           <div className="h-full flex flex-col">
             <div className="flex-1 overflow-auto p-[17px_16px]">
-              {activeTab === 'overview' && <OverviewTab />}
+              {activeTab === 'overview' && (
+                <OverviewTab
+                  systemInfo={systemInfo}
+                  isLoading={isLoading}
+                  error={error}
+                  onRefresh={refreshSystemInfo}
+                />
+              )}
               {activeTab === 'apps' && <AppsTab />}
               {activeTab === 'terminal' && <TerminalTab />}
               {activeTab === 'resources' && <ResourcesTab />}
@@ -82,73 +164,235 @@ export function ComputerPage() {
   );
 }
 
-function OverviewTab() {
-  const systemInfo = [
-    { label: 'OS', value: 'Linux 6.8.0 (Ubuntu 24.04 LTS)', icon: Monitor, note: 'Sample Data' },
-    { label: 'Kernel', value: '6.8.0-31-generic', icon: Cpu, note: 'Sample Data' },
-    { label: 'Architecture', value: 'x86_64', icon: Cpu, note: 'Sample Data' },
-    { label: 'Hostname', value: 'auraos-desktop', icon: Monitor, note: 'Sample Data' },
-    { label: 'Uptime', value: '3 days, 4 hours', icon: Activity, note: 'Sample Data' },
-    { label: 'Shell', value: 'bash 5.2.21', icon: TerminalIcon, note: 'Sample Data' },
+function OverviewTab({
+  systemInfo,
+  isLoading,
+  error,
+  onRefresh: _onRefresh,
+}: {
+  systemInfo: SystemInfo | null;
+  isLoading: boolean;
+  error: string | null;
+  onRefresh: () => Promise<void>;
+}) {
+  const os = systemInfo?.os;
+  const processor = systemInfo?.processor;
+  const memory = systemInfo?.memory;
+  const graphics = systemInfo?.graphics;
+  const storage = systemInfo?.storage ?? [];
+  const display = systemInfo?.display;
+
+  const formatBytes = (bytes: number | null | undefined): string => {
+    if (bytes === null || bytes === undefined) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let value = bytes / 1024;
+    let unitIndex = 0;
+    while (value >= 1024 && unitIndex < units.length - 1) {
+      value /= 1024;
+      unitIndex += 1;
+    }
+    return `${value.toFixed(1)} ${units[unitIndex]}`;
+  };
+
+  const formatFrequency = (hz: number | null | undefined): string => {
+    if (hz === null || hz === undefined) return '—';
+    const ghz = hz / 1_000_000_000;
+    if (ghz >= 1) return `${ghz.toFixed(1)} GHz`;
+    return `${Math.round(hz / 1_000)} MHz`;
+  };
+
+  if (isLoading) {
+    return (
+      <div className="max-w-4xl mx-auto">
+        <div className="bg-white border border-[#d7dfd6] rounded-xl p-10 flex flex-col items-center gap-3 text-center">
+          <Loader2 className="w-6 h-6 text-[#496957] animate-spin" aria-hidden="true" />
+          <p className="text-[13px] text-[#7d8d82]">Collecting system information...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !systemInfo) {
+    return (
+      <div className="max-w-4xl mx-auto">
+        <div className="bg-white border border-[#b45454]/40 rounded-xl p-6">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-5 h-5 text-[#b45454] flex-shrink-0" aria-hidden="true" />
+            <p className="text-[13px] text-[#2e4037]">{error ?? 'System information is unavailable.'}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const osValue = [os?.name, os?.version].filter(Boolean).join(' ') || '—';
+  const cpuValue = [processor?.manufacturer, processor?.model].filter(Boolean).join(' ') || '—';
+  const memoryTotal = memory?.total_bytes ?? null;
+  const memoryUsed = memory?.used_bytes ?? null;
+  const memoryUsagePercent = memory?.usage_percent ?? null;
+  const storageTotal = storage.length > 0 ? formatBytes(storage[0].total_bytes ?? null) : '—';
+
+  const osRows: Array<{ label: string; value: string }> = [
+    { label: 'OS', value: osValue },
+    { label: 'Version', value: os?.version ?? '—' },
+    { label: 'Edition', value: os?.edition ?? '—' },
+    { label: 'Architecture', value: os?.architecture ?? '—' },
+    { label: 'Kernel', value: os?.kernel_version ?? '—' },
+    { label: 'Hostname', value: os?.hostname ?? '—' },
   ];
+
+  const physicalCores = processor?.physical_cores ?? null;
+  const logicalCores = processor?.logical_cores ?? null;
+
+  const processorRows: Array<{ label: string; value: string }> = [
+    { label: 'CPU Manufacturer', value: processor?.manufacturer ?? '—' },
+    { label: 'CPU Model', value: processor?.model ?? '—' },
+    { label: 'Physical Cores', value: physicalCores !== null ? String(physicalCores) : '—' },
+    { label: 'Logical Cores', value: logicalCores !== null ? String(logicalCores) : '—' },
+    { label: 'CPU Frequency', value: formatFrequency(processor?.frequency_hz) },
+  ];
+
+  const memoryRows: Array<{ label: string; value: string }> = [
+    { label: 'Total Memory', value: formatBytes(memoryTotal) },
+    { label: 'Available Memory', value: formatBytes(memory?.available_bytes ?? null) },
+    { label: 'Used Memory', value: formatBytes(memoryUsed) },
+    { label: 'Memory Usage', value: memoryUsagePercent !== null ? `${memoryUsagePercent.toFixed(0)}%` : '—' },
+  ];
+
+  const storageRows: Array<{ label: string; value: string }> = storage.map((device) => ({
+    label: device.mount_point ? `${device.name} (${device.mount_point})` : device.name,
+    value: `${formatBytes(device.total_bytes ?? null)} • ${formatBytes(device.available_bytes ?? null)} available`,
+  }));
+
+  const graphicsValue = graphics?.name ?? '—';
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      {/* System Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <InfoCard icon={<Cpu className="w-5 h-5" />} label="CPU" value="AMD Ryzen 7 5800X" detail="8 cores, 16 threads • 3.8 GHz (Sample Data)" />
-        <InfoCard icon={<MemoryStick className="w-5 h-5" />} label="Memory" value="32 GB DDR4" detail="2x16 GB • 3200 MHz • 12% used (Sample Data)" />
-        <InfoCard icon={<HardDrive className="w-5 h-5" />} label="Storage" value="1 TB NVMe SSD" detail="847 GB free • 153 GB used (Sample Data)" />
-        <InfoCard icon={<Wifi className="w-5 h-5" />} label="Network" value="Connected" detail="eth0: 1 Gbps • WiFi: 866 Mbps (Sample Data)" />
+      {/* Computer overview */}
+      <div className="space-y-3">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Computer Overview</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <InfoCard
+            icon={<Cpu className="w-5 h-5" />}
+            label="CPU"
+            value={cpuValue}
+            detail={`${processor?.physical_cores ?? processor?.logical_cores ?? 0} cores • ${formatFrequency(processor?.frequency_hz)}`}
+          />
+          <InfoCard
+            icon={<MemoryStick className="w-5 h-5" />}
+            label="Memory"
+            value={formatBytes(memoryTotal)}
+            detail={`${formatBytes(memoryUsed)} used • ${memoryUsagePercent?.toFixed(0) ?? 0}%`}
+          />
+          <InfoCard
+            icon={<HardDrive className="w-5 h-5" />}
+            label="Storage"
+            value={storageTotal}
+            detail={`${storage.length} device(s) detected`}
+          />
+          <InfoCard
+            icon={<Monitor className="w-5 h-5" />}
+            label="Display"
+            value={display?.resolution ?? '—'}
+            detail={display?.connected_displays ? `${display.connected_displays} connected display(s)` : 'Not reported'}
+          />
+        </div>
       </div>
 
-      {/* System Information */}
-      <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      {/* Operating system */}
+      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">System Information (Sample Data)</h3>
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Operating System</h3>
         </div>
         <div className="divide-y divide-[#d7dfd6]">
-          {systemInfo.map((item) => (
-            <div key={item.label} className="flex items-center justify-between px-5 py-4 hover:bg-[#f5f6f2] transition-colors">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#496957]/10 flex items-center justify-center flex-shrink-0">
-                  <item.icon className="w-4 h-4 text-[#496957]" aria-hidden="true" />
-                </div>
-                <div>
-                  <span className="text-[13px] font-medium text-[#2e4037]">{item.label}</span>
-                  <span className="text-[10px] text-[#496957] ml-2 px-1.5 py-0.5 rounded text-[9px] font-medium">{item.note}</span>
-                </div>
-              </div>
-              <span className="text-[13px] text-[#7d8d82] font-mono">{item.value}</span>
+          {osRows.map((row) => (
+            <div key={row.label} className="flex items-center justify-between px-5 py-4">
+              <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
+              <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
             </div>
           ))}
         </div>
-      </div>
+      </section>
 
-      {/* Quick Actions */}
-      <div className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      {/* Processor */}
+      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Quick Actions</h3>
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Processor</h3>
         </div>
-        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <DisabledButton title="Launch terminal will be available in Phase 4">
-            <Play className="w-4 h-4" />
-            Launch Terminal
-          </DisabledButton>
-          <DisabledButton title="Resource monitor will be available in Phase 4">
-            <Activity className="w-4 h-4" />
-            Resource Monitor
-          </DisabledButton>
-          <DisabledButton title="App manager will be available in Phase 4">
-            <Square className="w-4 h-4" />
-            App Manager
-          </DisabledButton>
-          <DisabledButton title="System settings will be available in Phase 4">
-            <Settings className="w-4 h-4" />
-            System Settings
-          </DisabledButton>
+        <div className="divide-y divide-[#d7dfd6]">
+          {processorRows.map((row) => (
+            <div key={row.label} className="flex items-center justify-between px-5 py-4">
+              <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
+              <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
+            </div>
+          ))}
         </div>
-      </div>
+      </section>
+
+      {/* Memory */}
+      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Memory</h3>
+        </div>
+        <div className="divide-y divide-[#d7dfd6]">
+          {memoryRows.map((row) => (
+            <div key={row.label} className="flex items-center justify-between px-5 py-4">
+              <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
+              <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Graphics */}
+      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Graphics</h3>
+        </div>
+        <div className="px-5 py-4 flex items-center justify-between">
+          <span className="text-[13px] font-medium text-[#2e4037]">GPU</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{graphicsValue}</span>
+        </div>
+      </section>
+
+      {/* Storage */}
+      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Storage</h3>
+        </div>
+        {storage.length > 0 ? (
+          <div className="divide-y divide-[#d7dfd6]">
+            {storageRows.map((row) => (
+              <div key={row.label} className="flex items-center justify-between px-5 py-4">
+                <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="px-5 py-4">
+            <span className="text-[13px] text-[#7d8d82]">No storage devices detected.</span>
+          </div>
+        )}
+      </section>
+
+      {/* Display */}
+      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Display</h3>
+        </div>
+        <div className="divide-y divide-[#d7dfd6]">
+          <div className="flex items-center justify-between px-5 py-4">
+            <span className="text-[13px] font-medium text-[#2e4037]">Resolution</span>
+            <span className="text-[13px] text-[#7d8d82] font-mono">{display?.resolution ?? '—'}</span>
+          </div>
+          <div className="flex items-center justify-between px-5 py-4">
+            <span className="text-[13px] font-medium text-[#2e4037]">Connected Displays</span>
+            <span className="text-[13px] text-[#7d8d82] font-mono">{display?.connected_displays ? String(display.connected_displays) : '—'}</span>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
