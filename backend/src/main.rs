@@ -2,6 +2,7 @@
 
 mod applications;
 mod calculator;
+mod system_info;
 
 #[tauri::command(async)]
 fn launch_calculator() -> Result<String, String> {
@@ -33,6 +34,11 @@ fn ping() -> String {
     "pong".to_string()
 }
 
+#[tauri::command(async)]
+fn get_system_info() -> system_info::SystemInfo {
+    system_info::collect_system_info()
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|_| {
@@ -51,6 +57,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             ping,
+            get_system_info,
             launch_calculator,
             find_application,
             launch_application,
