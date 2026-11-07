@@ -9,11 +9,16 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  test: {
+    globals: true,
+    environment: 'node',
+  },
   build: {
     outDir: 'dist',
     sourcemap: true,
   },
   server: {
+    allowedHosts: ['sip-smooth-doctor-activists.trycloudflare.com'],
     port: 1420,
     strictPort: true,
   },

@@ -1,4 +1,3 @@
-import { PageTransition } from '../components/PageTransition';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,16 +5,23 @@ import {
   Image,
   Info,
   Loader2,
+  MessageSquare,
   Mic,
   MoreVertical,
   Paperclip,
   Play,
   Send,
-  Sparkles,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, DisabledButton as DisabledBtn } from '../components/Tooltip';
+import { getDeterministicResponse } from '../services/deterministicResponses';
+import {
+  ConversationContext,
+  createContext,
+  processWithContext,
+  createLaunchPendingAction,
+} from '../services/conversationContext';
 
 type MessageTone = 'loading' | 'success' | 'info' | 'error';
 
@@ -168,6 +174,7 @@ export function ChatPage() {
   const [inputValue, setInputValue] = useState('');
   const [isComposing, setIsComposing] = useState(false);
   const [launchPending, setLaunchPending] = useState(false);
+  const [conversationContext, setConversationContext] = useState<ConversationContext>(() => createContext());
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const launchInProgressRef = useRef(false);
@@ -357,21 +364,74 @@ export function ChatPage() {
     // Ignore rapid repeat commands while a launch request is still running.
     if (launchCommand && launchInProgressRef.current) return;
 
-    const newMessage: Message = {
+    // Process with conversation context
+    const deterministicResponse = getDeterministicResponse(content);
+    const result = processWithContext(conversationContext, content, deterministicResponse);
+
+    // Update context
+    setConversationContext(result.newContext);
+
+    // Add user message to UI
+    const userMessage: Message = {
       id: nextMessageId(),
       role: 'user',
       content,
       timestamp: new Date(),
     };
-
-    setMessages((previous) => [...previous, newMessage]);
+    setMessages((previous) => [...previous, userMessage]);
     setInputValue('');
 
+    if (result.handled && result.response) {
+      // Add assistant response to UI
+      const assistantId = nextMessageId();
+      const assistantMessage: Message = {
+        id: assistantId,
+        role: 'assistant',
+        content: result.response.content,
+        timestamp: new Date(),
+        tone: result.response.tone,
+      };
+      setMessages((previous) => [...previous, assistantMessage]);
+
+      // If there's a pending action from the response, execute it
+      if (result.response.action) {
+        const action = result.response.action;
+        if (action.type === 'launch_application' && action.data.applicationName) {
+          await startLaunch(action.data.applicationName as string);
+        }
+        // Other action types can be handled here in the future
+      }
+      return;
+    }
+
+    // If no context follow-up handled, check for launch commands
     if (launchCommand) {
       for (const applicationName of launchCommand.applicationNames) {
-        await startLaunch(applicationName);
+        // For launches, ask for confirmation first
+        const pendingAction = createLaunchPendingAction(applicationName);
+
+        // Show confirmation message
+        const assistantId = nextMessageId();
+        const confirmMessage: Message = {
+          id: assistantId,
+          role: 'assistant',
+          content: `Found **${applicationName}**. Launch it?`,
+          timestamp: new Date(),
+          tone: 'info',
+        };
+        setMessages((previous) => [...previous, confirmMessage]);
+
+        // Update context with pending launch
+        setConversationContext(prev => {
+          const withPending = { ...prev };
+          withPending.pendingAction = pendingAction;
+          withPending.updatedAt = Date.now();
+          return withPending;
+        });
       }
+      return;
     }
+    // Unknown messages are currently not handled - could be extended for AI in future
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -388,13 +448,12 @@ export function ChatPage() {
   };
 
   return (
-    <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
-        {/* Chat Header */}
+    <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
+      {/* Chat Header */}
         <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
-              <Sparkles className="w-5 h-5 text-[#496957]" aria-hidden="true" />
+              <MessageSquare className="w-5 h-5 text-[#496957]" aria-hidden="true" />
             </div>
             <div>
               <h2 className="text-[16px] font-semibold text-[#2e4037]">AuraOS Assistant</h2>
@@ -428,7 +487,7 @@ export function ChatPage() {
             <div className="bg-white rounded-2xl border border-[#d7dfd6] p-4 shadow-xl w-full">
               <Tooltip content="Model selection will be available in Phase 3" position="top">
                 <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed" tabIndex={0} role="button" aria-disabled="true" aria-label="Model selection">
-                  <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
+                  <MessageSquare className="w-4 h-4 text-[#496957]" aria-hidden="true" />
                   <span className="text-sm font-medium text-[#2e4037]">Auto</span>
                   <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
                 </div>
@@ -467,7 +526,6 @@ export function ChatPage() {
           </div>
         </form>
       </div>
-    </PageTransition>
   );
 }
 
@@ -509,7 +567,7 @@ function MessageBubble({
     <div className={`flex gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
       {!isUser && (
         <div className="w-8 h-8 rounded-lg bg-[#496957]/10 flex items-center justify-center flex-shrink-0 mt-1">
-          <Sparkles className="w-4 h-4 text-[#496957]" aria-hidden="true" />
+          <MessageSquare className="w-4 h-4 text-[#496957]" aria-hidden="true" />
         </div>
       )}
       <div className={`flex-1 max-w-[75%] ${isUser ? 'text-right' : ''}`}>

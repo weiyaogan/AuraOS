@@ -7,11 +7,36 @@ import { FilesPage } from './pages/FilesPage';
 import { TasksPage } from './pages/TasksPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PageTransition } from './components/PageTransition';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { WelcomeModal } from './components/WelcomeModal';
+import { isWelcomeCompleted, markWelcomeCompleted } from './services/welcome';
 import { useState, useEffect } from 'react';
 
 function AppContent() {
-  const { currentPage, isTransitioning } = useNavigation();
+  const { currentPage } = useNavigation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(false);
+
+  // Check if welcome should be shown on first launch
+  useEffect(() => {
+    if (!isWelcomeCompleted()) {
+      // Small delay to ensure app is fully rendered
+      const timer = setTimeout(() => {
+        setShowWelcome(true);
+      }, 500);
+      return () => clearTimeout(timer);
+    }
+  }, []);
+
+  const handleWelcomeComplete = () => {
+    markWelcomeCompleted();
+    setShowWelcome(false);
+  };
+
+  const handleWelcomeSkip = () => {
+    markWelcomeCompleted();
+    setShowWelcome(false);
+  };
 
   // Update CSS custom property for sidebar width
   useEffect(() => {
@@ -21,34 +46,64 @@ function AppContent() {
     }
   }, [sidebarCollapsed]);
 
-  const renderPage = () => {
-    switch (currentPage) {
-      case 'home':
-        return <HomePage />;
-      case 'chat':
-        return <ChatPage />;
-      case 'computer':
-        return <ComputerPage />;
-      case 'files':
-        return <FilesPage />;
-      case 'tasks':
-        return <TasksPage />;
-      case 'settings':
-        return <SettingsPage />;
-      default:
-        return <HomePage />;
-    }
-  };
-
   return (
-    <div className="desktop" role="application" aria-label="AuraOS Desktop Interface">
-      <Sidebar isCollapsed={sidebarCollapsed} onToggleCollapse={setSidebarCollapsed} />
-      <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        <PageTransition isActive={!isTransitioning} className="flex-1">
-          {renderPage()}
-        </PageTransition>
-      </main>
-    </div>
+    <>
+      <WelcomeModal
+        isOpen={showWelcome}
+        onClose={handleWelcomeSkip}
+        onComplete={handleWelcomeComplete}
+      />
+      <div className="desktop" role="application" aria-label="AuraOS Desktop Interface">
+        <Sidebar isCollapsed={sidebarCollapsed} onToggleCollapse={setSidebarCollapsed} />
+        <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div className="flex-1 relative min-h-0 overflow-hidden">
+            {/* All pages are mounted persistently; only the active one is visible */}
+            <div className={`absolute inset-0 ${currentPage === 'home' ? 'block' : 'hidden'}`}>
+              <PageTransition isActive={currentPage === 'home'} className="h-full">
+                <ErrorBoundary>
+                  <HomePage />
+                </ErrorBoundary>
+              </PageTransition>
+            </div>
+            <div className={`absolute inset-0 ${currentPage === 'chat' ? 'block' : 'hidden'}`}>
+              <PageTransition isActive={currentPage === 'chat'} className="h-full">
+                <ErrorBoundary>
+                  <ChatPage />
+                </ErrorBoundary>
+              </PageTransition>
+            </div>
+            <div className={`absolute inset-0 ${currentPage === 'computer' ? 'block' : 'hidden'}`}>
+              <PageTransition isActive={currentPage === 'computer'} className="h-full">
+                <ErrorBoundary>
+                  <ComputerPage />
+                </ErrorBoundary>
+              </PageTransition>
+            </div>
+            <div className={`absolute inset-0 ${currentPage === 'files' ? 'block' : 'hidden'}`}>
+              <PageTransition isActive={currentPage === 'files'} className="h-full">
+                <ErrorBoundary>
+                  <FilesPage isActive={currentPage === 'files'} />
+                </ErrorBoundary>
+              </PageTransition>
+            </div>
+            <div className={`absolute inset-0 ${currentPage === 'tasks' ? 'block' : 'hidden'}`}>
+              <PageTransition isActive={currentPage === 'tasks'} className="h-full">
+                <ErrorBoundary>
+                  <TasksPage />
+                </ErrorBoundary>
+              </PageTransition>
+            </div>
+            <div className={`absolute inset-0 ${currentPage === 'settings' ? 'block' : 'hidden'}`}>
+              <PageTransition isActive={currentPage === 'settings'} className="h-full">
+                <ErrorBoundary>
+                  <SettingsPage />
+                </ErrorBoundary>
+              </PageTransition>
+            </div>
+          </div>
+        </main>
+      </div>
+    </>
   );
 }
 

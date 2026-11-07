@@ -95,6 +95,7 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
       onMouseLeave?: React.MouseEventHandler;
       onFocus?: React.FocusEventHandler;
       onBlur?: React.FocusEventHandler;
+      onKeyDown?: React.KeyboardEventHandler;
     };
 
     childWithProps = React.cloneElement(child as React.ReactElement<any>, {
@@ -117,6 +118,12 @@ export function Tooltip({ children, content, position = 'top', disabled = false 
       onBlur: (e: React.FocusEvent) => {
         childProps.onBlur?.(e);
         hideTooltip();
+      },
+      onKeyDown: (e: React.KeyboardEvent) => {
+        childProps.onKeyDown?.(e);
+        if (e.key === 'Escape') {
+          hideTooltip();
+        }
       },
       'aria-describedby': isVisible ? tooltipId : undefined,
     });
@@ -163,6 +170,7 @@ export function DisabledButton({
           disabled
           className={`opacity-50 cursor-not-allowed ${className}`}
           aria-disabled="true"
+          aria-label={title}
         >
           {children}
         </button>

@@ -1,26 +1,762 @@
 import { PageTransition } from '../components/PageTransition';
-import { FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, Grid, List, Upload, Download, Trash2, Copy, Plus, Filter } from 'lucide-react';
-import { useState, useMemo } from 'react';
+import { FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, Grid, List, Upload, Download, Trash2, Copy, Plus, Filter, Loader2, AlertCircle, RefreshCw, HardDrive, X } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, DragEvent, KeyboardEvent } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
+import { readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, getFolderSize, importToWorkspace, deleteWorkspaceItem } from '../services/files';
+import { WorkspaceItem, WORKSPACE_DRAG_MIME, toWorkspaceItem, normalizeImportPaths, resolveDragPaths, parseWorkspaceDragPayload, isDuplicateDrop, describeImportResult } from '../services/workspaceImport';
 
 interface FileItem {
   id: string;
   name: string;
   type: 'folder' | 'file';
-  size?: string;
+  size: number; // raw bytes for sorting
+  sizeFormatted: string; // human-readable for display
   modified: string;
   extension?: string;
+  path: string;
 }
 
-const mockFiles: FileItem[] = [];
+type ViewMode = 'grid' | 'list';
+type Section = 'my-files' | 'workspace';
+type SortBy = 'name' | 'size' | 'modified';
 
-export function FilesPage() {
+function convertFileEntry(entry: FileEntry): FileItem {
+  return {
+    id: entry.path,
+    name: entry.name,
+    type: entry.is_dir ? 'folder' : 'file',
+    size: entry.size, // raw bytes for sorting
+    sizeFormatted: entry.is_dir ? '—' : formatFileSize(entry.size),
+    modified: formatModified(entry.modified),
+    extension: entry.extension ?? undefined,
+    path: entry.path,
+  };
+}
+
+function CheckIcon({ className }: { className?: string }) {
+  return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>;
+}
+
+interface FileCardGridProps {
+  file: FileItem | WorkspaceItem;
+  selected: boolean;
+  onClick: () => void;
+  onSelect: () => void;
+  folderSize?: { size: number; complete: boolean; calculating: boolean; errorCount: number; fileCount: number };
+  onDragStart?: (e: DragEvent) => void;
+  onDragEnd?: () => void;
+  onKeyDown?: (e: KeyboardEvent) => void;
+}
+
+const FileCardGrid = React.memo(function FileCardGrid({ file, selected, onClick, onSelect, folderSize, onDragStart, onDragEnd, onKeyDown }: FileCardGridProps) {
+  const Icon = file.type === 'folder' ? FolderOpen : File;
+  const isFolder = file.type === 'folder';
+
+  const displaySize = isFolder
+    ? folderSize?.calculating
+      ? 'Calculating...'
+      : folderSize?.complete
+        ? formatFileSize(folderSize.size)
+        : (folderSize && folderSize.errorCount > 0)
+          ? 'Error'
+          : 'Unavailable'
+    : file.sizeFormatted;
+
+  const isFileItem = Boolean(onDragStart);
+
+  return (
+    <div
+      onClick={onClick}
+      onKeyDown={(e) => onKeyDown?.(e)}
+      onDragStart={(e) => {
+        if (isFileItem && onDragStart) {
+          onDragStart(e);
+        }
+      }}
+      onDragEnd={onDragEnd}
+      draggable={isFileItem}
+      tabIndex={0}
+      role="button"
+      aria-pressed={selected}
+      aria-label={file.name}
+      className={`group relative p-3 rounded-xl border-2 transition-all cursor-pointer user-select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 ${
+        selected
+          ? 'border-[#496957] bg-[#496957]/5'
+          : 'border-transparent hover:border-[#496957]/30 hover:bg-[#f5f6f2]'
+      }`}
+    >
+      <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+        <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="absolute top-2 left-2 w-4 h-4 accent-[#496957] z-10" />
+      </Tooltip>
+      <div className="flex flex-col items-center text-center h-full">
+        <div className={`w-16 h-16 rounded-xl flex items-center justify-center mb-3 flex-shrink-0 ${
+          isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
+        }`}>
+          <Icon className="w-8 h-8" aria-hidden="true" />
+        </div>
+        <p className="text-sm font-medium text-[#2e4037] truncate w-full px-1">{file.name}</p>
+        {!isFolder && file.sizeFormatted && <p className="text-[11px] text-[#7d8d82]">{file.sizeFormatted}</p>}
+        {isFolder && <p className="text-[11px] text-[#7d8d82]">{displaySize}</p>}
+        <p className="text-[10px] text-[#829087] mt-auto">{file.modified}</p>
+      </div>
+      {!selected && (
+        <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+          <Tooltip content="Select" position="top">
+            <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors">
+              <CheckIcon className="w-4 h-4" />
+            </button>
+          </Tooltip>
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface FileRowProps {
+  file: FileItem | WorkspaceItem;
+  selected: boolean;
+  onClick: () => void;
+  onSelect: () => void;
+  folderSize?: { size: number; complete: boolean; calculating: boolean; errorCount: number; fileCount: number };
+  onDragStart?: (e: DragEvent) => void;
+  onDragEnd?: () => void;
+  onKeyDown?: (e: KeyboardEvent) => void;
+}
+
+const FileRow = React.memo(function FileRow({ file, selected, onClick, onSelect, folderSize, onDragStart, onDragEnd, onKeyDown }: FileRowProps) {
+  const Icon = file.type === 'folder' ? FolderOpen : File;
+  const isFolder = file.type === 'folder';
+  const ext = file.extension?.toUpperCase() || '';
+
+  const displaySize = isFolder
+    ? folderSize?.calculating
+      ? 'Calculating...'
+      : folderSize?.complete
+        ? formatFileSize(folderSize.size)
+        : (folderSize && folderSize.errorCount > 0)
+          ? 'Error'
+          : 'Unavailable'
+    : file.sizeFormatted;
+
+  const isFileItem = Boolean(onDragStart);
+
+  return (
+    <tr
+      onDragStart={(e) => {
+        if (isFileItem && onDragStart) {
+          onDragStart(e);
+        }
+      }}
+      onDragEnd={onDragEnd}
+      draggable={isFileItem}
+      onKeyDown={(e) => onKeyDown?.(e)}
+      tabIndex={0}
+      role="button"
+      aria-pressed={selected}
+      aria-label={file.name}
+      className={`border-b border-[#d7dfd6]/50 hover:bg-[#f5f6f2] transition-colors ${selected ? 'bg-[#496957]/5' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 focus-visible:ring-offset-white user-select-none`}
+    >
+      <td className="p-3">
+        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+          <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="w-4 h-4 accent-[#496957]" />
+        </Tooltip>
+      </td>
+      <td className="px-3 py-3">
+        <div onClick={onClick} className="flex items-center gap-3 cursor-pointer">
+          <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
+            isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
+          }`}>
+            <Icon className="w-4 h-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-medium text-[#2e4037] truncate">{file.name}</p>
+            {!isFolder && ext && <span className="text-[10px] text-[#7d8d82] bg-[#d7dfd6] px-1.5 py-0.5 rounded">{ext}</span>}
+          </div>
+        </div>
+      </td>
+      <td className="px-3 py-3 text-right text-[#7d8d82] text-sm font-mono w-32">{displaySize}</td>
+      <td className="px-3 py-3 text-[#7d8d82] text-sm w-40">{file.modified}</td>
+      <td className="p-3 text-right">
+        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+          <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label={selected ? 'Deselect' : 'Select'}>
+            <CheckIcon className="w-4 h-4" />
+          </button>
+        </Tooltip>
+      </td>
+    </tr>
+  );
+});
+
+function SectionTab({
+  label,
+  icon: Icon,
+  isActive,
+  onClick,
+  count,
+  onDragEnter,
+  onDragLeave,
+  onDragOver,
+  onDrop,
+  role
+}: {
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  isActive: boolean;
+  onClick: () => void;
+  count?: number;
+  onDragEnter?: (e: DragEvent) => void;
+  onDragLeave?: (e: DragEvent) => void;
+  onDragOver?: (e: DragEvent) => void;
+  onDrop?: (e: DragEvent) => void;
+  role?: string;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      onDragEnter={onDragEnter}
+      onDragLeave={onDragLeave}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      role={role}
+      className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 ${
+        isActive
+          ? 'bg-white text-[#496957] shadow-sm border border-[#496957]/20'
+          : 'text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#f5f6f2]'
+      }`}
+      aria-selected={isActive}
+    >
+      <Icon className="w-4 h-4" aria-hidden="true" />
+      <span>{label}</span>
+      {count !== undefined && (
+        <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+          isActive ? 'bg-[#496957]/10 text-[#496957]' : 'bg-[#d7dfd6] text-[#7d8d82]'
+        }`}>
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function WorkspaceDropZone({
+  isDragActive,
+  isDragFromMyFiles,
+  onDragEnter,
+  onDragLeave,
+  onDragOver,
+  onDrop,
+  onClick
+}: {
+  isDragActive: boolean;
+  isDragFromMyFiles?: boolean;
+  onDragEnter: (e: DragEvent) => void;
+  onDragLeave: (e: DragEvent) => void;
+  onDragOver: (e: DragEvent) => void;
+  onDrop: (e: DragEvent) => void;
+  onClick: () => void;
+}) {
+  return (
+    <div
+      onDragEnter={onDragEnter}
+      onDragLeave={onDragLeave}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onClick={onClick}
+      className={`relative rounded-2xl border-2 border-dashed transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 ${
+        isDragActive
+          ? 'border-[#496957] bg-[#496957]/5'
+          : 'border-[#d7dfd6] hover:border-[#496957]/50 hover:bg-[#f5f6f2]'
+      }`}
+      style={{ minHeight: '280px' }}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } }}
+      aria-label="Drag and drop files or click to upload"
+    >
+      <div className="absolute inset-0 flex flex-col items-center justify-center p-8">
+        <div className={`w-20 h-20 rounded-2xl flex items-center justify-center mb-6 transition-transform ${isDragActive ? 'scale-110' : ''}`}>
+          <div className={`w-full h-full rounded-2xl flex items-center justify-center ${isDragActive ? 'bg-[#496957] text-white' : 'bg-[#e0dfa0]/20 text-[#bdbd5f]'}`}>
+            <Upload className="w-10 h-10" aria-hidden="true" />
+          </div>
+        </div>
+        <p className="text-lg font-medium text-[#2e4037] mb-2">
+          {isDragActive ? 'Drop files here' : 'Drag & drop files and folders'}
+        </p>
+        <p className="text-[#7d8d82] text-center max-w-xs mb-6">
+          {isDragActive
+            ? (isDragFromMyFiles ? 'Release to import from My Files' : 'Release to add files to your workspace')
+            : 'Or click to browse and select files'}
+        </p>
+        <button
+          onClick={(e) => { e.stopPropagation(); onClick(); }}
+          className="px-6 py-2.5 bg-[#496957] text-white rounded-lg hover:bg-[#3d5a4b] transition-colors text-sm font-medium flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2"
+          aria-label="Upload files"
+        >
+          <Upload className="w-4 h-4" aria-hidden="true" />
+          <span>Upload Files</span>
+        </button>
+      </div>
+      {isDragActive && (
+        <div className="absolute inset-0 bg-[#496957]/10 rounded-[inherit] flex items-center justify-center pointer-events-none">
+          <span className="text-[#496957] font-medium text-lg">Drop to import</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WorkspaceEmptyState({
+  onUploadClick,
+  isDragOverWorkspace,
+  onDragEnter,
+  onDragLeave,
+  onDragOver,
+  onDrop,
+}: {
+  onUploadClick: () => void;
+  isDragOverWorkspace: boolean;
+  onDragEnter: (e: DragEvent) => void;
+  onDragLeave: (e: DragEvent) => void;
+  onDragOver: (e: DragEvent) => void;
+  onDrop: (e: DragEvent) => void;
+}) {
+  const isDragActive = isDragOverWorkspace;
+  return (
+    <div
+      onDragEnter={onDragEnter}
+      onDragLeave={onDragLeave}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      className="flex flex-col items-center justify-center flex-1 p-8 text-center"
+    >
+      <div className={`w-24 h-24 rounded-2xl flex items-center justify-center mb-6 transition-colors ${isDragActive ? 'bg-[#496957]/10' : 'bg-[#e0dfa0]/20'}`}>
+        <HardDrive className={`w-12 h-12 transition-colors ${isDragActive ? 'text-[#496957]' : 'text-[#bdbd5f]'}`} aria-hidden="true" />
+      </div>
+      <h3 className="text-xl font-semibold text-[#2e4037] mb-2">Your Workspace is Empty</h3>
+      <p className="text-[#7d8d82] max-w-md mb-6 leading-relaxed">
+        Add files and folders that AuraOS can use when completing tasks.
+        Your workspace items are kept separate from your personal files and are only accessible when you choose to share them with AuraOS.
+      </p>
+      <button
+        onClick={onUploadClick}
+        className="px-6 py-2.5 bg-[#496957] text-white rounded-lg hover:bg-[#3d5a4b] transition-colors text-sm font-medium flex items-center gap-2"
+        aria-label="Upload files to workspace"
+      >
+        <Upload className="w-4 h-4" aria-hidden="true" />
+        <span>Upload Files</span>
+      </button>
+      <p className="text-[11px] text-[#829087] mt-4">
+        {isDragActive ? 'Release to import files into Workspace' : 'Drag & drop files and folders, or click the button above'}
+      </p>
+    </div>
+  );
+}
+
+interface WorkspaceItemCardProps {
+  item: WorkspaceItem;
+  selected: boolean;
+  onClick: () => void;
+  onSelect: () => void;
+  onRemove: (e: React.MouseEvent) => void;
+  onKeyDown?: (e: KeyboardEvent) => void;
+}
+
+const WorkspaceItemCard = React.memo(function WorkspaceItemCard({ item, selected, onClick, onSelect, onRemove, onKeyDown }: WorkspaceItemCardProps) {
+  const Icon = item.type === 'folder' ? FolderOpen : File;
+  const isFolder = item.type === 'folder';
+
+  return (
+    <div
+      onClick={onClick}
+      onKeyDown={(e) => onKeyDown?.(e)}
+      tabIndex={0}
+      role="button"
+      aria-pressed={selected}
+      aria-label={item.name}
+      className={`group relative p-3 rounded-xl border-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 focus-visible:ring-offset-white ${
+        selected
+          ? 'border-[#496957] bg-[#496957]/5'
+          : 'border-transparent hover:border-[#496957]/30 hover:bg-[#f5f6f2]'
+      }`}
+    >
+      <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+        <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="absolute top-2 left-2 w-4 h-4 accent-[#496957] z-10" />
+      </Tooltip>
+      <div className="flex flex-col items-center text-center h-full">
+        <div className={`w-16 h-16 rounded-xl flex items-center justify-center mb-3 flex-shrink-0 ${
+          isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
+        }`}>
+          <Icon className="w-8 h-8" aria-hidden="true" />
+        </div>
+        <p className="text-sm font-medium text-[#2e4037] truncate w-full px-1">{item.name}</p>
+        {!isFolder && item.sizeFormatted && <p className="text-[11px] text-[#7d8d82]">{item.sizeFormatted}</p>}
+        <p className="text-[10px] text-[#829087] mt-auto">{item.modified}</p>
+      </div>
+      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+        {!selected && (
+          <Tooltip content="Select" position="top">
+            <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Select">
+              <CheckIcon className="w-4 h-4" />
+            </button>
+          </Tooltip>
+        )}
+        <Tooltip content="Remove from workspace" position="top">
+          <button
+            onClick={onRemove}
+            className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#b45454] hover:text-white hover:bg-[#b45454] hover:border-[#b45454] transition-colors"
+            aria-label="Remove from workspace"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+});
+
+interface WorkspaceItemRowProps {
+  item: WorkspaceItem;
+  selected: boolean;
+  onClick: () => void;
+  onSelect: () => void;
+  onRemove: (e: React.MouseEvent) => void;
+  onKeyDown?: (e: KeyboardEvent) => void;
+}
+
+const WorkspaceItemRow = React.memo(function WorkspaceItemRow({ item, selected, onClick, onSelect, onRemove, onKeyDown }: WorkspaceItemRowProps) {
+  const Icon = item.type === 'folder' ? FolderOpen : File;
+  const isFolder = item.type === 'folder';
+  const ext = item.extension?.toUpperCase() || '';
+
+  return (
+    <tr
+      onKeyDown={(e) => onKeyDown?.(e)}
+      tabIndex={0}
+      role="button"
+      aria-pressed={selected}
+      aria-label={item.name}
+      className={`border-b border-[#d7dfd6]/50 hover:bg-[#f5f6f2] transition-colors ${selected ? 'bg-[#496957]/5' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 focus-visible:ring-offset-white`}
+    >
+      <td className="p-3">
+        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+          <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="w-4 h-4 accent-[#496957]" />
+        </Tooltip>
+      </td>
+      <td className="px-3 py-3">
+        <div onClick={onClick} className="flex items-center gap-3 cursor-pointer">
+          <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
+            isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
+          }`}>
+            <Icon className="w-4 h-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-medium text-[#2e4037] truncate">{item.name}</p>
+            {!isFolder && ext && <span className="text-[10px] text-[#7d8d82] bg-[#d7dfd6] px-1.5 py-0.5 rounded">{ext}</span>}
+          </div>
+        </div>
+      </td>
+      <td className="px-3 py-3 text-right text-[#7d8d82] text-sm font-mono w-32">{item.sizeFormatted}</td>
+      <td className="px-3 py-3 text-[#7d8d82] text-sm w-40">{item.modified}</td>
+      <td className="p-3 text-right">
+        <div className="flex items-center justify-end gap-1">
+          <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+            <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label={selected ? 'Deselect' : 'Select'}>
+              <CheckIcon className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip content="Remove from workspace" position="top">
+            <button
+              onClick={onRemove}
+              className="p-1.5 rounded text-[#b45454] hover:text-white hover:bg-[#b45454] transition-colors"
+              aria-label="Remove from workspace"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </Tooltip>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const [currentPath, setCurrentPath] = useState<string[]>([]);
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
-  const [sortBy, setSortBy] = useState<'name' | 'size' | 'modified'>('name');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [sortBy, setSortBy] = useState<SortBy>('name');
   const [sortAsc, setSortAsc] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const [files, setFiles] = useState<FileItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const limit = 50;
+
+  // Folder size calculation state
+  const [folderSizes, setFolderSizes] = useState<Map<string, { size: number; complete: boolean; calculating: boolean; errorCount: number; fileCount: number }>>(new Map());
+
+  // Workspace state
+  const [activeSection, setActiveSection] = useState<Section>('my-files');
+  const [workspaceItems, setWorkspaceItems] = useState<WorkspaceItem[]>([]);
+  const [workspaceViewMode, setWorkspaceViewMode] = useState<ViewMode>('grid');
+  const [workspaceSortBy, setWorkspaceSortBy] = useState<SortBy>('name');
+  const [workspaceSortAsc, setWorkspaceSortAsc] = useState(true);
+  const [selectedWorkspaceItems, setSelectedWorkspaceItems] = useState<Set<string>>(new Set());
+  const [isDragOverWorkspace, setIsDragOverWorkspace] = useState(false);
+  const [dragSource, setDragSource] = useState<'my-files' | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const importInFlightRef = useRef(false);
+  const pickerOpenRef = useRef(false);
+  const deleteInFlightRef = useRef(false);
+  const lastDropRef = useRef<{ key: string; at: number } | null>(null);
+
+  const loadDirectory = useCallback(async (pathSegments: string[], offsetParam = 0) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const relativePath = pathSegments.join('/');
+      const params: ReadDirParams = { path: relativePath, offset: offsetParam, limit };
+      const result: ReadDirResult = await readDir(params);
+      const newFiles = result.entries.map(convertFileEntry);
+      setFiles(prev => offsetParam === 0 ? newFiles : [...prev, ...newFiles]);
+      setTruncated(result.truncated);
+      setTotalCount(result.total_count);
+      setOffset(offsetParam);
+      if (result.errors.length > 0) {
+        console.warn('Directory read errors:', result.errors);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load directory';
+      setError(message);
+      if (offsetParam === 0) setFiles([]);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  // Load home directory on first visit
+  useEffect(() => {
+    loadDirectory(currentPath);
+  }, [currentPath, loadDirectory]);
+
+  // Load workspace items when workspace tab becomes active
+  const loadWorkspaceItems = useCallback(async () => {
+    try {
+      const result = await readDir({ path: '.auraos/workspace/' });
+      const newItems: WorkspaceItem[] = result.entries.map(toWorkspaceItem);
+      setWorkspaceItems(newItems);
+      setWorkspaceError(null);
+      if (result.errors.length > 0) {
+        console.warn('Workspace read errors:', result.errors);
+      }
+    } catch (err) {
+      // Workspace directory may not exist yet on first run - that's OK
+      const message = err instanceof Error ? err.message : String(err);
+      if (!message.includes('does not exist') && !message.includes('Path does not exist')) {
+        setWorkspaceError(message);
+      } else {
+        setWorkspaceError(null);
+      }
+      setWorkspaceItems([]);
+    }
+  }, []);
+
+  // Import paths through the backend, then reload the Workspace so all
+  // metadata (size, modified date, destination path) comes from the backend.
+  const importPathsToWorkspace = useCallback(async (paths: string[], isDrop = false) => {
+    const uniquePaths = normalizeImportPaths(paths);
+    if (uniquePaths.length === 0) {
+      setWorkspaceError('No valid file paths were provided for import.');
+      return;
+    }
+
+    // Guard against duplicate drop events delivering the same batch twice.
+    // Explicit uploads are not deduplicated.
+    const dropKey = uniquePaths.join('\n');
+    const now = Date.now();
+    if (isDrop && isDuplicateDrop(lastDropRef.current, dropKey, now)) {
+      return;
+    }
+
+    // Only one import may run at a time. Distinct batches get feedback
+    // instead of being silently discarded.
+    if (importInFlightRef.current) {
+      setWorkspaceError('Another import is already in progress. Please wait for it to finish.');
+      return;
+    }
+
+    if (isDrop) lastDropRef.current = { key: dropKey, at: now };
+    importInFlightRef.current = true;
+    setIsImporting(true);
+    setWorkspaceError(null);
+
+    try {
+      const result = await importToWorkspace(uniquePaths);
+      await loadWorkspaceItems();
+
+      const errorMessage = describeImportResult(result);
+      if (errorMessage) {
+        setWorkspaceError(errorMessage);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to import files into Workspace';
+      setWorkspaceError(message);
+      console.error('Failed to import files:', err);
+    } finally {
+      importInFlightRef.current = false;
+      setIsImporting(false);
+    }
+  }, [loadWorkspaceItems]);
+
+  useEffect(() => {
+    if (activeSection === 'workspace') {
+      loadWorkspaceItems();
+    }
+  }, [activeSection, loadWorkspaceItems]);
+
+  // OS file drag-and-drop: Tauri intercepts native file drops, so the HTML5
+  // `dataTransfer.files` path cannot be trusted. Listen for the supported
+  // native event only while the Files page and Workspace view are visible.
+  useEffect(() => {
+    if (!isActive || activeSection !== 'workspace') return;
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter' || payload.type === 'over') {
+          setIsDragOverWorkspace(true);
+        } else if (payload.type === 'leave') {
+          setIsDragOverWorkspace(false);
+        } else if (payload.type === 'drop') {
+          setIsDragOverWorkspace(false);
+          setDragSource(null);
+          void importPathsToWorkspace(payload.paths, true);
+        }
+      })
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlisten = cleanup;
+      })
+      .catch((err) => {
+        console.error('Failed to subscribe to native drag-drop events:', err);
+        setWorkspaceError('OS file drag-and-drop is unavailable in this environment. Please use "Upload Files" instead.');
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      setIsDragOverWorkspace(false);
+      setDragSource(null);
+    };
+  }, [isActive, activeSection, importPathsToWorkspace]);
+
+  // Derived data - must be declared before useEffect that depends on them
+  const filteredFiles = useMemo(() => {
+    let result = files;
+    if (searchQuery) {
+      result = result.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    }
+    result = [...result].sort((a, b) => {
+      let comparison = 0;
+      if (sortBy === 'name') comparison = a.name.localeCompare(b.name);
+      else if (sortBy === 'size') comparison = a.size - b.size;
+      else if (sortBy === 'modified') comparison = a.modified.localeCompare(b.modified);
+      return sortAsc ? comparison : -comparison;
+    });
+    return result;
+  }, [files, searchQuery, sortBy, sortAsc]);
+
+  const filteredWorkspaceItems = useMemo(() => {
+    const result = [...workspaceItems];
+    result.sort((a, b) => {
+      let comparison = 0;
+      if (workspaceSortBy === 'name') comparison = a.name.localeCompare(b.name);
+      else if (workspaceSortBy === 'size') comparison = a.size - b.size;
+      else if (workspaceSortBy === 'modified') comparison = a.modified.localeCompare(b.modified);
+      return workspaceSortAsc ? comparison : -comparison;
+    });
+    return result;
+  }, [workspaceItems, workspaceSortBy, workspaceSortAsc]);
+
+  // Trigger folder size calculations for directories in the current view
+  useEffect(() => {
+    if (isLoading || error) return;
+
+    const directories = filteredFiles.filter(f => f.type === 'folder');
+    directories.forEach(dir => {
+      const pathKey = dir.path;
+      const existing = folderSizes.get(pathKey);
+
+      // Only calculate if not already calculating and not already complete (success or permanent failure)
+      // Don't re-trigger if complete=true (success) or if complete=false with calculating=false (permanent failure)
+      const isPermanentFailure = existing && !existing.complete && !existing.calculating;
+      const isCalculating = existing && existing.calculating;
+      const isComplete = existing && existing.complete;
+
+      if (!existing || (!isComplete && !isCalculating && !isPermanentFailure)) {
+        setFolderSizes(prev => {
+          const next = new Map(prev);
+          next.set(pathKey, { size: 0, complete: false, calculating: true, errorCount: 0, fileCount: 0 });
+          return next;
+        });
+
+        // Trigger async calculation
+        getFolderSize(pathKey)
+          .then(result => {
+            setFolderSizes(prev => {
+              const next = new Map(prev);
+              next.set(pathKey, {
+                size: result.size,
+                complete: result.complete,
+                calculating: false,
+                errorCount: result.error_count,
+                fileCount: result.file_count
+              });
+              return next;
+            });
+          })
+          .catch(() => {
+            setFolderSizes(prev => {
+              const next = new Map(prev);
+              next.set(pathKey, {
+                size: 0,
+                complete: false,
+                calculating: false,
+                errorCount: 1,
+                fileCount: 0
+              });
+              return next;
+            });
+          });
+      }
+    });
+  }, [filteredFiles, isLoading, error]); // Remove folderSizes from deps to prevent re-triggering on size updates
+
+  // Clean up folder sizes cache when navigating away from current directory
+  useEffect(() => {
+    return () => {
+      // Keep only folder sizes for current directory's subdirectories
+      const currentDirPaths = new Set(filteredFiles.filter(f => f.type === 'folder').map(f => f.path));
+      setFolderSizes(prev => {
+        const next = new Map(prev);
+        for (const key of next.keys()) {
+          if (!currentDirPaths.has(key)) {
+            next.delete(key);
+          }
+        }
+        return next;
+      });
+    };
+  }, [filteredFiles]);
 
   const breadcrumbs = useMemo(() => {
     const crumbs: { name: string; path: string[] }[] = [{ name: 'Home', path: [] }];
@@ -32,29 +768,26 @@ export function FilesPage() {
     return crumbs;
   }, [currentPath]);
 
-  const filteredFiles = useMemo(() => {
-    let files = mockFiles;
-    if (searchQuery) {
-      files = files.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase()));
-    }
-    files = [...files].sort((a, b) => {
-      let comparison = 0;
-      if (sortBy === 'name') comparison = a.name.localeCompare(b.name);
-      else if (sortBy === 'size') comparison = (a.size || '').localeCompare(b.size || '');
-      else if (sortBy === 'modified') comparison = a.modified.localeCompare(b.modified);
-      return sortAsc ? comparison : -comparison;
-    });
-    return files;
-  }, [searchQuery, sortBy, sortAsc]);
+  const isEmptyDirectory = files.length === 0 && !searchQuery && !isLoading && !error;
+  const isSearchNoResults = files.length > 0 && filteredFiles.length === 0 && searchQuery;
+  const isWorkspaceEmpty = workspaceItems.length === 0;
 
-  const isEmptyDirectory = mockFiles.length === 0 && !searchQuery;
-  const isSearchNoResults = mockFiles.length > 0 && filteredFiles.length === 0 && searchQuery;
+  const handleNavigate = (path: string[]) => {
+    setSelectedFiles(new Set());
+    setOffset(0);
+    setCurrentPath(path);
+  };
 
-  const handleNavigate = (path: string[]) => setCurrentPath(path);
   const handleFileClick = (file: FileItem) => {
     if (file.type === 'folder') {
+      setSelectedFiles(new Set());
+      setOffset(0);
       setCurrentPath([...currentPath, file.name]);
     }
+  };
+
+  const handleRefresh = () => {
+    loadDirectory(currentPath);
   };
 
   const toggleSelect = (id: string) => {
@@ -78,6 +811,231 @@ export function FilesPage() {
   const anySelected = selectedFiles.size > 0;
   const allSelected = selectedFiles.size === filteredFiles.length && filteredFiles.length > 0;
 
+  // Workspace handlers
+  const toggleWorkspaceSelect = (id: string) => {
+    setSelectedWorkspaceItems(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleWorkspaceSelectAll = () => {
+    if (selectedWorkspaceItems.size === filteredWorkspaceItems.length) {
+      setSelectedWorkspaceItems(new Set());
+    } else {
+      setSelectedWorkspaceItems(new Set(filteredWorkspaceItems.map(f => f.id)));
+    }
+  };
+
+  const isWorkspaceSelected = (id: string) => selectedWorkspaceItems.has(id);
+  const anyWorkspaceSelected = selectedWorkspaceItems.size > 0;
+  const allWorkspaceSelected = selectedWorkspaceItems.size === filteredWorkspaceItems.length && filteredWorkspaceItems.length > 0;
+
+  const handleWorkspaceFileClick = (item: WorkspaceItem) => {
+    if (item.type === 'folder') {
+      // Future: navigate into workspace folder
+    }
+  };
+
+  const removeWorkspaceItem = async (id: string) => {
+    const item = workspaceItems.find(i => i.id === id);
+    if (!item || deleteInFlightRef.current) return;
+
+    deleteInFlightRef.current = true;
+    setWorkspaceError(null);
+    try {
+      await deleteWorkspaceItem(item.path);
+      setWorkspaceItems(prev => prev.filter(i => i.id !== id));
+      setSelectedWorkspaceItems(prev => { const next = new Set(prev); next.delete(id); return next; });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to delete item';
+      setWorkspaceError(`Could not remove "${item.name}": ${message}`);
+      console.error('Failed to delete workspace item:', err);
+    } finally {
+      deleteInFlightRef.current = false;
+    }
+  };
+
+  const removeSelectedWorkspaceItems = async () => {
+    if (deleteInFlightRef.current) return;
+    const ids = Array.from(selectedWorkspaceItems);
+    const itemsToDelete = workspaceItems.filter(item => ids.includes(item.id));
+    if (itemsToDelete.length === 0) return;
+
+    deleteInFlightRef.current = true;
+    setWorkspaceError(null);
+    const deletedIds = new Set<string>();
+    const errors: string[] = [];
+
+    try {
+      for (const item of itemsToDelete) {
+        try {
+          await deleteWorkspaceItem(item.path);
+          deletedIds.add(item.id);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Failed to delete item';
+          errors.push(`${item.name}: ${message}`);
+        }
+      }
+
+      if (deletedIds.size > 0) {
+        setWorkspaceItems(prev => prev.filter(item => !deletedIds.has(item.id)));
+        setSelectedWorkspaceItems(prev => {
+          const next = new Set(prev);
+          for (const id of deletedIds) next.delete(id);
+          return next;
+        });
+      }
+
+      if (errors.length > 0) {
+        setWorkspaceError(`Some items could not be deleted: ${errors.join('; ')}`);
+      }
+    } finally {
+      deleteInFlightRef.current = false;
+    }
+  };
+
+  // Keyboard navigation handler for file items
+  const handleFileKeyDown = (e: KeyboardEvent, file: FileItem | WorkspaceItem, isWorkspace: boolean) => {
+    // Space or Enter to select/deselect
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (isWorkspace) toggleWorkspaceSelect(file.id);
+      else toggleSelect(file.id);
+    }
+    // ArrowRight to open folder (My Files only)
+    if (e.key === 'ArrowRight' && file.type === 'folder' && !isWorkspace) {
+      e.preventDefault();
+      handleFileClick(file);
+    }
+    // Delete to remove from workspace
+    if (e.key === 'Delete' && isWorkspace) {
+      e.preventDefault();
+      void removeWorkspaceItem(file.id);
+    }
+  };
+
+  const handleUploadClick = async () => {
+    if (pickerOpenRef.current || importInFlightRef.current) return;
+    pickerOpenRef.current = true;
+
+    try {
+      const selected = await open({
+        multiple: true,
+        multipleDirectories: false,
+        directories: false,
+      });
+
+      if (!selected || selected.length === 0) {
+        return;
+      }
+
+      const paths = Array.isArray(selected) ? selected : [selected];
+      await importPathsToWorkspace(paths);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to open the file picker';
+      setWorkspaceError(message);
+      console.error('Failed to open the file picker:', err);
+    } finally {
+      pickerOpenRef.current = false;
+    }
+  };
+
+  const handleDragEnter = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOverWorkspace(true);
+  };
+
+  const handleDragLeave = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // Only deactivate if leaving the drop zone entirely
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+      setIsDragOverWorkspace(false);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDrop = async (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOverWorkspace(false);
+
+    // In-app drags from My Files use a custom MIME payload. Native OS drops
+    // are handled by the Tauri `onDragDropEvent` listener, because
+    // `dataTransfer.files` / `File.path` is not reliable inside the webview.
+    const pathsData = e.dataTransfer.getData(WORKSPACE_DRAG_MIME);
+    setDragSource(null);
+    if (!pathsData) return;
+
+    const paths = parseWorkspaceDragPayload(pathsData);
+    if (paths === null) {
+      setWorkspaceError('The dragged items could not be read. Please try again.');
+      return;
+    }
+    if (paths.length === 0) return;
+
+    await importPathsToWorkspace(paths, true);
+  };
+
+  // Drag and drop from My Files to Workspace
+  const handleMyFilesDragStart = (e: DragEvent, draggedPath: string) => {
+    // Dragging a selected item imports the whole selection; dragging an
+    // unselected item imports only that item.
+    const pathsToDrag = resolveDragPaths(selectedFiles, draggedPath);
+
+    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.setData(WORKSPACE_DRAG_MIME, JSON.stringify(pathsToDrag));
+    setDragSource('my-files');
+  };
+
+  const handleMyFilesDragEnd = () => {
+    setDragSource(null);
+    setIsDragOverWorkspace(false);
+  };
+
+  const handleWorkspaceTabDragEnter = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const isMyFilesDrag = dragSource === 'my-files'
+      || Array.from(e.dataTransfer.types).includes(WORKSPACE_DRAG_MIME);
+    if (isMyFilesDrag) {
+      setIsDragOverWorkspace(true);
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  };
+
+  const handleWorkspaceTabDragLeave = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+      setIsDragOverWorkspace(false);
+    }
+  };
+
+  const handleWorkspaceTabDragOver = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const isMyFilesDrag = dragSource === 'my-files'
+      || Array.from(e.dataTransfer.types).includes(WORKSPACE_DRAG_MIME);
+    if (isMyFilesDrag) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  };
+
+  const isMyFilesActive = activeSection === 'my-files';
+  const isWorkspaceActive = activeSection === 'workspace';
+
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
@@ -93,6 +1051,16 @@ export function FilesPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isLoading}
+              aria-label="Refresh"
+              title="Refresh directory"
+              className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#f5f6f2] transition-colors disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f6f2]"
+            >
+              <RefreshCw className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
             <DisabledButton aria-label="Upload" title="Upload files will be available in Phase 4">
               <Upload className="w-5 h-5" aria-hidden="true" />
             </DisabledButton>
@@ -105,126 +1073,358 @@ export function FilesPage() {
           </div>
         </div>
 
-        {/* Toolbar */}
-        <div className="flex items-center gap-4 px-[17px_16px] py-3 border-b border-[#d7dfd6] bg-white flex-shrink-0 flex-wrap">
-          {/* Breadcrumbs */}
-          <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto">
-            {breadcrumbs.map((crumb, i) => (
-              <span key={crumb.path.join('/')} className="flex items-center gap-1.5">
-                {i > 0 && <ChevronRight className="w-3.5 h-3.5 text-[#7d8d82] flex-shrink-0" />}
-                <button
-                  onClick={() => handleNavigate(crumb.path)}
-                  className={`px-2 py-1 rounded text-sm transition-colors whitespace-nowrap ${
-                    i === breadcrumbs.length - 1
-                      ? 'text-[#2e4037] font-medium'
-                      : 'text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6]'
-                  }`}
-                >
-                  {crumb.name}
-                </button>
-              </span>
-            ))}
-          </div>
-
-          {/* Search */}
-          <div className="relative flex-shrink-0">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#7d8d82]" aria-hidden="true" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search files..."
-              className="pl-9 pr-9 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] placeholder-[#7d8d82] w-56 focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+        {/* Section Tabs */}
+        <div className="flex items-center gap-2 px-[17px_16px] py-3 border-b border-[#d7dfd6] bg-white flex-shrink-0">
+          <div className="flex items-center gap-2 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1 ml-2" role="tablist" aria-label="File sections">
+            <SectionTab
+              role="tab"
+              label="My Files"
+              icon={FolderOpen}
+              isActive={isMyFilesActive}
+              onClick={() => setActiveSection('my-files')}
+              count={totalCount > 0 ? totalCount : undefined}
             />
-          </div>
-
-          {/* View & Sort */}
-          <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
-            <button onClick={() => setViewMode('grid')} className={`p-2 rounded transition-colors ${viewMode === 'grid' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="Grid view">
-              <Grid className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <button onClick={() => setViewMode('list')} className={`p-2 rounded transition-colors ${viewMode === 'list' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="List view">
-              <List className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
-            <Filter className="w-4 h-4 text-[#7d8d82] px-2" aria-hidden="true" />
-            <select value={sortBy} onChange={(e) => setSortBy(e.target.value as 'name' | 'size' | 'modified')} className="bg-transparent border-none outline-none text-sm text-[#2e4037] cursor-pointer">
-              <option value="name">Name</option>
-              <option value="size">Size</option>
-              <option value="modified">Modified</option>
-            </select>
-            <button onClick={() => setSortAsc(!sortAsc)} className="p-1.5 rounded transition-colors text-[#7d8d82] hover:text-[#2e4037]" aria-label={sortAsc ? 'Sort descending' : 'Sort ascending'}>
-              <ChevronDown className={`w-4 h-4 transition-transform ${sortAsc ? 'rotate-180' : ''}`} aria-hidden="true" />
-            </button>
+            <SectionTab
+              role="tab"
+              label="Workspace"
+              icon={HardDrive}
+              isActive={isWorkspaceActive}
+              onClick={() => setActiveSection('workspace')}
+              count={workspaceItems.length > 0 ? workspaceItems.length : undefined}
+              onDragEnter={handleWorkspaceTabDragEnter}
+              onDragLeave={handleWorkspaceTabDragLeave}
+              onDragOver={handleWorkspaceTabDragOver}
+              onDrop={(e) => {
+                // My Files and Workspace are separate views, so the tab itself
+                // is the drop target for cross-view drags. Switch views first
+                // so import feedback is visible.
+                setActiveSection('workspace');
+                void handleDrop(e);
+              }}
+            />
           </div>
         </div>
 
-        {/* File List */}
-        <div className="flex-1 overflow-auto min-h-0">
-          {viewMode === 'grid' ? (
-            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              {filteredFiles.map((file) => (
-                <FileCardGrid key={file.id} file={file} selected={isSelected(file.id)} onClick={() => handleFileClick(file)} onSelect={() => toggleSelect(file.id)} />
+        {/* Toolbar - only shown for My Files */}
+        {isMyFilesActive && (
+          <div className="flex items-center gap-4 px-[17px_16px] py-3 border-b border-[#d7dfd6] bg-white flex-shrink-0 flex-wrap">
+            {/* Breadcrumbs */}
+            <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto" role="navigation" aria-label="File path">
+              {breadcrumbs.map((crumb, i) => (
+                <span key={crumb.path.join('/')} className="flex items-center gap-1.5">
+                  {i > 0 && <ChevronRight className="w-3.5 h-3.5 text-[#7d8d82] flex-shrink-0" />}
+                  <button
+                    onClick={() => handleNavigate(crumb.path)}
+                    className={`px-2 py-1 rounded text-sm transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2 ${
+                      i === breadcrumbs.length - 1
+                        ? 'text-[#2e4037] font-medium'
+                        : 'text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6]'
+                    }`}
+                    aria-current={i === breadcrumbs.length - 1 ? 'page' : undefined}
+                  >
+                    {crumb.name}
+                  </button>
+                </span>
               ))}
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse">
-                <thead>
-                  <tr className="bg-[#f5f6f2] border-b border-[#d7dfd6]">
-                    <th className="w-10 p-3 text-left">
-                      <label className="sr-only" htmlFor="select-all-files">{allSelected ? 'Deselect all' : 'Select all'} files</label>
-                      <Tooltip content={allSelected ? 'Deselect all' : 'Select all'} position="top">
-                        <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="w-4 h-4 accent-[#496957]" />
-                      </Tooltip>
-                    </th>
-                    <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('name'); setSortAsc(!sortAsc); }}>
-                      Name <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
-                    </th>
-                    <th className="px-3 py-3 text-right text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider w-32 cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('size'); setSortAsc(!sortAsc); }}>
-                      Size <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
-                    </th>
-                    <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider w-40 cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('modified'); setSortAsc(!sortAsc); }}>
-                      Modified <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
-                    </th>
-                    <th className="w-10 p-3 text-right"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredFiles.map((file) => (
-                    <FileRow key={file.id} file={file} selected={isSelected(file.id)} onClick={() => handleFileClick(file)} onSelect={() => toggleSelect(file.id)} />
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
 
-          {filteredFiles.length === 0 && (
-            <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
-              <FolderOpen className="w-12 h-12 text-[#d7dfd6] mb-3" />
-              {isSearchNoResults ? (
-                <>
-                  <p className="text-[#829087]">No files found</p>
-                  <p className="text-[12px]">No files match your search &ldquo;{searchQuery}&rdquo;</p>
-                </>
-              ) : isEmptyDirectory ? (
-                <>
-                  <p className="text-[#829087]">No files yet</p>
-                  <p className="text-[12px]">Files and folders will appear here when filesystem access is implemented</p>
-                </>
+            {/* Search */}
+            <div className="relative flex-shrink-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#7d8d82]" aria-hidden="true" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search files..."
+                className="pl-9 pr-9 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] placeholder-[#7d8d82] w-56 focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+              />
+            </div>
+
+            {/* View & Sort */}
+            <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
+              <button onClick={() => setViewMode('grid')} className={`p-2 rounded transition-colors ${viewMode === 'grid' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="Grid view" aria-pressed={viewMode === 'grid'}>
+                <Grid className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button onClick={() => setViewMode('list')} className={`p-2 rounded transition-colors ${viewMode === 'list' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="List view" aria-pressed={viewMode === 'list'}>
+                <List className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
+              <Filter className="w-4 h-4 text-[#7d8d82] px-2" aria-hidden="true" />
+              <select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)} className="bg-transparent border-none outline-none text-sm text-[#2e4037] cursor-pointer" aria-label="Sort by">
+                <option value="name">Name</option>
+                <option value="size">Size</option>
+                <option value="modified">Modified</option>
+              </select>
+              <button onClick={() => setSortAsc(!sortAsc)} className="p-1.5 rounded transition-colors text-[#7d8d82] hover:text-[#2e4037]" aria-label={sortAsc ? 'Sort descending' : 'Sort ascending'}>
+                <ChevronDown className={`w-4 h-4 transition-transform ${sortAsc ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Workspace Toolbar */}
+        {isWorkspaceActive && (
+          <div className="flex items-center gap-4 px-[17px_16px] py-3 border-b border-[#d7dfd6] bg-white flex-shrink-0 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+              <span className="text-sm font-medium text-[#2e4037] ml-2">Workspace</span>
+              <span className="text-[11px] text-[#829087] px-2 py-0.5 bg-[#e0dfa0]/20 rounded">AuraOS Access</span>
+            </div>
+            <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
+              <button onClick={() => setWorkspaceViewMode('grid')} className={`p-2 rounded transition-colors ${workspaceViewMode === 'grid' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="Grid view" aria-pressed={workspaceViewMode === 'grid'}>
+                <Grid className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button onClick={() => setWorkspaceViewMode('list')} className={`p-2 rounded transition-colors ${workspaceViewMode === 'list' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="List view" aria-pressed={workspaceViewMode === 'list'}>
+                <List className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
+              <Filter className="w-4 h-4 text-[#7d8d82] px-2" aria-hidden="true" />
+              <select value={workspaceSortBy} onChange={(e) => setWorkspaceSortBy(e.target.value as SortBy)} className="bg-transparent border-none outline-none text-sm text-[#2e4037] cursor-pointer" aria-label="Sort by">
+                <option value="name">Name</option>
+                <option value="size">Size</option>
+                <option value="modified">Modified</option>
+              </select>
+              <button onClick={() => setWorkspaceSortAsc(!workspaceSortAsc)} className="p-1.5 rounded transition-colors text-[#7d8d82] hover:text-[#2e4037]" aria-label={workspaceSortAsc ? 'Sort descending' : 'Sort ascending'}>
+                <ChevronDown className={`w-4 h-4 transition-transform ${workspaceSortAsc ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* File List / Workspace Area */}
+        <div className="flex-1 overflow-auto min-h-0">
+          {isMyFilesActive ? (
+            // My Files content
+            <>
+              {isLoading ? (
+                <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
+                  <Loader2 className="w-8 h-8 text-[#496957] animate-spin mb-3" aria-hidden="true" />
+                  <p className="text-[#829087]">Loading directory...</p>
+                </div>
+              ) : error ? (
+                <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
+                  <AlertCircle className="w-12 h-12 text-[#b45454] mb-3" aria-hidden="true" />
+                  <p className="text-[#829087]">Failed to load directory</p>
+                  <p className="text-[12px] text-[#b45454] mt-1">{error}</p>
+                  <button
+                    onClick={handleRefresh}
+                    className="mt-4 px-4 py-2 bg-[#496957] text-white rounded-lg hover:bg-[#3d5a4b] transition-colors text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2"
+                  >
+                    Try Again
+                  </button>
+                </div>
+              ) : filteredFiles.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
+                  <FolderOpen className="w-12 h-12 text-[#d7dfd6] mb-3" />
+                  {isSearchNoResults ? (
+                    <>
+                      <p className="text-[#829087]">No files found</p>
+                      <p className="text-[12px]">No files match your search &ldquo;{searchQuery}&rdquo;</p>
+                    </>
+                  ) : isEmptyDirectory ? (
+                    <>
+                      <p className="text-[#829087]">No files yet</p>
+                      <p className="text-[12px]">This folder is empty</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-[#829087]">No files found</p>
+                      <p className="text-[12px]">Try adjusting your search or filter</p>
+                    </>
+                  )}
+                </div>
               ) : (
                 <>
-                  <p className="text-[#829087]">No files found</p>
-                  <p className="text-[12px]">Try adjusting your search or filter</p>
+                  {viewMode === 'grid' ? (
+                    <div className="p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                      {filteredFiles.map((file) => (
+                        <FileCardGrid
+                          key={file.id}
+                          file={file}
+                          selected={isSelected(file.id)}
+                          onClick={() => handleFileClick(file)}
+                          onSelect={() => toggleSelect(file.id)}
+                          folderSize={folderSizes.get(file.path)}
+                          onDragStart={(e) => handleMyFilesDragStart(e, file.path)}
+                          onDragEnd={handleMyFilesDragEnd}
+                          onKeyDown={(e) => handleFileKeyDown(e, file, false)}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse">
+                        <thead>
+                          <tr className="bg-[#f5f6f2] border-b border-[#d7dfd6]">
+                            <th className="w-10 p-3 text-left">
+                              <label className="sr-only" htmlFor="select-all-files">{allSelected ? 'Deselect all' : 'Select all'} files</label>
+                              <Tooltip content={allSelected ? 'Deselect all' : 'Select all'} position="top">
+                                <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="w-4 h-4 accent-[#496957]" />
+                              </Tooltip>
+                            </th>
+                            <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('name'); setSortAsc(!sortAsc); }}>
+                              Name <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
+                            </th>
+                            <th className="px-3 py-3 text-right text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider w-32 cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('size'); setSortAsc(!sortAsc); }}>
+                              Size <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
+                            </th>
+                            <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider w-40 cursor-pointer hover:text-[#2e4037]" onClick={() => { setSortBy('modified'); setSortAsc(!sortAsc); }}>
+                              Modified <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
+                            </th>
+                            <th className="w-10 p-3 text-right"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredFiles.map((file) => (
+                            <FileRow
+                              key={file.id}
+                              file={file}
+                              selected={isSelected(file.id)}
+                              onClick={() => handleFileClick(file)}
+                              onSelect={() => toggleSelect(file.id)}
+                              folderSize={folderSizes.get(file.path)}
+                              onDragStart={(e) => handleMyFilesDragStart(e, file.path)}
+                              onDragEnd={handleMyFilesDragEnd}
+                              onKeyDown={(e) => handleFileKeyDown(e, file, false)}
+                            />
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            // Workspace content
+            <div className="p-6">
+              {workspaceError && (
+                <div
+                  role="alert"
+                  className="mb-4 flex items-start gap-3 rounded-lg border border-[#b45454]/30 bg-[#b45454]/5 px-4 py-3"
+                >
+                  <AlertCircle className="w-5 h-5 text-[#b45454] flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  <p className="flex-1 text-sm text-[#7a3030] break-words">{workspaceError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceError(null)}
+                    className="p-1 rounded text-[#7a3030] hover:bg-[#b45454]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b45454]"
+                    aria-label="Dismiss workspace error"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              {isImporting && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mb-4 flex items-center gap-3 rounded-lg border border-[#496957]/20 bg-[#496957]/5 px-4 py-3"
+                >
+                  <Loader2 className="w-5 h-5 text-[#496957] animate-spin flex-shrink-0" aria-hidden="true" />
+                  <p className="text-sm text-[#496957]">Importing files into Workspace…</p>
+                </div>
+              )}
+              {isWorkspaceEmpty ? (
+                <WorkspaceEmptyState
+                  onUploadClick={handleUploadClick}
+                  isDragOverWorkspace={isDragOverWorkspace}
+                  onDragEnter={handleDragEnter}
+                  onDragLeave={handleDragLeave}
+                  onDragOver={handleDragOver}
+                  onDrop={handleDrop}
+                />
+              ) : (
+                <>
+                  {/* Workspace Items */}
+                  {workspaceViewMode === 'grid' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                      {filteredWorkspaceItems.map((item) => (
+                        <WorkspaceItemCard
+                          key={item.id}
+                          item={item}
+                          selected={isWorkspaceSelected(item.id)}
+                          onClick={() => handleWorkspaceFileClick(item)}
+                          onSelect={() => toggleWorkspaceSelect(item.id)}
+                          onRemove={(e) => { e.stopPropagation(); void removeWorkspaceItem(item.id); }}
+                          onKeyDown={(e) => handleFileKeyDown(e, item, true)}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse">
+                        <thead>
+                          <tr className="bg-[#f5f6f2] border-b border-[#d7dfd6]">
+                            <th className="w-10 p-3 text-left">
+                              <label className="sr-only" htmlFor="select-all-workspace">{allWorkspaceSelected ? 'Deselect all' : 'Select all'} items</label>
+                              <Tooltip content={allWorkspaceSelected ? 'Deselect all' : 'Select all'} position="top">
+                                <input type="checkbox" checked={allWorkspaceSelected} onChange={toggleWorkspaceSelectAll} className="w-4 h-4 accent-[#496957]" />
+                              </Tooltip>
+                            </th>
+                            <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider cursor-pointer hover:text-[#2e4037]" onClick={() => { setWorkspaceSortBy('name'); setWorkspaceSortAsc(!workspaceSortAsc); }}>
+                              Name <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
+                            </th>
+                            <th className="px-3 py-3 text-right text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider w-32 cursor-pointer hover:text-[#2e4037]" onClick={() => { setWorkspaceSortBy('size'); setWorkspaceSortAsc(!workspaceSortAsc); }}>
+                              Size <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
+                            </th>
+                            <th className="px-3 py-3 text-left text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider w-40 cursor-pointer hover:text-[#2e4037]" onClick={() => { setWorkspaceSortBy('modified'); setWorkspaceSortAsc(!workspaceSortAsc); }}>
+                              Modified <ChevronDown className="w-3.5 h-3.5 inline ml-1" />
+                            </th>
+                            <th className="w-10 p-3 text-right"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredWorkspaceItems.map((item) => (
+                            <WorkspaceItemRow
+                              key={item.id}
+                              item={item}
+                              selected={isWorkspaceSelected(item.id)}
+                              onClick={() => handleWorkspaceFileClick(item)}
+                              onSelect={() => toggleWorkspaceSelect(item.id)}
+                              onRemove={(e) => { e.stopPropagation(); void removeWorkspaceItem(item.id); }}
+                              onKeyDown={(e) => handleFileKeyDown(e, item, true)}
+                            />
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Drop Zone - always visible at bottom when not empty */}
+                  <div className="mt-6">
+                    <WorkspaceDropZone
+                      isDragActive={isDragOverWorkspace}
+                      isDragFromMyFiles={dragSource === 'my-files'}
+                      onDragEnter={handleDragEnter}
+                      onDragLeave={handleDragLeave}
+                      onDragOver={handleDragOver}
+                      onDrop={handleDrop}
+                      onClick={handleUploadClick}
+                    />
+                  </div>
                 </>
               )}
             </div>
           )}
         </div>
 
-        {/* Selection Bar */}
-        {anySelected && (
+        {/* Load More Button - My Files only */}
+        {isMyFilesActive && truncated && (
+          <div className="flex justify-center p-4 border-t border-[#d7dfd6] bg-white">
+            <button
+              onClick={() => loadDirectory(currentPath, offset + limit)}
+              disabled={isLoading}
+              className="px-6 py-2 bg-[#496957] text-white rounded-lg hover:bg-[#3d5a4b] transition-colors text-sm disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957] focus-visible:ring-offset-2"
+            >
+              Load {limit} more ({totalCount} total)
+            </button>
+          </div>
+        )}
+
+        {/* Selection Bar - My Files */}
+        {isMyFilesActive && anySelected && (
           <div className="flex items-center justify-between px-[17px_16px] py-3 bg-[#496957]/5 border-t border-[#496957]/20 flex-shrink-0">
             <span className="text-sm text-[#496957] font-medium">{selectedFiles.size} item(s) selected</span>
             <div className="flex items-center gap-2">
@@ -240,88 +1440,27 @@ export function FilesPage() {
             </div>
           </div>
         )}
+
+        {/* Selection Bar - Workspace */}
+        {isWorkspaceActive && anyWorkspaceSelected && (
+          <div className="flex items-center justify-between px-6 py-3 bg-[#496957]/5 border-t border-[#496957]/20 flex-shrink-0">
+            <span className="text-sm text-[#496957] font-medium">{selectedWorkspaceItems.size} item(s) selected</span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => { void removeSelectedWorkspaceItems(); }}
+                className="px-3 py-1.5 bg-[#b45454] text-white text-sm rounded-lg hover:bg-[#9a4545] transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b45454] focus-visible:ring-offset-2"
+                aria-label="Remove selected items from workspace"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Remove</span>
+              </button>
+              <DisabledButton title="Share with AuraOS will be available in Phase 4">
+                <Copy className="w-3.5 h-3.5 inline mr-1" /> Share
+              </DisabledButton>
+            </div>
+          </div>
+        )}
       </div>
     </PageTransition>
   );
-}
-
-function FileCardGrid({ file, selected, onClick, onSelect }: { file: FileItem; selected: boolean; onClick: () => void; onSelect: () => void }) {
-  const Icon = file.type === 'folder' ? FolderOpen : File;
-  const isFolder = file.type === 'folder';
-  
-  return (
-    <div
-      onClick={onClick}
-      className={`group relative p-3 rounded-xl border-2 transition-all cursor-pointer ${
-        selected
-          ? 'border-[#496957] bg-[#496957]/5'
-          : 'border-transparent hover:border-[#496957]/30 hover:bg-[#f5f6f2]'
-      }`}
-    >
-      <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
-        <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="absolute top-2 left-2 w-4 h-4 accent-[#496957] z-10" />
-      </Tooltip>
-      <div className="flex flex-col items-center text-center h-full">
-        <div className={`w-16 h-16 rounded-xl flex items-center justify-center mb-3 flex-shrink-0 ${
-          isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
-        }`}>
-          <Icon className="w-8 h-8" aria-hidden="true" />
-        </div>
-        <p className="text-sm font-medium text-[#2e4037] truncate w-full px-1">{file.name}</p>
-        {!isFolder && file.size && <p className="text-[11px] text-[#7d8d82]">{file.size}</p>}
-        <p className="text-[10px] text-[#829087] mt-auto">{file.modified}</p>
-      </div>
-      {!selected && (
-        <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
-          <Tooltip content="Select" position="top">
-            <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors">
-              <CheckIcon className="w-4 h-4" />
-            </button>
-          </Tooltip>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FileRow({ file, selected, onClick, onSelect }: { file: FileItem; selected: boolean; onClick: () => void; onSelect: () => void }) {
-  const Icon = file.type === 'folder' ? FolderOpen : File;
-  const isFolder = file.type === 'folder';
-  const ext = file.extension?.toUpperCase() || '';
-  
-  return (
-    <tr className={`border-b border-[#d7dfd6]/50 hover:bg-[#f5f6f2] transition-colors ${selected ? 'bg-[#496957]/5' : ''}`}>
-      <td className="p-3">
-        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
-          <input type="checkbox" checked={selected} onChange={onSelect} onClick={(e) => e.stopPropagation()} className="w-4 h-4 accent-[#496957]" />
-        </Tooltip>
-      </td>
-      <td className="px-3 py-3">
-        <div onClick={onClick} className="flex items-center gap-3 cursor-pointer">
-          <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
-            isFolder ? 'bg-[#e0dfa0]/20 text-[#bdbd5f]' : 'bg-white border border-[#d7dfd6] text-[#496957]'
-          }`}>
-            <Icon className="w-4 h-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <p className="font-medium text-[#2e4037] truncate">{file.name}</p>
-            {!isFolder && ext && <span className="text-[10px] text-[#7d8d82] bg-[#d7dfd6] px-1.5 py-0.5 rounded">{ext}</span>}
-          </div>
-        </div>
-      </td>
-      <td className="px-3 py-3 text-right text-[#7d8d82] text-sm font-mono w-32">{file.size || '—'}</td>
-      <td className="px-3 py-3 text-[#7d8d82] text-sm w-40">{file.modified}</td>
-      <td className="p-3 text-right">
-        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
-          <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Select">
-            <CheckIcon className="w-4 h-4" />
-          </button>
-        </Tooltip>
-      </td>
-    </tr>
-  );
-}
-
-function CheckIcon({ className }: { className?: string }) {
-  return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>;
 }

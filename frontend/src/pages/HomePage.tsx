@@ -2,15 +2,16 @@ import { AuraCore } from '../components/AuraCore';
 import { useNavigation } from '../context/NavigationContext';
 import { Tooltip } from '../components/Tooltip';
 import { Plus } from 'lucide-react';
+import { useUserName } from '../hooks/useUserName';
 
 export function HomePage() {
   const { navigate } = useNavigation();
+  const { name } = useUserName();
 
   const getGreeting = () => {
     const hour = new Date().getHours();
-    if (hour < 12) return 'Good morning.';
-    if (hour < 17) return 'Good afternoon.';
-    return 'Good evening.';
+    const base = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    return name ? `${base}, ${name}` : `${base}.`;
   };
 
   const getDay = () => {

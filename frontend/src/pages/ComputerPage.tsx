@@ -1,4 +1,3 @@
-import { PageTransition } from '../components/PageTransition';
 import { AlertCircle, CheckCircle2, Cpu, HardDrive, Loader2, MemoryStick, Wifi, Monitor, Thermometer, Activity, Settings, Play, Square, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -78,6 +77,7 @@ export function ComputerPage() {
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const loadSystemInfo = async () => {
     setIsLoading(true);
@@ -97,14 +97,16 @@ export function ComputerPage() {
   };
 
   useEffect(() => {
-    void loadSystemInfo();
-    // Load once on mount; refresh is triggered explicitly via the refresh button.
+    // Only load on first mount. Subsequent visits preserve the cached data.
+    if (!hasLoadedRef.current) {
+      hasLoadedRef.current = true;
+      void loadSystemInfo();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
-    <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
         {/* Page Header */}
         <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
           <div className="flex items-center gap-3">
@@ -176,7 +178,6 @@ export function ComputerPage() {
           </div>
         </div>
       </div>
-    </PageTransition>
   );
 }
 

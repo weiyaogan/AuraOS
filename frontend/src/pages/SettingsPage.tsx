@@ -1,8 +1,13 @@
 import { PageTransition } from '../components/PageTransition';
-import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw } from 'lucide-react';
+import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { useState, useCallback } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
+import {
+  isWelcomeCompleted,
+  resetWelcome
+} from '../services/welcome';
+import { useUserName } from '../hooks/useUserName';
 
 interface SettingSection {
   id: string;
@@ -68,8 +73,8 @@ function loadSettings(): Settings {
     if (stored) {
       const parsed = JSON.parse(stored);
       // Ensure cross-platform defaults for paths
-      return { 
-        ...DEFAULT_SETTINGS, 
+      return {
+        ...DEFAULT_SETTINGS,
         ...parsed,
         dataPath: parsed.dataPath || '',
         backupLocation: parsed.backupLocation || '',
@@ -140,7 +145,7 @@ export function SettingsPage() {
   const isSaveDisabled = saveStatus === 'saving' || (!hasUnsavedChanges && saveStatus !== 'error');
 
   const sections: SettingSection[] = [
-    { id: 'general', label: 'General', icon: SettingsIcon, component: <GeneralSettings settings={settings} onChange={handleChange} /> },
+    { id: 'general', label: 'General', icon: SettingsIcon, component: <GeneralSettings settings={settings} onChange={handleChange} setStatusMessage={setStatusMessage} /> },
     { id: 'appearance', label: 'Appearance', icon: Palette, component: <AppearanceSettings settings={settings} onChange={handleChange} /> },
     { id: 'notifications', label: 'Notifications', icon: Bell, component: <NotificationSettings settings={settings} onChange={handleChange} /> },
     { id: 'privacy', label: 'Privacy & Security', icon: Shield, component: <PrivacySettings settings={settings} onChange={handleChange} /> },
@@ -309,7 +314,9 @@ function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (
   );
 }
 
-function GeneralSettings({ settings, onChange }: { settings: any; onChange: (key: string, value: any) => void }) {
+function GeneralSettings({ settings, onChange, setStatusMessage }: { settings: any; onChange: (key: string, value: any) => void; setStatusMessage: (msg: string) => void }) {
+  const { name, setName, clearName } = useUserName();
+
   return (
     <SettingsSection>
       <SettingGroup title="Application">
@@ -322,6 +329,32 @@ function GeneralSettings({ settings, onChange }: { settings: any; onChange: (key
             <option value="zh">Chinese</option>
             <option value="ja">Japanese</option>
           </select>
+        </SettingItem>
+        <SettingItem label="Your name" description="Personalize your greetings in AuraOS">
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={name || ''}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Your name"
+              maxLength={50}
+              className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+            />
+            {name && (
+              <button
+                onClick={(e) => {
+                  e.preventDefault();
+                  clearName();
+                  setStatusMessage('Name cleared.');
+                }}
+                className="px-3 py-1.5 text-sm font-medium text-[#ef4444] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#ef4444]/10 transition-colors"
+                aria-label="Clear name"
+                title="Clear name"
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </SettingItem>
         <SettingItem label="Auto-start on login" description="Launch AuraOS automatically when you sign in">
           <Toggle checked={settings.autoStart} onChange={(v) => onChange('autoStart', v)} />
@@ -341,6 +374,29 @@ function GeneralSettings({ settings, onChange }: { settings: any; onChange: (key
         <SettingItem label="Minimize to tray" description="Keep running in background when window closed">
           <Toggle checked={settings.minimizeToTray} onChange={(v) => onChange('minimizeToTray', v)} />
         </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="Onboarding">
+        <SettingItem label="Show welcome screen again" description="Replay the first-time introduction">
+          <Tooltip content="Reset and replay the first-time welcome experience" position="top">
+            <button
+              onClick={() => { resetWelcome(); setStatusMessage('Welcome screen reset. Restart AuraOS to see it again.'); }}
+              className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors flex items-center gap-2"
+              aria-label="Show welcome screen again"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              Show Again
+            </button>
+          </Tooltip>
+        </SettingItem>
+        {isWelcomeCompleted() && (
+          <SettingItem label="Welcome status" description="">
+            <span className="inline-flex items-center gap-2 px-2 py-1 bg-[#10b981]/10 text-[#10b981] rounded-full text-[11px] font-medium">
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              Completed
+            </span>
+          </SettingItem>
+        )}
       </SettingGroup>
     </SettingsSection>
   );

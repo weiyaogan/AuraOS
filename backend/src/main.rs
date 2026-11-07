@@ -2,6 +2,7 @@
 
 mod applications;
 mod calculator;
+mod filesystem;
 mod system_info;
 
 #[tauri::command(async)]
@@ -62,7 +63,13 @@ fn main() {
             find_application,
             launch_application,
             launch_application_by_id,
-            refresh_application_catalogue
+            refresh_application_catalogue,
+            filesystem::fs_read_dir,
+            filesystem::fs_stat,
+            filesystem::fs_exists,
+            filesystem::fs_folder_size,
+            filesystem::fs_import_to_workspace,
+            filesystem::fs_delete_workspace_item
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
