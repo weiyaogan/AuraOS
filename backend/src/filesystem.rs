@@ -1178,7 +1178,7 @@ mod tests {
         let rel_ws_file = rel_dir.join(".auraos").join("workspace").join("file.txt");
 
         // Valid relative paths inside home should be accepted
-        let result = validate_and_resolve_path(rel_doc.to_string_lossy().to_string());
+        let result = validate_and_resolve_path(&rel_doc.to_string_lossy());
         assert!(
             result.is_ok(),
             "Valid relative path '{}' should be accepted, got: {:?}",
@@ -1188,7 +1188,7 @@ mod tests {
         let (_, canonical) = result.unwrap();
         assert_eq!(canonical, test_dir.join("Documents"));
 
-        let result = validate_and_resolve_path(rel_doc_file.to_string_lossy().to_string());
+        let result = validate_and_resolve_path(&rel_doc_file.to_string_lossy());
         assert!(
             result.is_ok(),
             "Valid relative path '{}' should be accepted, got: {:?}",
@@ -1198,7 +1198,7 @@ mod tests {
         let (_, canonical) = result.unwrap();
         assert_eq!(canonical, test_dir.join("Documents").join("file.txt"));
 
-        let result = validate_and_resolve_path(rel_ws_file.to_string_lossy().to_string());
+        let result = validate_and_resolve_path(&rel_ws_file.to_string_lossy());
         assert!(
             result.is_ok(),
             "Valid relative path '{}' should be accepted, got: {:?}",
