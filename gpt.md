@@ -5,6 +5,14 @@
 
 C:\Program Files\Microsoft Visual Studio\18\Community>cd /d C:\Users\weiyao\AuraOS
 
+C:\Users\weiyao\AuraOS>git pull --ff-only origin main
+From https://github.com/weiyaogan/AuraOS
+ * branch            main       -> FETCH_HEAD
+Already up to date.
+
+C:\Users\weiyao\AuraOS>git log -1 --oneline
+708512d (HEAD -> main, origin/main, origin/HEAD) Fix error handling in get_windows_gpu_info function
+
 C:\Users\weiyao\AuraOS>cargo check --manifest-path backend\Cargo.toml --all-targets
     Checking auraos v0.1.0 (C:\Users\weiyao\AuraOS\backend)
 error[E0425]: cannot find type `VARIANT` in this scope
@@ -451,7 +459,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 978 |             .map_err(|_| "Failed to create WbemLocator".to_string())?;
     |                                                                     ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
     |
-    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-13436429194266232050.txt'
+    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-14702805259444406873.txt'
     = note: consider using `--verbose` to print the full type name to the console
 
 error[E0433]: cannot find type `BSTR` in this scope
@@ -523,7 +531,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 987 |         ).map_err(|_| "Failed to connect to WMI".to_string())?;
     |                                                              ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
     |
-    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-13436429194266232050.txt'
+    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-14702805259444406873.txt'
     = note: consider using `--verbose` to print the full type name to the console
 
 error[E0433]: cannot find type `BSTR` in this scope
@@ -571,7 +579,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1001 |             .map_err(|_| "Failed to execute WMI query".to_string())?;
      |                                                                    ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-13436429194266232050.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-14702805259444406873.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0308]: mismatched types
@@ -974,7 +982,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1195 |             .map_err(|_| "Failed to create WbemLocator".to_string())?;
      |                                                                     ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Option<String>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-9923591394540432007.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-16712001423190263028.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0433]: cannot find type `BSTR` in this scope
@@ -1046,7 +1054,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1204 |         ).map_err(|_| "Failed to connect to WMI".to_string())?;
      |                                                              ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Option<String>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-9923591394540432007.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-16712001423190263028.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0433]: cannot find type `BSTR` in this scope
@@ -1094,7 +1102,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1218 |             .map_err(|_| "Failed to execute WMI query".to_string())?;
      |                                                                    ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Option<String>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-9923591394540432007.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-92fbad539e2b8cd3.long-type-16712001423190263028.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0308]: mismatched types
@@ -1363,6 +1371,42 @@ help: you can add the `dyn` keyword if you want a trait object
 1360 |                 unsafe { <dyn IWbemLocator_Impl>::Release(&mut locator) };
      |                          ++++                  +
 
+error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> src\system_info.rs:978:69
+    |
+956 | fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
+    | ------------------------------------------------------------------------------ this function should return `Result` or `Option` to accept `?`
+...
+978 |             .map_err(|_| "Failed to create WbemLocator".to_string())?;
+    |                                                                     ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
+    |
+    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-8192506525805402273.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> src\system_info.rs:987:62
+    |
+956 | fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
+    | ------------------------------------------------------------------------------ this function should return `Result` or `Option` to accept `?`
+...
+987 |         ).map_err(|_| "Failed to connect to WMI".to_string())?;
+    |                                                              ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
+    |
+    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-8192506525805402273.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+    --> src\system_info.rs:1001:68
+     |
+ 956 | fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
+     | ------------------------------------------------------------------------------ this function should return `Result` or `Option` to accept `?`
+...
+1001 |             .map_err(|_| "Failed to execute WMI query".to_string())?;
+     |                                                                    ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
+     |
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-8192506525805402273.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
 error[E0425]: cannot find function `fallback_storage_info` in this scope
     --> src\system_info.rs:1362:17
      |
@@ -1459,42 +1503,6 @@ help: you can add the `dyn` keyword if you want a trait object
      |
 1421 |         unsafe { <dyn IEnumWbemClassObject_Impl>::Release(&mut enumerator) };
      |                  ++++                          +
-
-error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
-   --> src\system_info.rs:978:69
-    |
-956 | fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
-    | ------------------------------------------------------------------------------ this function should return `Result` or `Option` to accept `?`
-...
-978 |             .map_err(|_| "Failed to create WbemLocator".to_string())?;
-    |                                                                     ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
-    |
-    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-10973181658151474283.txt'
-    = note: consider using `--verbose` to print the full type name to the console
-
-error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
-   --> src\system_info.rs:987:62
-    |
-956 | fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
-    | ------------------------------------------------------------------------------ this function should return `Result` or `Option` to accept `?`
-...
-987 |         ).map_err(|_| "Failed to connect to WMI".to_string())?;
-    |                                                              ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
-    |
-    = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-10973181658151474283.txt'
-    = note: consider using `--verbose` to print the full type name to the console
-
-error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
-    --> src\system_info.rs:1001:68
-     |
- 956 | fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
-     | ------------------------------------------------------------------------------ this function should return `Result` or `Option` to accept `?`
-...
-1001 |             .map_err(|_| "Failed to execute WMI query".to_string())?;
-     |                                                                    ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Vec<GpuAdapter>)`
-     |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-10973181658151474283.txt'
-     = note: consider using `--verbose` to print the full type name to the console
 
 error[E0782]: expected a type, found a trait
     --> src\system_info.rs:1422:18
@@ -1680,7 +1688,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1195 |             .map_err(|_| "Failed to create WbemLocator".to_string())?;
      |                                                                     ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Option<String>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-13770581424435672219.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-17264508616387976382.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
@@ -1692,7 +1700,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1204 |         ).map_err(|_| "Failed to connect to WMI".to_string())?;
      |                                                              ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Option<String>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-13770581424435672219.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-17264508616387976382.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0277]: the `?` operator can only be used in a function that returns `Result` or `Option` (or another type that implements `FromResidual`)
@@ -1704,7 +1712,7 @@ error[E0277]: the `?` operator can only be used in a function that returns `Resu
 1218 |             .map_err(|_| "Failed to execute WMI query".to_string())?;
      |                                                                    ^ cannot use the `?` operator in a function that returns `(Option<String>, Option<String>, Option<String>)`
      |
-     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-13770581424435672219.txt'
+     = note: the full name for the type has been written to 'C:\Users\weiyao\AuraOS\backend\target\debug\deps\auraos-7977fa2b8a3de03d.long-type-17264508616387976382.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0425]: cannot find function `parse_lspci_line` in this scope
@@ -1781,5 +1789,4 @@ warning: build failed, waiting for other jobs to finish...
 warning: `auraos` (bin "auraos" test) generated 11 warnings (11 duplicates)
 error: could not compile `auraos` (bin "auraos" test) due to 159 previous errors; 11 warnings emitted
 
-C:\Users\weiyao\AuraOS>
 C:\Users\weiyao\AuraOS>
