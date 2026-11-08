@@ -1155,9 +1155,10 @@ mod tests {
     #[test]
     fn test_validate_and_resolve_path_windows_relative_accepted() {
         // Create real fixtures inside the user's home directory so that
-        // validate_and_resolve_path() can canonicalize them.
+        // validate_and_resolve_path() can canonicalize them. Paths are relative
+        // to home, so they must match the paths passed to the validator.
         let home = dirs::home_dir().unwrap();
-        let test_dir = home.join(".auraos_test_windows_relative");
+        let test_dir = home.join(format!(".auraos_test_windows_relative_{}", std::process::id()));
         let _ = fs::remove_dir_all(&test_dir);
         fs::create_dir_all(&test_dir).unwrap();
         fs::create_dir_all(test_dir.join("Documents")).unwrap();
@@ -1169,23 +1170,43 @@ mod tests {
         )
         .unwrap();
 
+        let rel_dir = test_dir
+            .strip_prefix(&home)
+            .expect("test_dir must be inside home");
+        let rel_doc = rel_dir.join("Documents");
+        let rel_doc_file = rel_dir.join("Documents").join("file.txt");
+        let rel_ws_file = rel_dir.join(".auraos").join("workspace").join("file.txt");
+
         // Valid relative paths inside home should be accepted
-        let result = validate_and_resolve_path("Documents");
-        assert!(result.is_ok(), "Valid relative path 'Documents' should be accepted, got: {:?}", result.err());
-
-        let result = validate_and_resolve_path("Documents/file.txt");
+        let result = validate_and_resolve_path(rel_doc.to_string_lossy().to_string());
         assert!(
             result.is_ok(),
-            "Valid relative path 'Documents/file.txt' should be accepted, got: {:?}",
+            "Valid relative path '{}' should be accepted, got: {:?}",
+            rel_doc.display(),
             result.err()
         );
+        let (_, canonical) = result.unwrap();
+        assert_eq!(canonical, test_dir.join("Documents"));
 
-        let result = validate_and_resolve_path(".auraos/workspace/file.txt");
+        let result = validate_and_resolve_path(rel_doc_file.to_string_lossy().to_string());
         assert!(
             result.is_ok(),
-            "Valid relative path '.auraos/workspace/file.txt' should be accepted, got: {:?}",
+            "Valid relative path '{}' should be accepted, got: {:?}",
+            rel_doc_file.display(),
             result.err()
         );
+        let (_, canonical) = result.unwrap();
+        assert_eq!(canonical, test_dir.join("Documents").join("file.txt"));
+
+        let result = validate_and_resolve_path(rel_ws_file.to_string_lossy().to_string());
+        assert!(
+            result.is_ok(),
+            "Valid relative path '{}' should be accepted, got: {:?}",
+            rel_ws_file.display(),
+            result.err()
+        );
+        let (_, canonical) = result.unwrap();
+        assert_eq!(canonical, test_dir.join(".auraos").join("workspace").join("file.txt"));
 
         let _ = fs::remove_dir_all(&test_dir);
     }
