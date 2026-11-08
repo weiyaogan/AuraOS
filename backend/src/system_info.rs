@@ -931,8 +931,6 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
                         max_freq_mhz = Some(freq as u64);
                     }
                 }
-
-                std::mem::drop(object);
             }
         }
 
@@ -1053,8 +1051,6 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
                         });
                     }
                 }
-
-                std::mem::drop(object);
             }
         }
 
@@ -1162,7 +1158,6 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
                         resolution = Some(format!("{}x{}", width, height));
                     }
                 }
-                std::mem::drop(object);
             }
         }
 
@@ -1197,7 +1192,6 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
                             resolution = Some(format!("{}x{}", width, height));
                         }
                     }
-                    std::mem::drop(object);
                 }
             }
             std::mem::drop(enumerator);
@@ -1326,8 +1320,6 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
                         edition = Some(format!("{} (Build {})", caption, build));
                     }
                 }
-
-                std::mem::drop(object);
             }
         }
 
@@ -1503,8 +1495,6 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
                         disk_type,
                     });
                 }
-
-                std::mem::drop(object);
             }
         }
 
@@ -1572,8 +1562,6 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
                     file_system: if part_type.is_empty() { None } else { Some(part_type) },
                 });
             }
-
-            std::mem::drop(object);
         }
     }
 
@@ -1616,9 +1604,6 @@ fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_dev
             let free_space = if hr2.is_ok() { variant_to_u64(&free_space_var) } else { 0 };
             let size = if hr3.is_ok() { variant_to_u64(&size_var) } else { 0 };
             let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
-
-            std::mem::drop(object);
-            std::mem::drop(enumerator);
 
             if !device_id.is_empty() {
                 return Some(device_id);
