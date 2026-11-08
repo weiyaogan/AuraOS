@@ -1275,8 +1275,9 @@ fn scan_shortcut_directory(
 fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
 
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::BSTR;
 
     if !path.is_absolute() {
         return Err("The application shortcut path is not absolute.".to_string());
@@ -1303,27 +1304,25 @@ fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
         );
     }
 
-    let operation = "open\0".encode_utf16().collect::<Vec<_>>();
-    let file = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-
     // ShellExecuteW is the direct Windows API for opening a shortcut, as if
     // the user chose it from the Start Menu. No shell command string is built
     // or executed here.
+    let operation = BSTR::from("open");
+    let mut file_wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    file_wide.push(0);
+    let file = BSTR::from_wide(&file_wide);
+
     let result = unsafe {
         ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
+            None,
+            &operation,
+            &file,
+            &BSTR::from(""),
+            &BSTR::from(""),
             SW_SHOWNORMAL,
         )
     };
-    let error_code = result as isize;
+    let error_code = result.0 as isize;
 
     if error_code > 32 {
         Ok(())

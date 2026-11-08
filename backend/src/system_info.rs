@@ -837,155 +837,103 @@ fn usage_percent(used: u64, total: u64) -> Option<f64> {
 
 #[cfg(target_os = "windows")]
 fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), Box<dyn std::error::Error>> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
+    use windows::core::IUnknown;
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Rpc::*;
+    use windows::Win32::System::Ole::*;
+    use windows::Win32::System::Variant::*;
+    use windows::Win32::System::Wmi::*;
 
     unsafe {
-        let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
             return Err("Failed to initialize COM".into());
         }
 
-        let hr = CoInitializeSecurity(
-            std::ptr::null_mut(),
-            -1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
-            EOAC_NONE,
-            std::ptr::null_mut(),
-        );
-        if hr < 0 {
+        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        if hr.is_err() {
             CoUninitialize();
             return Err("Failed to initialize security".into());
         }
 
-        let mut locator: *mut IWbemLocator = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_WbemLocator,
-            std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_IWbemLocator,
-            &mut locator as *mut *mut _ as *mut _,
-        );
-        if hr < 0 {
-            CoUninitialize();
-            return Err("Failed to create WbemLocator".into());
-        }
-
-        let mut services: *mut IWbemServices = std::ptr::null_mut();
-        let namespace = OsStr::new("ROOT\\CIMV2").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let hr = (*locator).ConnectServer(
-            windows_sys::core::PCWSTR(namespace.as_ptr()),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
+            .map_err(|_| "Failed to create WbemLocator".to_string())?;
+        let services: IWbemServices = locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut services,
-        );
-        if hr < 0 {
-            (*locator).Release();
-            CoUninitialize();
-            return Err("Failed to connect to WMI".into());
-        }
-
-        let hr = CoSetProxyBlanket(
-            services as *mut _,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        let _ = CoSetProxyBlanket(
+            &services,
             RPC_C_AUTHN_WINNT,
             RPC_C_AUTHZ_NONE,
-            std::ptr::null_mut(),
+            &BSTR::from(""),
             RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
+            None,
             EOAC_NONE,
         );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return Err("Failed to set proxy blanket".into());
-        }
 
-        let query = OsStr::new("SELECT Name, Manufacturer, CurrentClockSpeed, MaxClockSpeed FROM Win32_Processor").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-        let hr = (*services).ExecQuery(
-            windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-            windows_sys::core::PCWSTR(query.as_ptr()),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            std::ptr::null_mut(),
-            &mut enumerator,
-        );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return Err("Failed to execute WMI query".into());
-        }
+        let query = BSTR::from("SELECT Name, Manufacturer, CurrentClockSpeed, MaxClockSpeed FROM Win32_Processor");
+        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+            .map_err(|_| "Failed to execute WMI query".to_string())?;
 
         let mut cpu_name = String::new();
         let mut cpu_manufacturer = String::new();
         let mut current_freq_mhz = None;
         let mut max_freq_mhz = None;
 
+        let mut returned: u32 = 0;
         loop {
-            let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-            let mut returned: u32 = 0;
-            let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
             if hr < 0 || returned == 0 {
                 break;
             }
 
-            let mut name_var = VARIANT::default();
-            let name_prop = OsStr::new("Name").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*object).Get(windows_sys::core::PCWSTR(name_prop.as_ptr()), 0, &mut name_var, std::ptr::null_mut(), std::ptr::null_mut());
-            if hr >= 0 {
-                let name = variant_to_string(&name_var);
-                cpu_name = name;
-            }
-
-            let mut manuf_var = VARIANT::default();
-            let manuf_prop = OsStr::new("Manufacturer").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*object).Get(windows_sys::core::PCWSTR(manuf_prop.as_ptr()), 0, &mut manuf_var, std::ptr::null_mut(), std::ptr::null_mut());
-            if hr >= 0 {
-                let manuf = variant_to_string(&manuf_var);
-                cpu_manufacturer = manuf;
-            }
-
-            let mut curr_freq_var = VARIANT::default();
-            let curr_freq_prop = OsStr::new("CurrentClockSpeed").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*object).Get(windows_sys::core::PCWSTR(curr_freq_prop.as_ptr()), 0, &mut curr_freq_var, std::ptr::null_mut(), std::ptr::null_mut());
-            if hr >= 0 {
-                let freq = variant_to_u32(&curr_freq_var);
-                if freq > 0 {
-                    current_freq_mhz = Some(freq as u64);
+            if let Some(object) = objects[0].as_mut() {
+                let mut name_var: VARIANT = VARIANT::default();
+                let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
+                if hr.is_ok() {
+                    cpu_name = variant_to_string(&name_var);
                 }
-            }
 
-            let mut max_freq_var = VARIANT::default();
-            let max_freq_prop = OsStr::new("MaxClockSpeed").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*object).Get(windows_sys::core::PCWSTR(max_freq_prop.as_ptr()), 0, &mut max_freq_var, std::ptr::null_mut(), std::ptr::null_mut());
-            if hr >= 0 {
-                let freq = variant_to_u32(&max_freq_var);
-                if freq > 0 {
-                    max_freq_mhz = Some(freq as u64);
+                let mut manuf_var: VARIANT = VARIANT::default();
+                let hr = unsafe { object.Get(&BSTR::from("Manufacturer"), 0, &mut manuf_var, None, None) };
+                if hr.is_ok() {
+                    cpu_manufacturer = variant_to_string(&manuf_var);
                 }
-            }
 
-            (*object).Release();
+                let mut curr_freq_var: VARIANT = VARIANT::default();
+                let hr = unsafe { object.Get(&BSTR::from("CurrentClockSpeed"), 0, &mut curr_freq_var, None, None) };
+                if hr.is_ok() {
+                    let freq = variant_to_u32(&curr_freq_var);
+                    if freq > 0 {
+                        current_freq_mhz = Some(freq as u64);
+                    }
+                }
+
+                let mut max_freq_var: VARIANT = VARIANT::default();
+                let hr = unsafe { object.Get(&BSTR::from("MaxClockSpeed"), 0, &mut max_freq_var, None, None) };
+                if hr.is_ok() {
+                    let freq = variant_to_u32(&max_freq_var);
+                    if freq > 0 {
+                        max_freq_mhz = Some(freq as u64);
+                    }
+                }
+
+                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+            }
         }
 
-        (*enumerator).Release();
-        (*services).Release();
-        (*locator).Release();
+        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+        unsafe { IWbemServices_Impl::Release(&mut services) };
+        unsafe { IWbemLocator_Impl::Release(&mut locator) };
         CoUninitialize();
 
         if cpu_name.is_empty() {
@@ -998,154 +946,96 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
 #[cfg(target_os = "windows")]
 fn variant_to_string(variant: &VARIANT) -> String {
-    use windows_sys::Win32::System::Variant::{VariantChangeType, VT_BSTR};
-    unsafe {
-        let mut result = VARIANT::default();
-        let hr = VariantChangeType(&mut result, variant, 0, VT_BSTR);
-        if hr < 0 {
-            return String::new();
-        }
-        let bstr = *result.Anonymous.Anonymous.bstrVal;
-        if bstr.is_null() {
-            return String::new();
-        }
-        let len = (*(bstr as *mut u32).sub(1)) as usize / 2;
-        let slice = std::slice::from_raw_parts(bstr as *const u16, len);
-        String::from_utf16_lossy(slice)
-    }
+    BSTR::try_from(variant)
+        .ok()
+        .and_then(|bstr| String::try_from(&bstr).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]
 fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
+    use windows::core::IUnknown;
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Rpc::*;
+    use windows::Win32::System::Ole::*;
+    use windows::Win32::System::Variant::*;
+    use windows::Win32::System::Wmi::*;
 
     unsafe {
-        let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
             return (None, None, Vec::new());
         }
 
-        let hr = CoInitializeSecurity(
-            std::ptr::null_mut(),
-            -1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
-            EOAC_NONE,
-            std::ptr::null_mut(),
-        );
-        if hr < 0 {
+        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        if hr.is_err() {
             CoUninitialize();
             return (None, None, Vec::new());
         }
 
-        let mut locator: *mut IWbemLocator = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_WbemLocator,
-            std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_IWbemLocator,
-            &mut locator as *mut *mut _ as *mut _,
-        );
-        if hr < 0 {
-            CoUninitialize();
-            return (None, None, Vec::new());
-        }
-
-        let mut services: *mut IWbemServices = std::ptr::null_mut();
-        let namespace = OsStr::new("ROOT\\CIMV2").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let hr = (*locator).ConnectServer(
-            windows_sys::core::PCWSTR(namespace.as_ptr()),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
+            .map_err(|_| "Failed to create WbemLocator".to_string())?;
+        let services: IWbemServices = locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut services,
-        );
-        if hr < 0 {
-            (*locator).Release();
-            CoUninitialize();
-            return (None, None, Vec::new());
-        }
-
-        let hr = CoSetProxyBlanket(
-            services as *mut _,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        let _ = CoSetProxyBlanket(
+            &services,
             RPC_C_AUTHN_WINNT,
             RPC_C_AUTHZ_NONE,
-            std::ptr::null_mut(),
+            &BSTR::from(""),
             RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
+            None,
             EOAC_NONE,
         );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return (None, None, Vec::new());
-        }
 
-        let query = OsStr::new("SELECT Name, AdapterRAM, DriverVersion FROM Win32_VideoController").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-        let hr = (*services).ExecQuery(
-            windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-            windows_sys::core::PCWSTR(query.as_ptr()),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            std::ptr::null_mut(),
-            &mut enumerator,
-        );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return (None, None, Vec::new());
-        }
+        let query = BSTR::from("SELECT Name, AdapterRAM, DriverVersion FROM Win32_VideoController");
+        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+            .map_err(|_| "Failed to execute WMI query".to_string())?;
 
         let mut adapters = Vec::new();
 
+        let mut returned: u32 = 0;
         loop {
-            let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-            let mut returned: u32 = 0;
-            let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
             if hr < 0 || returned == 0 {
                 break;
             }
 
-            let mut name_var = VARIANT::default();
-            let name_prop = OsStr::new("Name").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*object).Get(windows_sys::core::PCWSTR(name_prop.as_ptr()), 0, &mut name_var, std::ptr::null_mut(), std::ptr::null_mut());
-            if hr >= 0 {
-                let name = variant_to_string(&name_var);
-                if !name.is_empty() {
-                    let parts: Vec<&str> = name.splitn(2, ' ').collect();
-                    let (manufacturer, clean_name) = if parts.len() >= 2 {
-                        (Some(parts[0].to_string()), parts[1].to_string())
-                    } else {
-                        (None, name)
-                    };
-                    adapters.push(GpuAdapter {
-                        name: clean_name,
-                        manufacturer,
-                    });
+            if let Some(object) = objects[0].as_mut() {
+                let mut name_var: VARIANT = VARIANT::default();
+                let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
+                if hr.is_ok() {
+                    let name = variant_to_string(&name_var);
+                    if !name.is_empty() {
+                        let parts: Vec<&str> = name.splitn(2, ' ').collect();
+                        let (manufacturer, clean_name) = if parts.len() >= 2 {
+                            (Some(parts[0].to_string()), parts[1].to_string())
+                        } else {
+                            (None, name)
+                        };
+                        adapters.push(GpuAdapter {
+                            name: clean_name,
+                            manufacturer,
+                        });
+                    }
                 }
-            }
 
-            (*object).Release();
+                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+            }
         }
 
-        (*enumerator).Release();
-        (*services).Release();
-        (*locator).Release();
+        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+        unsafe { IWbemServices_Impl::Release(&mut services) };
+        unsafe { IWbemLocator_Impl::Release(&mut locator) };
         CoUninitialize();
 
         let (primary_name, primary_manufacturer) = if let Some(first) = adapters.first() {
@@ -1160,143 +1050,110 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
 
 #[cfg(target_os = "windows")]
 fn get_windows_display_info() -> (Option<String>, Option<u32>) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
+    use windows::core::IUnknown;
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Rpc::*;
+    use windows::Win32::System::Ole::*;
+    use windows::Win32::System::Variant::*;
+    use windows::Win32::System::Wmi::*;
 
     unsafe {
-        let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
             return (None, None);
         }
 
-        let hr = CoInitializeSecurity(
-            std::ptr::null_mut(),
-            -1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
-            EOAC_NONE,
-            std::ptr::null_mut(),
-        );
-        if hr < 0 {
+        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        if hr.is_err() {
             CoUninitialize();
             return (None, None);
         }
 
-        let mut locator: *mut IWbemLocator = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_WbemLocator,
-            std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_IWbemLocator,
-            &mut locator as *mut *mut _ as *mut _,
-        );
-        if hr < 0 {
-            CoUninitialize();
-            return (None, None);
-        }
-
-        let mut services: *mut IWbemServices = std::ptr::null_mut();
-        let namespace = OsStr::new("ROOT\\CIMV2").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let hr = (*locator).ConnectServer(
-            windows_sys::core::PCWSTR(namespace.as_ptr()),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
+            .map_err(|_| "Failed to create WbemLocator".to_string())?;
+        let services: IWbemServices = locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut services,
-        );
-        if hr < 0 {
-            (*locator).Release();
-            CoUninitialize();
-            return (None, None);
-        }
-
-        let hr = CoSetProxyBlanket(
-            services as *mut _,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        let _ = CoSetProxyBlanket(
+            &services,
             RPC_C_AUTHN_WINNT,
             RPC_C_AUTHZ_NONE,
-            std::ptr::null_mut(),
+            &BSTR::from(""),
             RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
+            None,
             EOAC_NONE,
         );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return (None, None);
-        }
-
-        let query = OsStr::new("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-        let hr = (*services).ExecQuery(
-            windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-            windows_sys::core::PCWSTR(query.as_ptr()),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            std::ptr::null_mut(),
-            &mut enumerator,
-        );
-        if hr < 0 {
-            // Try alternative query
-            let query2 = OsStr::new("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*services).ExecQuery(
-                windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-                windows_sys::core::PCWSTR(query2.as_ptr()),
-                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                std::ptr::null_mut(),
-                &mut enumerator,
-            );
-            if hr < 0 {
-                (*services).Release();
-                (*locator).Release();
-                CoUninitialize();
-                return (None, None);
-            }
-        }
 
         let mut resolution = None;
         let mut display_count = 0;
 
+        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+            .map_err(|_| "Failed to execute WMI query".to_string())?;
+        let mut returned: u32 = 0;
         loop {
-            let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-            let mut returned: u32 = 0;
-            let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
             if hr < 0 || returned == 0 {
                 break;
             }
             display_count += 1;
 
-            let mut width_var = VARIANT::default();
-            let width_prop = OsStr::new("CurrentHorizontalResolution").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut height_var = VARIANT::default();
-            let height_prop = OsStr::new("CurrentVerticalResolution").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let hr = (*object).Get(windows_sys::core::PCWSTR(width_prop.as_ptr()), 0, &mut width_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr2 = (*object).Get(windows_sys::core::PCWSTR(height_prop.as_ptr()), 0, &mut height_var, std::ptr::null_mut(), std::ptr::null_mut());
-            if hr >= 0 && hr2 >= 0 {
-                let width = variant_to_u32(&width_var);
-                let height = variant_to_u32(&height_var);
-                if width > 0 && height > 0 && resolution.is_none() {
-                    resolution = Some(format!("{}x{}", width, height));
+            if let Some(object) = objects[0].as_mut() {
+                let mut width_var: VARIANT = VARIANT::default();
+                let hr = unsafe { object.Get(&BSTR::from("CurrentHorizontalResolution"), 0, &mut width_var, None, None) };
+                let mut height_var: VARIANT = VARIANT::default();
+                let hr2 = unsafe { object.Get(&BSTR::from("CurrentVerticalResolution"), 0, &mut height_var, None, None) };
+                if hr.is_ok() && hr2.is_ok() {
+                    let width = variant_to_u32(&width_var);
+                    let height = variant_to_u32(&height_var);
+                    if width > 0 && height > 0 && resolution.is_none() {
+                        resolution = Some(format!("{}x{}", width, height));
+                    }
                 }
+                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
             }
-
-            (*object).Release();
         }
 
-        (*enumerator).Release();
-        (*services).Release();
-        (*locator).Release();
+        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+
+        if display_count == 0 {
+            let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+                .map_err(|_| "Failed to execute WMI query".to_string())?;
+            let mut returned: u32 = 0;
+            loop {
+                let mut objects: [Option<IWbemClassObject>; 1] = [None];
+                let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
+                if hr < 0 || returned == 0 {
+                    break;
+                }
+                if let Some(object) = objects[0].as_mut() {
+                    let mut width_var: VARIANT = VARIANT::default();
+                    let hr = unsafe { object.Get(&BSTR::from("CurrentHorizontalResolution"), 0, &mut width_var, None, None) };
+                    let mut height_var: VARIANT = VARIANT::default();
+                    let hr2 = unsafe { object.Get(&BSTR::from("CurrentVerticalResolution"), 0, &mut height_var, None, None) };
+                    if hr.is_ok() && hr2.is_ok() {
+                        let width = variant_to_u32(&width_var);
+                        let height = variant_to_u32(&height_var);
+                        if width > 0 && height > 0 && resolution.is_none() {
+                            resolution = Some(format!("{}x{}", width, height));
+                        }
+                    }
+                    unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                }
+            }
+            unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+        }
+
+        unsafe { IWbemServices_Impl::Release(&mut services) };
+        unsafe { IWbemLocator_Impl::Release(&mut locator) };
         CoUninitialize();
 
         if display_count > 0 {
@@ -1309,163 +1166,104 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u32(variant: &VARIANT) -> u32 {
-    use windows_sys::Win32::System::Variant::{VariantChangeType, VT_UI4};
-    unsafe {
-        let mut result = VARIANT::default();
-        let hr = VariantChangeType(&mut result, variant, 0, VT_UI4);
-        if hr < 0 {
-            return 0;
-        }
-        *result.Anonymous.Anonymous.lVal
-    }
+    u32::try_from(variant).unwrap_or(0)
 }
 
 #[cfg(target_os = "windows")]
 fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
+    use windows::core::IUnknown;
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Rpc::*;
+    use windows::Win32::System::Ole::*;
+    use windows::Win32::System::Variant::*;
+    use windows::Win32::System::Wmi::*;
 
     unsafe {
-        let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
             return (System::name(), System::os_version(), System::os_version());
         }
 
-        let hr = CoInitializeSecurity(
-            std::ptr::null_mut(),
-            -1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
-            EOAC_NONE,
-            std::ptr::null_mut(),
-        );
-        if hr < 0 {
+        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        if hr.is_err() {
             CoUninitialize();
             return (System::name(), System::os_version(), System::os_version());
         }
 
-        let mut locator: *mut IWbemLocator = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_WbemLocator,
-            std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_IWbemLocator,
-            &mut locator as *mut *mut _ as *mut _,
-        );
-        if hr < 0 {
-            CoUninitialize();
-            return (System::name(), System::os_version(), System::os_version());
-        }
-
-        let mut services: *mut IWbemServices = std::ptr::null_mut();
-        let namespace = OsStr::new("ROOT\\CIMV2").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let hr = (*locator).ConnectServer(
-            windows_sys::core::PCWSTR(namespace.as_ptr()),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
+            .map_err(|_| "Failed to create WbemLocator".to_string())?;
+        let services: IWbemServices = locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut services,
-        );
-        if hr < 0 {
-            (*locator).Release();
-            CoUninitialize();
-            return (System::name(), System::os_version(), System::os_version());
-        }
-
-        let hr = CoSetProxyBlanket(
-            services as *mut _,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        let _ = CoSetProxyBlanket(
+            &services,
             RPC_C_AUTHN_WINNT,
             RPC_C_AUTHZ_NONE,
-            std::ptr::null_mut(),
+            &BSTR::from(""),
             RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
+            None,
             EOAC_NONE,
         );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return (System::name(), System::os_version(), System::os_version());
-        }
 
-        let query = OsStr::new("SELECT Caption, Version, BuildNumber, OperatingSystemSKU FROM Win32_OperatingSystem").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-        let hr = (*services).ExecQuery(
-            windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-            windows_sys::core::PCWSTR(query.as_ptr()),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            std::ptr::null_mut(),
-            &mut enumerator,
-        );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return (System::name(), System::os_version(), System::os_version());
-        }
+        let query = BSTR::from("SELECT Caption, Version, BuildNumber, OperatingSystemSKU FROM Win32_OperatingSystem");
+        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+            .map_err(|_| "Failed to execute WMI query".to_string())?;
 
         let mut name = None;
         let mut version = None;
         let mut edition = None;
 
+        let mut returned: u32 = 0;
         loop {
-            let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-            let mut returned: u32 = 0;
-            let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
             if hr < 0 || returned == 0 {
                 break;
             }
 
-            let mut caption_var = VARIANT::default();
-            let caption_prop = OsStr::new("Caption").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut version_var = VARIANT::default();
-            let version_prop = OsStr::new("Version").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut build_var = VARIANT::default();
-            let build_prop = OsStr::new("BuildNumber").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut sku_var = VARIANT::default();
-            let sku_prop = OsStr::new("OperatingSystemSKU").encode_wide().chain(Some(0)).collect::<Vec<_>>();
+            if let Some(object) = objects[0].as_mut() {
+                let mut caption_var: VARIANT = VARIANT::default();
+                let mut version_var: VARIANT = VARIANT::default();
+                let mut build_var: VARIANT = VARIANT::default();
+                let mut sku_var: VARIANT = VARIANT::default();
 
-            let hr1 = (*object).Get(windows_sys::core::PCWSTR(caption_prop.as_ptr()), 0, &mut caption_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr2 = (*object).Get(windows_sys::core::PCWSTR(version_prop.as_ptr()), 0, &mut version_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr3 = (*object).Get(windows_sys::core::PCWSTR(build_prop.as_ptr()), 0, &mut build_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr4 = (*object).Get(windows_sys::core::PCWSTR(sku_prop.as_ptr()), 0, &mut sku_var, std::ptr::null_mut(), std::ptr::null_mut());
+                let hr1 = unsafe { object.Get(&BSTR::from("Caption"), 0, &mut caption_var, None, None) };
+                let hr2 = unsafe { object.Get(&BSTR::from("Version"), 0, &mut version_var, None, None) };
+                let hr3 = unsafe { object.Get(&BSTR::from("BuildNumber"), 0, &mut build_var, None, None) };
+                let hr4 = unsafe { object.Get(&BSTR::from("OperatingSystemSKU"), 0, &mut sku_var, None, None) };
 
-            if hr1 >= 0 && hr2 >= 0 && hr3 >= 0 {
-                let caption = variant_to_string(&caption_var);
-                let ver = variant_to_string(&version_var);
-                let build = variant_to_string(&build_var);
+                if hr1.is_ok() && hr2.is_ok() && hr3.is_ok() {
+                    let caption = variant_to_string(&caption_var);
+                    let ver = variant_to_string(&version_var);
+                    let build = variant_to_string(&build_var);
 
-                name = Some(caption.clone());
-                version = Some(ver);
+                    name = Some(caption.clone());
+                    version = Some(ver);
 
-                // Determine edition from SKU if available
-                if hr4 >= 0 {
-                    let sku = variant_to_u32(&sku_var);
-                    let edition_str = sku_to_edition(sku);
-                    edition = Some(format!("{} (Build {})", edition_str, build));
-                } else {
-                    edition = Some(format!("{} (Build {})", caption, build));
+                    if hr4.is_ok() {
+                        let sku = variant_to_u32(&sku_var);
+                        let edition_str = sku_to_edition(sku);
+                        edition = Some(format!("{} (Build {})", edition_str, build));
+                    } else {
+                        edition = Some(format!("{} (Build {})", caption, build));
+                    }
                 }
-            }
 
-            (*object).Release();
+                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+            }
         }
 
-        (*enumerator).Release();
-        (*services).Release();
-        (*locator).Release();
+        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+        unsafe { IWbemServices_Impl::Release(&mut services) };
+        unsafe { IWbemLocator_Impl::Release(&mut locator) };
         CoUninitialize();
 
         (
@@ -1513,165 +1311,116 @@ fn sku_to_edition(sku: u32) -> String {
 
 #[cfg(target_os = "windows")]
 fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
-    // Windows storage detection using WMI Win32_DiskDrive and Win32_DiskPartition
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
+    use windows::core::IUnknown;
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Rpc::*;
+    use windows::Win32::System::Ole::*;
+    use windows::Win32::System::Variant::*;
+    use windows::Win32::System::Wmi::*;
 
     unsafe {
-        let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
             return fallback_storage_info();
         }
 
-        let hr = CoInitializeSecurity(
-            std::ptr::null_mut(),
-            -1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
-            EOAC_NONE,
-            std::ptr::null_mut(),
-        );
-        if hr < 0 {
+        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        if hr.is_err() {
             CoUninitialize();
             return fallback_storage_info();
         }
 
-        let mut locator: *mut IWbemLocator = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_WbemLocator,
-            std::ptr::null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_IWbemLocator,
-            &mut locator as *mut *mut _ as *mut _,
-        );
-        if hr < 0 {
-            CoUninitialize();
-            return fallback_storage_info();
-        }
-
-        let mut services: *mut IWbemServices = std::ptr::null_mut();
-        let namespace = OsStr::new("ROOT\\CIMV2").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let hr = (*locator).ConnectServer(
-            windows_sys::core::PCWSTR(namespace.as_ptr()),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
+            .map_err(|_| "Failed to create WbemLocator".to_string())?;
+        let services: IWbemServices = locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut services,
-        );
-        if hr < 0 {
-            (*locator).Release();
-            CoUninitialize();
-            return fallback_storage_info();
-        }
-
-        let hr = CoSetProxyBlanket(
-            services as *mut _,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        let _ = CoSetProxyBlanket(
+            &services,
             RPC_C_AUTHN_WINNT,
             RPC_C_AUTHZ_NONE,
-            std::ptr::null_mut(),
+            &BSTR::from(""),
             RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE,
-            std::ptr::null_mut(),
+            None,
             EOAC_NONE,
         );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return fallback_storage_info();
-        }
 
-        // Get physical disks
-        let query = OsStr::new("SELECT DeviceID, Model, Size, MediaType, InterfaceType FROM Win32_DiskDrive").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-        let hr = (*services).ExecQuery(
-            windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-            windows_sys::core::PCWSTR(query.as_ptr()),
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            std::ptr::null_mut(),
-            &mut enumerator,
-        );
-        if hr < 0 {
-            (*services).Release();
-            (*locator).Release();
-            CoUninitialize();
-            return fallback_storage_info();
-        }
+        let query = BSTR::from("SELECT DeviceID, Model, Size, MediaType, InterfaceType FROM Win32_DiskDrive");
+        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+            .map_err(|_| {
+                unsafe { IWbemServices_Impl::Release(&mut services) };
+                unsafe { IWbemLocator_Impl::Release(&mut locator) };
+                CoUninitialize();
+                fallback_storage_info()
+            })?;
 
         let mut physical_disks = Vec::new();
 
+        let mut returned: u32 = 0;
         loop {
-            let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-            let mut returned: u32 = 0;
-            let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
             if hr < 0 || returned == 0 {
                 break;
             }
 
-            let mut device_id_var = VARIANT::default();
-            let device_id_prop = OsStr::new("DeviceID").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut model_var = VARIANT::default();
-            let model_prop = OsStr::new("Model").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut size_var = VARIANT::default();
-            let size_prop = OsStr::new("Size").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut media_type_var = VARIANT::default();
-            let media_type_prop = OsStr::new("MediaType").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-            let mut interface_var = VARIANT::default();
-            let interface_prop = OsStr::new("InterfaceType").encode_wide().chain(Some(0)).collect::<Vec<_>>();
+            if let Some(object) = objects[0].as_mut() {
+                let mut device_id_var: VARIANT = VARIANT::default();
+                let mut model_var: VARIANT = VARIANT::default();
+                let mut size_var: VARIANT = VARIANT::default();
+                let mut media_type_var: VARIANT = VARIANT::default();
+                let mut interface_var: VARIANT = VARIANT::default();
 
-            let hr1 = (*object).Get(windows_sys::core::PCWSTR(device_id_prop.as_ptr()), 0, &mut device_id_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr2 = (*object).Get(windows_sys::core::PCWSTR(model_prop.as_ptr()), 0, &mut model_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr3 = (*object).Get(windows_sys::core::PCWSTR(size_prop.as_ptr()), 0, &mut size_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr4 = (*object).Get(windows_sys::core::PCWSTR(media_type_prop.as_ptr()), 0, &mut media_type_var, std::ptr::null_mut(), std::ptr::null_mut());
-            let hr5 = (*object).Get(windows_sys::core::PCWSTR(interface_prop.as_ptr()), 0, &mut interface_var, std::ptr::null_mut(), std::ptr::null_mut());
+                let hr1 = unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
+                let hr2 = unsafe { object.Get(&BSTR::from("Model"), 0, &mut model_var, None, None) };
+                let hr3 = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
+                let hr4 = unsafe { object.Get(&BSTR::from("MediaType"), 0, &mut media_type_var, None, None) };
+                let hr5 = unsafe { object.Get(&BSTR::from("InterfaceType"), 0, &mut interface_var, None, None) };
 
-            let device_id = if hr1 >= 0 { variant_to_string(&device_id_var) } else { String::new() };
-            let model = if hr2 >= 0 { Some(variant_to_string(&model_var)) } else { None };
-            let size = if hr3 >= 0 { variant_to_u64(&size_var) } else { 0 };
-            let media_type = if hr4 >= 0 { variant_to_string(&media_type_var) } else { String::new() };
-            let interface_type = if hr5 >= 0 { variant_to_string(&interface_var) } else { String::new() };
+                let device_id = if hr1.is_ok() { variant_to_string(&device_id_var) } else { String::new() };
+                let model = if hr2.is_ok() { Some(variant_to_string(&model_var)) } else { None };
+                let size = if hr3.is_ok() { variant_to_u64(&size_var) } else { 0 };
+                let media_type = if hr4.is_ok() { variant_to_string(&media_type_var) } else { String::new() };
+                let interface_type = if hr5.is_ok() { variant_to_string(&interface_var) } else { String::new() };
 
-            if !device_id.is_empty() && size > 0 {
-                // Get partitions for this disk
-                let partitions = get_windows_partitions_for_disk(services, &device_id);
+                if !device_id.is_empty() && size > 0 {
+                    let partitions = get_windows_partitions_for_disk(&services, &device_id);
 
-                let disk_type = if media_type.to_lowercase().contains("removable") || interface_type.to_lowercase().contains("usb") {
-                    DiskType::Removable
-                } else if media_type.to_lowercase().contains("ssd") || model.as_ref().map_or(false, |m| m.to_lowercase().contains("ssd")) {
-                    DiskType::Ssd
-                } else if media_type.to_lowercase().contains("hdd") || media_type.to_lowercase().contains("fixed") {
-                    DiskType::Hdd
-                } else {
-                    DiskType::Unknown
-                };
+                    let disk_type = if media_type.to_lowercase().contains("removable") || interface_type.to_lowercase().contains("usb") {
+                        DiskType::Removable
+                    } else if media_type.to_lowercase().contains("ssd") || model.as_ref().map_or(false, |m| m.to_lowercase().contains("ssd")) {
+                        DiskType::Ssd
+                    } else if media_type.to_lowercase().contains("hdd") || media_type.to_lowercase().contains("fixed") {
+                        DiskType::Hdd
+                    } else {
+                        DiskType::Unknown
+                    };
 
-                physical_disks.push(PhysicalDiskInfo {
-                    name: device_id,
-                    total_bytes: Some(size),
-                    model,
-                    transport: Some(interface_type),
-                    partitions,
-                    disk_type,
-                });
+                    physical_disks.push(PhysicalDiskInfo {
+                        name: device_id,
+                        total_bytes: Some(size),
+                        model,
+                        transport: Some(interface_type),
+                        partitions,
+                        disk_type,
+                    });
+                }
+
+                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
             }
-
-            (*object).Release();
         }
 
-        (*enumerator).Release();
-        (*services).Release();
-        (*locator).Release();
+        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+        unsafe { IWbemServices_Impl::Release(&mut services) };
+        unsafe { IWbemLocator_Impl::Release(&mut locator) };
         CoUninitialize();
 
         if physical_disks.is_empty() {
@@ -1684,158 +1433,100 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u64(variant: &VARIANT) -> u64 {
-    use windows_sys::Win32::System::Variant::{VariantChangeType, VT_UI8};
-    unsafe {
-        let mut result = VARIANT::default();
-        let hr = VariantChangeType(&mut result, variant, 0, VT_UI8);
-        if hr < 0 {
-            // Try I8
-            let hr = VariantChangeType(&mut result, variant, 0, VT_I8);
-            if hr < 0 {
-                return 0;
-            }
-            return *result.Anonymous.Anonymous.llVal as u64;
-        }
-        *result.Anonymous.Anonymous.ullVal
-    }
+    u64::try_from(variant).unwrap_or(0)
 }
 
 #[cfg(target_os = "windows")]
-fn get_windows_partitions_for_disk(services: *mut windows_sys::Win32::System::Wmi::IWbemServices, disk_device_id: &str) -> Vec<PartitionInfo> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
-
+fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &str) -> Vec<PartitionInfo> {
     let mut partitions = Vec::new();
 
-    // Query partitions associated with this disk
     let query_str = format!("ASSOCIATORS OF {{Win32_DiskDrive.DeviceID=\"{}\"}} WHERE AssocClass=Win32_DiskDriveToDiskPartition", disk_device_id.replace("\\", "\\\\"));
-    let query = OsStr::new(&query_str).encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    let query = BSTR::from(&query_str);
 
-    let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-    let hr = (*services).ExecQuery(
-        windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-        windows_sys::core::PCWSTR(query.as_ptr()),
-        WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-        std::ptr::null_mut(),
-        &mut enumerator,
-    );
-    if hr < 0 {
-        return partitions;
-    }
-
+    let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+        .map_err(|_| "Failed to execute WMI query".to_string())?;
+    let mut returned: u32 = 0;
     loop {
-        let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-        let mut returned: u32 = 0;
-        let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+        let mut objects: [Option<IWbemClassObject>; 1] = [None];
+        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
         if hr < 0 || returned == 0 {
             break;
         }
 
-        let mut name_var = VARIANT::default();
-        let name_prop = OsStr::new("DeviceID").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut size_var = VARIANT::default();
-        let size_prop = OsStr::new("Size").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut type_var = VARIANT::default();
-        let type_prop = OsStr::new("Type").encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        if let Some(object) = objects[0].as_mut() {
+            let mut name_var: VARIANT = VARIANT::default();
+            let mut size_var: VARIANT = VARIANT::default();
+            let mut type_var: VARIANT = VARIANT::default();
 
-        let hr1 = (*object).Get(windows_sys::core::PCWSTR(name_prop.as_ptr()), 0, &mut name_var, std::ptr::null_mut(), std::ptr::null_mut());
-        let hr2 = (*object).Get(windows_sys::core::PCWSTR(size_prop.as_ptr()), 0, &mut size_var, std::ptr::null_mut(), std::ptr::null_mut());
-        let hr3 = (*object).Get(windows_sys::core::PCWSTR(type_prop.as_ptr()), 0, &mut type_var, std::ptr::null_mut(), std::ptr::null_mut());
+            let hr1 = unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut name_var, None, None) };
+            let hr2 = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
+            let hr3 = unsafe { object.Get(&BSTR::from("Type"), 0, &mut type_var, None, None) };
 
-        let name = if hr1 >= 0 { variant_to_string(&name_var) } else { String::new() };
-        let size = if hr2 >= 0 { variant_to_u64(&size_var) } else { 0 };
-        let part_type = if hr3 >= 0 { variant_to_string(&type_var) } else { String::new() };
+            let name = if hr1.is_ok() { variant_to_string(&name_var) } else { String::new() };
+            let size = if hr2.is_ok() { variant_to_u64(&size_var) } else { 0 };
+            let part_type = if hr3.is_ok() { variant_to_string(&type_var) } else { String::new() };
 
-        if !name.is_empty() && size > 0 {
-            // Try to get logical disk (mount point) for this partition
-            let mount_point = get_windows_mount_point_for_partition(services, &name);
+            if !name.is_empty() && size > 0 {
+                let mount_point = get_windows_mount_point_for_partition(services, &name);
+                partitions.push(PartitionInfo {
+                    name,
+                    mount_point,
+                    total_bytes: Some(size),
+                    available_bytes: None,
+                    used_bytes: None,
+                    file_system: if part_type.is_empty() { None } else { Some(part_type) },
+                });
+            }
 
-            partitions.push(PartitionInfo {
-                name,
-                mount_point,
-                total_bytes: Some(size),
-                available_bytes: None, // Would need additional query
-                used_bytes: None,
-                file_system: if part_type.is_empty() { None } else { Some(part_type) },
-            });
+            unsafe { IWbemClassObject_Impl::Release(&mut *object) };
         }
-
-        (*object).Release();
     }
 
-    (*enumerator).Release();
+    unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
     partitions
 }
 
 #[cfg(target_os = "windows")]
-fn get_windows_mount_point_for_partition(services: *mut windows_sys::Win32::System::Wmi::IWbemServices, partition_device_id: &str) -> Option<String> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::System::Com::*;
-    use windows_sys::Win32::System::Ole::*;
-    use windows_sys::Win32::System::Variant::*;
-    use windows_sys::Win32::System::Wmi::*;
+fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_device_id: &str) -> Option<String> {
+    let query_str = format!("ASSOCIATORS OF {{Win32_LogicalDiskToPartition.DeviceID=\"{}\"}} WHERE AssocClass=Win32_LogicalDiskToPartition", partition_device_id.replace("\\", "\\\\"));
+    let query = BSTR::from(&query_str);
 
-    // Query logical disk associated with this partition
-    let query_str = format!("ASSOCIATORS OF {{Win32_DiskPartition.DeviceID=\"{}\"}} WHERE AssocClass=Win32_LogicalDiskToPartition", partition_device_id.replace("\\", "\\\\"));
-    let query = OsStr::new(&query_str).encode_wide().chain(Some(0)).collect::<Vec<_>>();
-
-    let mut enumerator: *mut IEnumWbemClassObject = std::ptr::null_mut();
-    let hr = (*services).ExecQuery(
-        windows_sys::core::PCWSTR(OsStr::new("WQL").encode_wide().chain(Some(0)).collect::<Vec<_>>().as_ptr()),
-        windows_sys::core::PCWSTR(query.as_ptr()),
-        WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-        std::ptr::null_mut(),
-        &mut enumerator,
-    );
-    if hr < 0 {
-        return None;
-    }
-
+    let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+        .map_err(|_| "Failed to execute WMI query".to_string())?;
+    let mut returned: u32 = 0;
     loop {
-        let mut object: *mut IWbemClassObject = std::ptr::null_mut();
-        let mut returned: u32 = 0;
-        let hr = (*enumerator).Next(WBEM_INFINITE, 1, &mut object, &mut returned);
+        let mut objects: [Option<IWbemClassObject>; 1] = [None];
+        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
         if hr < 0 || returned == 0 {
             break;
         }
 
-        let mut device_id_var = VARIANT::default();
-        let device_id_prop = OsStr::new("DeviceID").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut free_space_var = VARIANT::default();
-        let free_space_prop = OsStr::new("FreeSpace").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut size_var = VARIANT::default();
-        let size_prop = OsStr::new("Size").encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let mut fs_var = VARIANT::default();
-        let fs_prop = OsStr::new("FileSystem").encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        if let Some(object) = objects[0].as_mut() {
+            let mut device_id_var: VARIANT = VARIANT::default();
+            let mut free_space_var: VARIANT = VARIANT::default();
+            let mut size_var: VARIANT = VARIANT::default();
+            let mut fs_var: VARIANT = VARIANT::default();
 
-        let hr1 = (*object).Get(windows_sys::core::PCWSTR(device_id_prop.as_ptr()), 0, &mut device_id_var, std::ptr::null_mut(), std::ptr::null_mut());
-        let hr2 = (*object).Get(windows_sys::core::PCWSTR(free_space_prop.as_ptr()), 0, &mut free_space_var, std::ptr::null_mut(), std::ptr::null_mut());
-        let hr3 = (*object).Get(windows_sys::core::PCWSTR(size_prop.as_ptr()), 0, &mut size_var, std::ptr::null_mut(), std::ptr::null_mut());
-        let hr4 = (*object).Get(windows_sys::core::PCWSTR(fs_prop.as_ptr()), 0, &mut fs_var, std::ptr::null_mut(), std::ptr::null_mut());
+            let hr1 = unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
+            let hr2 = unsafe { object.Get(&BSTR::from("FreeSpace"), 0, &mut free_space_var, None, None) };
+            let hr3 = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
+            let hr4 = unsafe { object.Get(&BSTR::from("FileSystem"), 0, &mut fs_var, None, None) };
 
-        let device_id = if hr1 >= 0 { variant_to_string(&device_id_var) } else { String::new() };
-        let free_space = if hr2 >= 0 { variant_to_u64(&free_space_var) } else { 0 };
-        let size = if hr3 >= 0 { variant_to_u64(&size_var) } else { 0 };
-        let fs = if hr4 >= 0 { Some(variant_to_string(&fs_var)) } else { None };
+            let device_id = if hr1.is_ok() { variant_to_string(&device_id_var) } else { String::new() };
+            let free_space = if hr2.is_ok() { variant_to_u64(&free_space_var) } else { 0 };
+            let size = if hr3.is_ok() { variant_to_u64(&size_var) } else { 0 };
+            let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
 
-        (*object).Release();
-        (*enumerator).Release();
+            unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+            unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
 
-        if !device_id.is_empty() {
-            // We found the logical disk, but we can't easily update the partition info from here
-            // Just return the mount point (drive letter)
-            return Some(device_id);
+            if !device_id.is_empty() {
+                return Some(device_id);
+            }
         }
     }
 
-    (*enumerator).Release();
+    unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
     None
 }
 

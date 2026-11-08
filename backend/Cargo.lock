@@ -249,7 +249,7 @@ dependencies = [
  "tauri-plugin-shell",
  "tempfile",
  "tokio",
- "windows-sys 0.59.0",
+ "windows 0.62.2",
 ]
 
 [[package]]
