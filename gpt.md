@@ -3,28 +3,17 @@
 ** Copyright (c) 2026 Microsoft Corporation
 **********************************************************************
 
-C:\Program Files\Microsoft Visual Studio\18\Community>cd C:\Users\weiyao\AuraOS
+C:\Program Files\Microsoft Visual Studio\18\Community>cd Wei Yao
+The system cannot find the path specified.
 
-C:\Users\weiyao\AuraOS>git pull origin main
-remote: Enumerating objects: 15, done.
-remote: Counting objects: 100% (15/15), done.
-remote: Compressing objects: 100% (5/5), done.
-remote: Total 10 (delta 7), reused 7 (delta 5), pack-reused 0 (from 0)
-Unpacking objects: 100% (10/10), 2.01 KiB | 66.00 KiB/s, done.
-From https://github.com/weiyaogan/AuraOS
- * branch            main       -> FETCH_HEAD
-   b65f7b0..ed23d7e  main       -> origin/main
-Updating b65f7b0..ed23d7e
-Fast-forward
- backend/src/filesystem.rs |  6 ++----
- gpt.md                    | 40 +++++++++++++++++++++-------------------
- 2 files changed, 23 insertions(+), 23 deletions(-)
+C:\Program Files\Microsoft Visual Studio\18\Community>cd AuraOS
+The system cannot find the path specified.
+
+C:\Program Files\Microsoft Visual Studio\18\Community>cd /d C:\Users\weiyao\AuraOS
 
 C:\Users\weiyao\AuraOS>cd backend
 
-C:\Users\weiyao\AuraOS\backend>
 C:\Users\weiyao\AuraOS\backend>cargo check --target x86_64-pc-windows-msvc --all-targets
-    Checking auraos v0.1.0 (C:\Users\weiyao\AuraOS\backend)
 warning: unnecessary `unsafe` block
    --> src\system_info.rs:900:22
     |
@@ -380,6 +369,49 @@ warning: unused variable: `fs`
 1603 |             let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
      |                 ^^ help: if this is intentional, prefix it with an underscore: `_fs`
 
+warning: static `TEMP_COUNTER` is never used
+    --> src\applications.rs:1351:12
+     |
+1351 |     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+     |            ^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `TempDirectory` is never constructed
+    --> src\applications.rs:1353:12
+     |
+1353 |     struct TempDirectory {
+     |            ^^^^^^^^^^^^^
+
+warning: associated items `new` and `write` are never used
+    --> src\applications.rs:1358:12
+     |
+1357 |     impl TempDirectory {
+     |     ------------------ associated items in this implementation
+1358 |         fn new() -> Self {
+     |            ^^^
+...
+1368 |         fn write(&self, relative: &str, contents: &str) -> PathBuf {
+     |            ^^^^^
+
+warning: function `read_cpu_frequency_linux` is never used
+   --> src\system_info.rs:284:4
+    |
+284 | fn read_cpu_frequency_linux() -> (Option<u64>, Option<u64>) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capitalize_first` is never used
+   --> src\system_info.rs:528:4
+    |
+528 | fn capitalize_first(s: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^
+
+warning: function `get_disk_usage` is never used
+   --> src\system_info.rs:733:4
+    |
+733 | fn get_disk_usage(mount_point: &str) -> (Option<u64>, Option<u64>) {
+    |    ^^^^^^^^^^^^^^
+
 warning: struct `DesktopEntryFields` is never constructed
    --> src\applications.rs:924:8
     |
@@ -440,18 +472,6 @@ warning: variants `Nvme`, `Optical`, and `Virtual` are never constructed
    |
    = note: `DiskType` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
 
-warning: function `read_cpu_frequency_linux` is never used
-   --> src\system_info.rs:284:4
-    |
-284 | fn read_cpu_frequency_linux() -> (Option<u64>, Option<u64>) {
-    |    ^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: function `capitalize_first` is never used
-   --> src\system_info.rs:528:4
-    |
-528 | fn capitalize_first(s: &str) -> String {
-    |    ^^^^^^^^^^^^^^^^
-
 warning: function `parse_size_to_bytes` is never used
    --> src\system_info.rs:643:4
     |
@@ -464,43 +484,11 @@ warning: function `determine_disk_type` is never used
 680 | fn determine_disk_type(name: &str, transport: &Option<String>, rota: Option<u8>, model: &Option<String>) -> Di...
     |    ^^^^^^^^^^^^^^^^^^^
 
-warning: function `get_disk_usage` is never used
-   --> src\system_info.rs:733:4
-    |
-733 | fn get_disk_usage(mount_point: &str) -> (Option<u64>, Option<u64>) {
-    |    ^^^^^^^^^^^^^^
-
-warning: `auraos` (bin "auraos") generated 57 warnings (run `cargo fix --bin "auraos" -p auraos` to apply 3 suggestions)
-warning: static `TEMP_COUNTER` is never used
-    --> src\applications.rs:1351:12
-     |
-1351 |     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-     |            ^^^^^^^^^^^^
-     |
-     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-warning: struct `TempDirectory` is never constructed
-    --> src\applications.rs:1353:12
-     |
-1353 |     struct TempDirectory {
-     |            ^^^^^^^^^^^^^
-
-warning: associated items `new` and `write` are never used
-    --> src\applications.rs:1358:12
-     |
-1357 |     impl TempDirectory {
-     |     ------------------ associated items in this implementation
-1358 |         fn new() -> Self {
-     |            ^^^
-...
-1368 |         fn write(&self, relative: &str, contents: &str) -> PathBuf {
-     |            ^^^^^
-
-warning: `auraos` (bin "auraos" test) generated 50 warnings (47 duplicates)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.24s
+warning: `auraos` (bin "auraos" test) generated 50 warnings (run `cargo fix --bin "auraos" -p auraos --tests` to apply 3 suggestions)
+warning: `auraos` (bin "auraos") generated 57 warnings (47 duplicates)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.45s
 
 C:\Users\weiyao\AuraOS\backend>cargo test --target x86_64-pc-windows-msvc -- --test-threads=1
-   Compiling auraos v0.1.0 (C:\Users\weiyao\AuraOS\backend)
 warning: unnecessary `unsafe` block
    --> src\system_info.rs:900:22
     |
@@ -900,7 +888,7 @@ warning: function `get_disk_usage` is never used
     |    ^^^^^^^^^^^^^^
 
 warning: `auraos` (bin "auraos" test) generated 50 warnings (run `cargo fix --bin "auraos" -p auraos --tests` to apply 3 suggestions)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.36s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.90s
      Running unittests src\main.rs (target\x86_64-pc-windows-msvc\debug\deps\auraos-d4ddd4a4a301dd14.exe)
 
 running 87 tests
@@ -996,13 +984,13 @@ failures:
 
 ---- filesystem::tests::test_validate_and_resolve_path_windows_drive_absolute_rejected stdout ----
 
-thread 'filesystem::tests::test_validate_and_resolve_path_windows_drive_absolute_rejected' (46692) panicked at src\filesystem.rs:1131:9:
+thread 'filesystem::tests::test_validate_and_resolve_path_windows_drive_absolute_rejected' (11664) panicked at src\filesystem.rs:1131:9:
 Valid relative path should be accepted, got: Some("Path does not exist or cannot be accessed: The system cannot find the file specified. (os error 2)")
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 ---- filesystem::tests::test_validate_and_resolve_path_windows_relative_accepted stdout ----
 
-thread 'filesystem::tests::test_validate_and_resolve_path_windows_relative_accepted' (41360) panicked at src\filesystem.rs:1166:9:
+thread 'filesystem::tests::test_validate_and_resolve_path_windows_relative_accepted' (43896) panicked at src\filesystem.rs:1166:9:
 assertion failed: result.is_ok()
 
 
@@ -1010,7 +998,7 @@ failures:
     filesystem::tests::test_validate_and_resolve_path_windows_drive_absolute_rejected
     filesystem::tests::test_validate_and_resolve_path_windows_relative_accepted
 
-test result: FAILED. 85 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+test result: FAILED. 85 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
 
 error: test failed, to rerun pass `--bin auraos`
 
