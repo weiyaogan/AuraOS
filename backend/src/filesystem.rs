@@ -117,6 +117,42 @@ fn validate_blocked_dirs(original: &Path, canonical: &Path, home_canonical: &Pat
     Ok(())
 }
 
+/// Returns `true` if `path` is absolute, rooted, drive-prefixed, or otherwise
+/// not a safe relative path for the home-directory sandbox.
+///
+/// On Windows this additionally rejects:
+/// - Rooted paths without a drive prefix (e.g. `/etc/passwd`)
+/// - Drive-relative paths (e.g. `C:relative-path`)
+/// - UNC paths (e.g. `\\server\share`) — already covered by `is_absolute()`
+/// - Verbatim paths (e.g. `\\?\C:\...`) — already covered by `is_absolute()`
+///
+/// On non-Windows platforms only `is_absolute()` is checked.
+fn is_rejected_path(path: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if path.is_absolute() {
+            return true;
+        }
+        // Drive-relative paths like C:relative (disk prefix but not absolute)
+        if let Some(prefix) = path.prefix() {
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+                return true;
+            }
+        }
+        // Rooted paths without drive prefix like /etc/passwd
+        if let Some(first) = path.components().next() {
+            if matches!(first, std::path::Component::RootDir) {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.is_absolute()
+    }
+}
+
 fn validate_and_resolve_path(requested: &str) -> Result<(PathBuf, PathBuf), String> {
     let home = get_home_root()?;
     let home_canonical = fs::canonicalize(&home)
@@ -128,7 +164,7 @@ fn validate_and_resolve_path(requested: &str) -> Result<(PathBuf, PathBuf), Stri
     }
 
     let requested_path = Path::new(requested);
-    if requested_path.is_absolute() {
+    if is_rejected_path(requested_path) {
         return Err("Absolute paths are not allowed. Use paths relative to home directory.".to_string());
     }
 
@@ -197,7 +233,7 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
     }
 
     let requested_path = Path::new(requested);
-    if requested_path.is_absolute() {
+    if is_rejected_path(requested_path) {
         return Err("Absolute paths are not allowed. Use paths relative to home directory.".to_string());
     }
 
@@ -1065,6 +1101,72 @@ mod tests {
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_windows_drive_absolute_rejected() {
+        // Drive-prefixed absolute path like C:\Windows\System32
+        let result = validate_and_resolve_path(r"C:\Windows\System32");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // Drive-relative path like C:relative-path
+        let result = validate_and_resolve_path(r"C:relative-path");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // UNC path like \\server\share
+        let result = validate_and_resolve_path(r"\\server\share");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // Rooted path without drive prefix like /etc/passwd
+        let result = validate_and_resolve_path("/etc/passwd");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // Valid relative path inside home should be accepted
+        let result = validate_and_resolve_path("Documents/file.txt");
+        assert!(result.is_ok(), "Valid relative path should be accepted, got: {:?}", result.err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_path_for_exists_windows_drive_absolute_rejected() {
+        // Drive-prefixed absolute path
+        let result = validate_path_for_exists(r"C:\Windows\System32");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // Drive-relative path
+        let result = validate_path_for_exists(r"C:relative-path");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // UNC path
+        let result = validate_path_for_exists(r"\\server\share");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+
+        // Rooted path without drive prefix
+        let result = validate_path_for_exists("/etc/passwd");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_windows_relative_accepted() {
+        // Valid relative paths should be accepted
+        let result = validate_and_resolve_path("Documents");
+        assert!(result.is_ok());
+
+        let result = validate_and_resolve_path("Documents/file.txt");
+        assert!(result.is_ok());
+
+        let result = validate_and_resolve_path(".auraos/workspace/file.txt");
+        assert!(result.is_ok());
     }
 
     #[test]
