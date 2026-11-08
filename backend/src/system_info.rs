@@ -836,6 +836,11 @@ fn usage_percent(used: u64, total: u64) -> Option<f64> {
 // ========== Windows-specific implementations ==========
 
 #[cfg(target_os = "windows")]
+use windows::Win32::System::Variant::VARIANT;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Wmi::IWbemServices;
+
+#[cfg(target_os = "windows")]
 fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), Box<dyn std::error::Error>> {
     use windows::core::BSTR;
     use windows::Win32::Foundation::*;
@@ -946,7 +951,7 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
 #[cfg(target_os = "windows")]
 fn variant_to_string(variant: &VARIANT) -> String {
-    use windows::core::{BSTR, VARIANT};
+    use windows::core::BSTR;
     BSTR::try_from(variant)
         .ok()
         .and_then(|bstr| String::try_from(&bstr).ok())
@@ -1212,7 +1217,6 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u32(variant: &VARIANT) -> u32 {
-    use windows::core::VARIANT;
     u32::try_from(variant).unwrap_or(0)
 }
 
@@ -1519,13 +1523,12 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u64(variant: &VARIANT) -> u64 {
-    use windows::core::VARIANT;
     u64::try_from(variant).unwrap_or(0)
 }
 
 #[cfg(target_os = "windows")]
 fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &str) -> Vec<PartitionInfo> {
-    use windows::core::{BSTR, VARIANT};
+    use windows::core::BSTR;
     use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
 
     let mut partitions = Vec::new();
@@ -1580,7 +1583,7 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
 
 #[cfg(target_os = "windows")]
 fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_device_id: &str) -> Option<String> {
-    use windows::core::{BSTR, VARIANT};
+    use windows::core::BSTR;
     use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
 
     let query_str = format!("ASSOCIATORS OF {{Win32_LogicalDiskToPartition.DeviceID=\"{}\"}} WHERE AssocClass=Win32_LogicalDiskToPartition", partition_device_id.replace("\\", "\\\\"));
