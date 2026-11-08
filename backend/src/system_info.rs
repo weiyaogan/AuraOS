@@ -837,7 +837,7 @@ fn usage_percent(used: u64, total: u64) -> Option<f64> {
 
 #[cfg(target_os = "windows")]
 fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), Box<dyn std::error::Error>> {
-    use windows::core::IUnknown;
+    use windows::core::BSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
@@ -847,7 +847,7 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return Err("Failed to initialize COM".into());
         }
 
@@ -892,7 +892,7 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
         loop {
             let mut objects: [Option<IWbemClassObject>; 1] = [None];
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-            if hr < 0 || returned == 0 {
+            if hr.is_err() || returned == 0 {
                 break;
             }
 
@@ -927,13 +927,13 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
                     }
                 }
 
-                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                std::mem::drop(object);
             }
         }
 
-        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
-        unsafe { IWbemServices_Impl::Release(&mut services) };
-        unsafe { IWbemLocator_Impl::Release(&mut locator) };
+        std::mem::drop(enumerator);
+        std::mem::drop(services);
+        std::mem::drop(locator);
         CoUninitialize();
 
         if cpu_name.is_empty() {
@@ -946,6 +946,7 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
 #[cfg(target_os = "windows")]
 fn variant_to_string(variant: &VARIANT) -> String {
+    use windows::core::{BSTR, VARIANT};
     BSTR::try_from(variant)
         .ok()
         .and_then(|bstr| String::try_from(&bstr).ok())
@@ -954,7 +955,7 @@ fn variant_to_string(variant: &VARIANT) -> String {
 
 #[cfg(target_os = "windows")]
 fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
-    use windows::core::IUnknown;
+    use windows::core::BSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
@@ -964,7 +965,7 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return (None, None, Vec::new());
         }
 
@@ -974,9 +975,14 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             return (None, None, Vec::new());
         }
 
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
-            .map_err(|_| "Failed to create WbemLocator".to_string())?;
-        let services: IWbemServices = locator.ConnectServer(
+        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+            Ok(locator) => locator,
+            Err(_) => {
+                CoUninitialize();
+                return (None, None, Vec::new());
+            }
+        };
+        let services: IWbemServices = match locator.ConnectServer(
             &BSTR::from(r"ROOT\CIMV2"),
             &BSTR::from(""),
             &BSTR::from(""),
@@ -984,7 +990,14 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             0,
             &BSTR::from(""),
             None::<&IWbemContext>,
-        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        ) {
+            Ok(services) => services,
+            Err(_) => {
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return (None, None, Vec::new());
+            }
+        };
         let _ = CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -997,8 +1010,15 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
         );
 
         let query = BSTR::from("SELECT Name, AdapterRAM, DriverVersion FROM Win32_VideoController");
-        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-            .map_err(|_| "Failed to execute WMI query".to_string())?;
+        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+            Ok(enumerator) => enumerator,
+            Err(_) => {
+                unsafe { std::mem::drop(services) };
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return (None, None, Vec::new());
+            }
+        };
 
         let mut adapters = Vec::new();
 
@@ -1006,7 +1026,7 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
         loop {
             let mut objects: [Option<IWbemClassObject>; 1] = [None];
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-            if hr < 0 || returned == 0 {
+            if hr.is_err() || returned == 0 {
                 break;
             }
 
@@ -1029,13 +1049,13 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
                     }
                 }
 
-                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                std::mem::drop(object);
             }
         }
 
-        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
-        unsafe { IWbemServices_Impl::Release(&mut services) };
-        unsafe { IWbemLocator_Impl::Release(&mut locator) };
+        std::mem::drop(enumerator);
+        std::mem::drop(services);
+        std::mem::drop(locator);
         CoUninitialize();
 
         let (primary_name, primary_manufacturer) = if let Some(first) = adapters.first() {
@@ -1050,7 +1070,7 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
 
 #[cfg(target_os = "windows")]
 fn get_windows_display_info() -> (Option<String>, Option<u32>) {
-    use windows::core::IUnknown;
+    use windows::core::BSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
@@ -1060,7 +1080,7 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return (None, None);
         }
 
@@ -1070,9 +1090,14 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
             return (None, None);
         }
 
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
-            .map_err(|_| "Failed to create WbemLocator".to_string())?;
-        let services: IWbemServices = locator.ConnectServer(
+        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+            Ok(locator) => locator,
+            Err(_) => {
+                CoUninitialize();
+                return (None, None);
+            }
+        };
+        let services: IWbemServices = match locator.ConnectServer(
             &BSTR::from(r"ROOT\CIMV2"),
             &BSTR::from(""),
             &BSTR::from(""),
@@ -1080,7 +1105,14 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
             0,
             &BSTR::from(""),
             None::<&IWbemContext>,
-        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        ) {
+            Ok(services) => services,
+            Err(_) => {
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return (None, None);
+            }
+        };
         let _ = CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -1095,13 +1127,20 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
         let mut resolution = None;
         let mut display_count = 0;
 
-        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-            .map_err(|_| "Failed to execute WMI query".to_string())?;
+        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+            Ok(enumerator) => enumerator,
+            Err(_) => {
+                unsafe { std::mem::drop(services) };
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return (None, None);
+            }
+        };
         let mut returned: u32 = 0;
         loop {
             let mut objects: [Option<IWbemClassObject>; 1] = [None];
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-            if hr < 0 || returned == 0 {
+            if hr.is_err() || returned == 0 {
                 break;
             }
             display_count += 1;
@@ -1118,20 +1157,27 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
                         resolution = Some(format!("{}x{}", width, height));
                     }
                 }
-                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                std::mem::drop(object);
             }
         }
 
-        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+        std::mem::drop(enumerator);
 
         if display_count == 0 {
-            let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-                .map_err(|_| "Failed to execute WMI query".to_string())?;
+            let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+                Ok(enumerator) => enumerator,
+                Err(_) => {
+                    std::mem::drop(services);
+                    std::mem::drop(locator);
+                    CoUninitialize();
+                    return (None, None);
+                }
+            };
             let mut returned: u32 = 0;
             loop {
                 let mut objects: [Option<IWbemClassObject>; 1] = [None];
                 let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-                if hr < 0 || returned == 0 {
+                if hr.is_err() || returned == 0 {
                     break;
                 }
                 if let Some(object) = objects[0].as_mut() {
@@ -1146,14 +1192,14 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
                             resolution = Some(format!("{}x{}", width, height));
                         }
                     }
-                    unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                    std::mem::drop(object);
                 }
             }
-            unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+            std::mem::drop(enumerator);
         }
 
-        unsafe { IWbemServices_Impl::Release(&mut services) };
-        unsafe { IWbemLocator_Impl::Release(&mut locator) };
+        std::mem::drop(services);
+        std::mem::drop(locator);
         CoUninitialize();
 
         if display_count > 0 {
@@ -1166,12 +1212,13 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u32(variant: &VARIANT) -> u32 {
+    use windows::core::VARIANT;
     u32::try_from(variant).unwrap_or(0)
 }
 
 #[cfg(target_os = "windows")]
 fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
-    use windows::core::IUnknown;
+    use windows::core::BSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
@@ -1181,7 +1228,7 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return (System::name(), System::os_version(), System::os_version());
         }
 
@@ -1191,9 +1238,14 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
             return (System::name(), System::os_version(), System::os_version());
         }
 
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
-            .map_err(|_| "Failed to create WbemLocator".to_string())?;
-        let services: IWbemServices = locator.ConnectServer(
+        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+            Ok(locator) => locator,
+            Err(_) => {
+                CoUninitialize();
+                return (System::name(), System::os_version(), System::os_version());
+            }
+        };
+        let services: IWbemServices = match locator.ConnectServer(
             &BSTR::from(r"ROOT\CIMV2"),
             &BSTR::from(""),
             &BSTR::from(""),
@@ -1201,7 +1253,14 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
             0,
             &BSTR::from(""),
             None::<&IWbemContext>,
-        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        ) {
+            Ok(services) => services,
+            Err(_) => {
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return (System::name(), System::os_version(), System::os_version());
+            }
+        };
         let _ = CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -1214,8 +1273,15 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
         );
 
         let query = BSTR::from("SELECT Caption, Version, BuildNumber, OperatingSystemSKU FROM Win32_OperatingSystem");
-        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-            .map_err(|_| "Failed to execute WMI query".to_string())?;
+        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+            Ok(enumerator) => enumerator,
+            Err(_) => {
+                unsafe { std::mem::drop(services) };
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return (System::name(), System::os_version(), System::os_version());
+            }
+        };
 
         let mut name = None;
         let mut version = None;
@@ -1225,7 +1291,7 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
         loop {
             let mut objects: [Option<IWbemClassObject>; 1] = [None];
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-            if hr < 0 || returned == 0 {
+            if hr.is_err() || returned == 0 {
                 break;
             }
 
@@ -1257,13 +1323,13 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
                     }
                 }
 
-                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                std::mem::drop(object);
             }
         }
 
-        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
-        unsafe { IWbemServices_Impl::Release(&mut services) };
-        unsafe { IWbemLocator_Impl::Release(&mut locator) };
+        std::mem::drop(enumerator);
+        std::mem::drop(services);
+        std::mem::drop(locator);
         CoUninitialize();
 
         (
@@ -1310,8 +1376,14 @@ fn sku_to_edition(sku: u32) -> String {
 }
 
 #[cfg(target_os = "windows")]
+fn fallback_storage_info() -> Vec<PhysicalDiskInfo> {
+    // Windows fallback: return empty storage info when WMI is unavailable
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
 fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
-    use windows::core::IUnknown;
+    use windows::core::BSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
@@ -1321,7 +1393,7 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return fallback_storage_info();
         }
 
@@ -1331,9 +1403,14 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
             return fallback_storage_info();
         }
 
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
-            .map_err(|_| "Failed to create WbemLocator".to_string())?;
-        let services: IWbemServices = locator.ConnectServer(
+        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+            Ok(locator) => locator,
+            Err(_) => {
+                CoUninitialize();
+                return fallback_storage_info();
+            }
+        };
+        let services: IWbemServices = match locator.ConnectServer(
             &BSTR::from(r"ROOT\CIMV2"),
             &BSTR::from(""),
             &BSTR::from(""),
@@ -1341,7 +1418,14 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
             0,
             &BSTR::from(""),
             None::<&IWbemContext>,
-        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        ) {
+            Ok(services) => services,
+            Err(_) => {
+                unsafe { std::mem::drop(locator) };
+                CoUninitialize();
+                return fallback_storage_info();
+            }
+        };
         let _ = CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -1354,13 +1438,15 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
         );
 
         let query = BSTR::from("SELECT DeviceID, Model, Size, MediaType, InterfaceType FROM Win32_DiskDrive");
-        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-            .map_err(|_| {
-                unsafe { IWbemServices_Impl::Release(&mut services) };
-                unsafe { IWbemLocator_Impl::Release(&mut locator) };
+        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+            Ok(enumerator) => enumerator,
+            Err(_) => {
+                unsafe { std::mem::drop(services) };
+                unsafe { std::mem::drop(locator) };
                 CoUninitialize();
-                fallback_storage_info()
-            })?;
+                return fallback_storage_info();
+            }
+        };
 
         let mut physical_disks = Vec::new();
 
@@ -1368,7 +1454,7 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
         loop {
             let mut objects: [Option<IWbemClassObject>; 1] = [None];
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-            if hr < 0 || returned == 0 {
+            if hr.is_err() || returned == 0 {
                 break;
             }
 
@@ -1414,13 +1500,13 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
                     });
                 }
 
-                unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+                std::mem::drop(object);
             }
         }
 
-        unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
-        unsafe { IWbemServices_Impl::Release(&mut services) };
-        unsafe { IWbemLocator_Impl::Release(&mut locator) };
+        std::mem::drop(enumerator);
+        std::mem::drop(services);
+        std::mem::drop(locator);
         CoUninitialize();
 
         if physical_disks.is_empty() {
@@ -1433,23 +1519,29 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u64(variant: &VARIANT) -> u64 {
+    use windows::core::VARIANT;
     u64::try_from(variant).unwrap_or(0)
 }
 
 #[cfg(target_os = "windows")]
 fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &str) -> Vec<PartitionInfo> {
+    use windows::core::{BSTR, VARIANT};
+    use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
+
     let mut partitions = Vec::new();
 
     let query_str = format!("ASSOCIATORS OF {{Win32_DiskDrive.DeviceID=\"{}\"}} WHERE AssocClass=Win32_DiskDriveToDiskPartition", disk_device_id.replace("\\", "\\\\"));
     let query = BSTR::from(&query_str);
 
-    let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-        .map_err(|_| "Failed to execute WMI query".to_string())?;
+    let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+        Ok(enumerator) => enumerator,
+        Err(_) => return partitions,
+    };
     let mut returned: u32 = 0;
     loop {
         let mut objects: [Option<IWbemClassObject>; 1] = [None];
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-        if hr < 0 || returned == 0 {
+        if hr.is_err() || returned == 0 {
             break;
         }
 
@@ -1478,26 +1570,31 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
                 });
             }
 
-            unsafe { IWbemClassObject_Impl::Release(&mut *object) };
+            std::mem::drop(object);
         }
     }
 
-    unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+    std::mem::drop(enumerator);
     partitions
 }
 
 #[cfg(target_os = "windows")]
 fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_device_id: &str) -> Option<String> {
+    use windows::core::{BSTR, VARIANT};
+    use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
+
     let query_str = format!("ASSOCIATORS OF {{Win32_LogicalDiskToPartition.DeviceID=\"{}\"}} WHERE AssocClass=Win32_LogicalDiskToPartition", partition_device_id.replace("\\", "\\\\"));
     let query = BSTR::from(&query_str);
 
-    let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
-        .map_err(|_| "Failed to execute WMI query".to_string())?;
+    let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+        Ok(enumerator) => enumerator,
+        Err(_) => return None,
+    };
     let mut returned: u32 = 0;
     loop {
         let mut objects: [Option<IWbemClassObject>; 1] = [None];
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-        if hr < 0 || returned == 0 {
+        if hr.is_err() || returned == 0 {
             break;
         }
 
@@ -1517,8 +1614,8 @@ fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_dev
             let size = if hr3.is_ok() { variant_to_u64(&size_var) } else { 0 };
             let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
 
-            unsafe { IWbemClassObject_Impl::Release(&mut *object) };
-            unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
+            std::mem::drop(object);
+            std::mem::drop(enumerator);
 
             if !device_id.is_empty() {
                 return Some(device_id);
@@ -1526,7 +1623,6 @@ fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_dev
         }
     }
 
-    unsafe { IEnumWbemClassObject_Impl::Release(&mut enumerator) };
     None
 }
 
@@ -1561,6 +1657,7 @@ mod tests {
         assert_eq!(normalize_cpu_vendor("UnknownVendor".to_string()), "UnknownVendor");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parse_lspci_line_intel() {
         let line = "00:02.0 VGA compatible controller [0300]: Intel Corporation Core Processor Integrated Graphics Controller [8086:0046] (rev 18)";
@@ -1571,6 +1668,7 @@ mod tests {
         assert_eq!(adapter.name, "Corporation Core Processor Integrated Graphics Controller");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parse_lspci_line_nvidia() {
         let line = "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA102 [GeForce RTX 3080] [10de:2206] (rev a1)";
@@ -1581,6 +1679,7 @@ mod tests {
         assert_eq!(adapter.name, "Corporation GA102 [GeForce RTX 3080]");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parse_lspci_line_amd() {
         let line = "03:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT/6900 XT] [1002:73bf] (rev c1)";
