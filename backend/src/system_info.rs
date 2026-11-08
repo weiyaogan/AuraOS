@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::process::Command;
-use sysinfo::{Disks, System};
+use sysinfo::System;
+#[cfg(target_os = "linux")]
+use sysinfo::Disks;
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct SystemInfo {
@@ -208,7 +210,7 @@ fn collect_cpu_info(
 
 #[cfg(target_os = "windows")]
 fn collect_cpu_info(
-    cpus: &[sysinfo::Cpu],
+    _cpus: &[sysinfo::Cpu],
     global_cpu: &sysinfo::Cpu,
 ) -> (Option<String>, Option<String>, Option<u64>, Option<u64>) {
     // On Windows, try WMI for better CPU info
@@ -846,7 +848,6 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
-    use windows::Win32::System::Ole::*;
     use windows::Win32::System::Variant::*;
     use windows::Win32::System::Wmi::*;
 
@@ -885,7 +886,7 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
         );
 
         let query = BSTR::from("SELECT Name, Manufacturer, CurrentClockSpeed, MaxClockSpeed FROM Win32_Processor");
-        let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) }
+        let enumerator: IEnumWbemClassObject = services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
             .map_err(|_| "Failed to execute WMI query".to_string())?;
 
         let mut cpu_name = String::new();
@@ -962,7 +963,6 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
-    use windows::Win32::System::Ole::*;
     use windows::Win32::System::Variant::*;
     use windows::Win32::System::Wmi::*;
 
@@ -1075,7 +1075,6 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
-    use windows::Win32::System::Ole::*;
     use windows::Win32::System::Variant::*;
     use windows::Win32::System::Wmi::*;
 
@@ -1220,7 +1219,6 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
-    use windows::Win32::System::Ole::*;
     use windows::Win32::System::Variant::*;
     use windows::Win32::System::Wmi::*;
 
@@ -1383,7 +1381,6 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::Rpc::*;
-    use windows::Win32::System::Ole::*;
     use windows::Win32::System::Variant::*;
     use windows::Win32::System::Wmi::*;
 

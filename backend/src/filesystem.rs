@@ -143,11 +143,11 @@ fn validate_and_resolve_path(requested: &str) -> Result<(PathBuf, PathBuf), Stri
     let canonical = fs::canonicalize(&original)
         .map_err(|e| format!("Path does not exist or cannot be accessed: {}", e))?;
 
-    if !canonical.starts_with(&home) {
+    if !canonical.starts_with(&home_canonical) {
         return Err("Access denied: path resolves outside home directory".to_string());
     }
 
-    validate_blocked_dirs(&original, &canonical, &home)?;
+    validate_blocked_dirs(&original, &canonical, &home_canonical)?;
 
     Ok((original, canonical))
 }
@@ -217,11 +217,11 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
         let parent_canonical = fs::canonicalize(parent)
             .map_err(|e| format!("Parent directory cannot be accessed: {}", e))?;
 
-        if !parent_canonical.starts_with(&home) {
+        if !parent_canonical.starts_with(&home_canonical) {
             return Err("Access denied: parent path resolves outside home directory".to_string());
         }
 
-        if has_blocked_component(parent, &home) {
+        if has_blocked_component(parent, &home_canonical) {
             return Err("Access denied: parent path contains restricted directory".to_string());
         }
 
@@ -239,11 +239,11 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
         parent_canonical.join(final_comp)
     };
 
-    if !canonical.starts_with(&home) {
+    if !canonical.starts_with(&home_canonical) {
         return Err("Access denied: path resolves outside home directory".to_string());
     }
 
-    validate_blocked_dirs(&original, &canonical, &home)?;
+    validate_blocked_dirs(&original, &canonical, &home_canonical)?;
 
     Ok((original, canonical))
 }
@@ -491,7 +491,7 @@ pub async fn fs_read_dir(params: ReadDirParams) -> Result<ReadDirResult, String>
         validate_and_resolve_path(&params.path)?
     };
 
-    validate_blocked_dirs(&original, &canonical, &home)?;
+    validate_blocked_dirs(&original, &canonical, &home_canonical)?;
 
     if !canonical.is_dir() {
         return Err("Path is not a directory".to_string());
