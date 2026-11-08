@@ -6,24 +6,30 @@
 C:\Program Files\Microsoft Visual Studio\18\Community>cd C:\Users\weiyao\AuraOS
 
 C:\Users\weiyao\AuraOS>git pull origin main
+remote: Enumerating objects: 15, done.
+remote: Counting objects: 100% (15/15), done.
+remote: Compressing objects: 100% (5/5), done.
+remote: Total 10 (delta 7), reused 7 (delta 5), pack-reused 0 (from 0)
+Unpacking objects: 100% (10/10), 2.67 KiB | 80.00 KiB/s, done.
 From https://github.com/weiyaogan/AuraOS
  * branch            main       -> FETCH_HEAD
-Already up to date.
+   2e010b4..b65f7b0  main       -> origin/main
+Updating 2e010b4..b65f7b0
+Fast-forward
+ backend/src/filesystem.rs |    6 +-
+ gpt.md                    | 1475 +++++++--------------------------------------
+ 2 files changed, 237 insertions(+), 1244 deletions(-)
 
 C:\Users\weiyao\AuraOS>
 C:\Users\weiyao\AuraOS>cd backend
 
 C:\Users\weiyao\AuraOS\backend>cargo check --target x86_64-pc-windows-msvc --all-targets
     Checking auraos v0.1.0 (C:\Users\weiyao\AuraOS\backend)
-error[E0624]: method `prefix` is private
-   --> src\filesystem.rs:137:36
+error[E0425]: cannot find value `prefix` in this scope
+   --> src\filesystem.rs:139:29
     |
-137 |         if let Some(prefix) = path.prefix() {
-    |                                    ^^^^^^ private method
-    |
-   --> /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\path.rs:2577:4
-    |
-    = note: private method defined here
+139 |                 && matches!(prefix.kind(), std::path::Prefix::Disk(_))
+    |                             ^^^^^^ not found in this scope
 
 warning: unnecessary `unsafe` block
    --> src\system_info.rs:900:22
@@ -380,7 +386,7 @@ warning: unused variable: `fs`
 1603 |             let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
      |                 ^^ help: if this is intentional, prefix it with an underscore: `_fs`
 
-For more information about this error, try `rustc --explain E0624`.
+For more information about this error, try `rustc --explain E0425`.
 warning: `auraos` (bin "auraos") generated 44 warnings
 error: could not compile `auraos` (bin "auraos") due to 1 previous error; 44 warnings emitted
 warning: build failed, waiting for other jobs to finish...
@@ -389,15 +395,11 @@ error: could not compile `auraos` (bin "auraos" test) due to 1 previous error; 4
 
 C:\Users\weiyao\AuraOS\backend>cargo test --target x86_64-pc-windows-msvc -- --test-threads=1
    Compiling auraos v0.1.0 (C:\Users\weiyao\AuraOS\backend)
-error[E0624]: method `prefix` is private
-   --> src\filesystem.rs:137:36
+error[E0425]: cannot find value `prefix` in this scope
+   --> src\filesystem.rs:139:29
     |
-137 |         if let Some(prefix) = path.prefix() {
-    |                                    ^^^^^^ private method
-    |
-   --> /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\std\src\path.rs:2577:4
-    |
-    = note: private method defined here
+139 |                 && matches!(prefix.kind(), std::path::Prefix::Disk(_))
+    |                             ^^^^^^ not found in this scope
 
 warning: unnecessary `unsafe` block
    --> src\system_info.rs:900:22
@@ -754,7 +756,7 @@ warning: unused variable: `fs`
 1603 |             let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
      |                 ^^ help: if this is intentional, prefix it with an underscore: `_fs`
 
-For more information about this error, try `rustc --explain E0624`.
+For more information about this error, try `rustc --explain E0425`.
 warning: `auraos` (bin "auraos" test) generated 44 warnings
 error: could not compile `auraos` (bin "auraos" test) due to 1 previous error; 44 warnings emitted
 
