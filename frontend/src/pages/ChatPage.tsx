@@ -20,7 +20,6 @@ import {
   ConversationContext,
   createContext,
   processWithContext,
-  createLaunchPendingAction,
 } from '../services/conversationContext';
 
 type MessageTone = 'loading' | 'success' | 'info' | 'error';
@@ -407,27 +406,7 @@ export function ChatPage() {
     // If no context follow-up handled, check for launch commands
     if (launchCommand) {
       for (const applicationName of launchCommand.applicationNames) {
-        // For launches, ask for confirmation first
-        const pendingAction = createLaunchPendingAction(applicationName);
-
-        // Show confirmation message
-        const assistantId = nextMessageId();
-        const confirmMessage: Message = {
-          id: assistantId,
-          role: 'assistant',
-          content: `Found **${applicationName}**. Launch it?`,
-          timestamp: new Date(),
-          tone: 'info',
-        };
-        setMessages((previous) => [...previous, confirmMessage]);
-
-        // Update context with pending launch
-        setConversationContext(prev => {
-          const withPending = { ...prev };
-          withPending.pendingAction = pendingAction;
-          withPending.updatedAt = Date.now();
-          return withPending;
-        });
+        await startLaunch(applicationName);
       }
       return;
     }
