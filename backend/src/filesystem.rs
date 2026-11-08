@@ -134,8 +134,10 @@ fn is_rejected_path(path: &Path) -> bool {
             return true;
         }
         // Drive-relative paths like C:relative (disk prefix but not absolute)
-        if let Some(prefix) = path.prefix() {
-            if matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+        if let Some(component) = path.components().next() {
+            if matches!(component, std::path::Component::Prefix(prefix))
+                && matches!(prefix.kind(), std::path::Prefix::Disk(_))
+            {
                 return true;
             }
         }
