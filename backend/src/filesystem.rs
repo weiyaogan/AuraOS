@@ -1125,10 +1125,6 @@ mod tests {
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
-
-        // Valid relative path inside home should be accepted
-        let result = validate_and_resolve_path("Documents/file.txt");
-        assert!(result.is_ok(), "Valid relative path should be accepted, got: {:?}", result.err());
     }
 
     #[cfg(target_os = "windows")]
@@ -1158,15 +1154,40 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_validate_and_resolve_path_windows_relative_accepted() {
-        // Valid relative paths should be accepted
+        // Create real fixtures inside the user's home directory so that
+        // validate_and_resolve_path() can canonicalize them.
+        let home = dirs::home_dir().unwrap();
+        let test_dir = home.join(".auraos_test_windows_relative");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+        fs::create_dir_all(test_dir.join("Documents")).unwrap();
+        fs::write(test_dir.join("Documents").join("file.txt"), "test content").unwrap();
+        fs::create_dir_all(test_dir.join(".auraos").join("workspace")).unwrap();
+        fs::write(
+            test_dir.join(".auraos").join("workspace").join("file.txt"),
+            "test content",
+        )
+        .unwrap();
+
+        // Valid relative paths inside home should be accepted
         let result = validate_and_resolve_path("Documents");
-        assert!(result.is_ok());
+        assert!(result.is_ok(), "Valid relative path 'Documents' should be accepted, got: {:?}", result.err());
 
         let result = validate_and_resolve_path("Documents/file.txt");
-        assert!(result.is_ok());
+        assert!(
+            result.is_ok(),
+            "Valid relative path 'Documents/file.txt' should be accepted, got: {:?}",
+            result.err()
+        );
 
         let result = validate_and_resolve_path(".auraos/workspace/file.txt");
-        assert!(result.is_ok());
+        assert!(
+            result.is_ok(),
+            "Valid relative path '.auraos/workspace/file.txt' should be accepted, got: {:?}",
+            result.err()
+        );
+
+        let _ = fs::remove_dir_all(&test_dir);
     }
 
     #[test]
