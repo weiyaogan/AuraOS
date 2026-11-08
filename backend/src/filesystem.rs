@@ -1186,7 +1186,7 @@ mod tests {
             result.err()
         );
         let (_, canonical) = result.unwrap();
-        assert_eq!(canonical, test_dir.join("Documents"));
+        assert_eq!(canonical, fs::canonicalize(test_dir.join("Documents")).unwrap());
 
         let result = validate_and_resolve_path(&rel_doc_file.to_string_lossy());
         assert!(
@@ -1196,7 +1196,10 @@ mod tests {
             result.err()
         );
         let (_, canonical) = result.unwrap();
-        assert_eq!(canonical, test_dir.join("Documents").join("file.txt"));
+        assert_eq!(
+            canonical,
+            fs::canonicalize(test_dir.join("Documents").join("file.txt")).unwrap()
+        );
 
         let result = validate_and_resolve_path(&rel_ws_file.to_string_lossy());
         assert!(
@@ -1206,7 +1209,11 @@ mod tests {
             result.err()
         );
         let (_, canonical) = result.unwrap();
-        assert_eq!(canonical, test_dir.join(".auraos").join("workspace").join("file.txt"));
+        assert_eq!(
+            canonical,
+            fs::canonicalize(test_dir.join(".auraos").join("workspace").join("file.txt"))
+                .unwrap()
+        );
 
         let _ = fs::remove_dir_all(&test_dir);
     }
