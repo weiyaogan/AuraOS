@@ -940,8 +940,8 @@ fn get_windows_cpu_info(
             EOAC_NONE,
             None,
         );
-        if hr < 0 {
-            let code = hr as u32;
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
             eprintln!(
                 "[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}",
                 code
@@ -1140,8 +1140,8 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             EOAC_NONE,
             None,
         );
-        if hr < 0 {
-            let code = hr as u32;
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
             eprintln!(
                 "[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}",
                 code
@@ -1300,8 +1300,8 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
             EOAC_NONE,
             None,
         );
-        if hr < 0 {
-            let code = hr as u32;
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
             eprintln!(
                 "[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}",
                 code
@@ -1549,8 +1549,8 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
             EOAC_NONE,
             None,
         );
-        if hr < 0 {
-            let code = hr as u32;
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
             eprintln!(
                 "[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}",
                 code
@@ -1759,8 +1759,8 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
             EOAC_NONE,
             None,
         );
-        if hr < 0 {
-            let code = hr as u32;
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
             eprintln!(
                 "[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}",
                 code
