@@ -130,7 +130,7 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
   const handleNext = () => {
     if (currentStep < FEATURES.length + 2) {
       setCurrentStep(currentStep + 1);
-      if (currentStep === FEATURES.length) {
+      if (currentStep === FEATURES.length + 1) {
         setShowSkip(false);
       }
     }
@@ -285,7 +285,7 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
 
             {/* Feature Steps */}
             {isFeatureStep && (() => {
-              const feature = FEATURES[currentStep - 1];
+              const feature = FEATURES[currentStep - 2];
               return (
                 <div className="text-center" key={currentStep}>
                   <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-6`} style={{ backgroundColor: feature.bg, color: feature.color }}>
