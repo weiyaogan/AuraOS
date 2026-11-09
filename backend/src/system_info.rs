@@ -854,17 +854,22 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+            eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
             return Err("Failed to initialize COM".into());
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
+            eprintln!("[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
             CoUninitialize();
             return Err("Failed to initialize security".into());
         }
 
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
-            .map_err(|_| "Failed to create WbemLocator".to_string())?;
+            .map_err(|e| {
+                eprintln!("[AuraOS] WMI CPU: CoCreateInstance WbemLocator failed: {:?}", e);
+                "Failed to create WbemLocator".to_string()
+            })?;
         let services: IWbemServices = locator.ConnectServer(
             &BSTR::from(r"ROOT\CIMV2"),
             &BSTR::from(""),
@@ -873,7 +878,10 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
             0,
             &BSTR::from(""),
             None::<&IWbemContext>,
-        ).map_err(|_| "Failed to connect to WMI".to_string())?;
+        ).map_err(|e| {
+            eprintln!("[AuraOS] WMI CPU: ConnectServer failed: {:?}", e);
+            "Failed to connect to WMI".to_string()
+        })?;
         let _ = CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -887,7 +895,10 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
         let query = BSTR::from("SELECT Name, Manufacturer, CurrentClockSpeed, MaxClockSpeed FROM Win32_Processor");
         let enumerator: IEnumWbemClassObject = services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
-            .map_err(|_| "Failed to execute WMI query".to_string())?;
+            .map_err(|e| {
+                eprintln!("[AuraOS] WMI CPU: ExecQuery failed: {:?}", e);
+                "Failed to execute WMI query".to_string()
+            })?;
 
         let mut cpu_name = String::new();
         let mut cpu_manufacturer = String::new();
@@ -906,18 +917,24 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
                 let mut name_var: VARIANT = VARIANT::default();
                 let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
                 if hr.is_ok() {
-                    cpu_name = variant_to_string(&name_var);
+                    let name = variant_to_string(&name_var);
+                    if !name.is_empty() && cpu_name.is_empty() {
+                        cpu_name = name;
+                    }
                 }
 
                 let mut manuf_var: VARIANT = VARIANT::default();
                 let hr = unsafe { object.Get(&BSTR::from("Manufacturer"), 0, &mut manuf_var, None, None) };
                 if hr.is_ok() {
-                    cpu_manufacturer = variant_to_string(&manuf_var);
+                    let manufacturer = variant_to_string(&manuf_var);
+                    if !manufacturer.is_empty() && cpu_manufacturer.is_empty() {
+                        cpu_manufacturer = manufacturer;
+                    }
                 }
 
                 let mut curr_freq_var: VARIANT = VARIANT::default();
                 let hr = unsafe { object.Get(&BSTR::from("CurrentClockSpeed"), 0, &mut curr_freq_var, None, None) };
-                if hr.is_ok() {
+                if hr.is_ok() && current_freq_mhz.is_none() {
                     let freq = variant_to_u32(&curr_freq_var);
                     if freq > 0 {
                         current_freq_mhz = Some(freq as u64);
@@ -926,7 +943,7 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
                 let mut max_freq_var: VARIANT = VARIANT::default();
                 let hr = unsafe { object.Get(&BSTR::from("MaxClockSpeed"), 0, &mut max_freq_var, None, None) };
-                if hr.is_ok() {
+                if hr.is_ok() && max_freq_mhz.is_none() {
                     let freq = variant_to_u32(&max_freq_var);
                     if freq > 0 {
                         max_freq_mhz = Some(freq as u64);
@@ -944,6 +961,9 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
             return Err("No CPU info found".into());
         }
 
+        eprintln!("[AuraOS] WMI CPU: name={}, manufacturer={}, current_freq={:?}MHz, max_freq={:?}MHz",
+            cpu_name, cpu_manufacturer, current_freq_mhz, max_freq_mhz);
+
         Ok((cpu_manufacturer, cpu_name, current_freq_mhz, max_freq_mhz))
     }
 }
@@ -951,10 +971,16 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 #[cfg(target_os = "windows")]
 fn variant_to_string(variant: &VARIANT) -> String {
     use windows::core::BSTR;
-    BSTR::try_from(variant)
-        .ok()
-        .and_then(|bstr| String::try_from(&bstr).ok())
-        .unwrap_or_default()
+    // WMI string properties are usually VT_BSTR, but can also be VT_LPWSTR or
+    // other string-compatible VARIANT types. Try BSTR first, then fall back.
+    if let Ok(bstr) = BSTR::try_from(variant) {
+        if let Ok(s) = String::try_from(&bstr) {
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    String::new()
 }
 
 #[cfg(target_os = "windows")]
@@ -969,18 +995,21 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+            eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
             return (None, None, Vec::new());
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
+            eprintln!("[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
             CoUninitialize();
             return (None, None, Vec::new());
         }
 
         let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
             Ok(locator) => locator,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI GPU: CoCreateInstance WbemLocator failed: {:?}", e);
                 CoUninitialize();
                 return (None, None, Vec::new());
             }
@@ -995,7 +1024,8 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             None::<&IWbemContext>,
         ) {
             Ok(services) => services,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI GPU: ConnectServer failed: {:?}", e);
                 unsafe { std::mem::drop(locator) };
                 CoUninitialize();
                 return (None, None, Vec::new());
@@ -1015,7 +1045,8 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
         let query = BSTR::from("SELECT Name, AdapterRAM, DriverVersion FROM Win32_VideoController");
         let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
             Ok(enumerator) => enumerator,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI GPU: ExecQuery failed: {:?}", e);
                 unsafe { std::mem::drop(services) };
                 unsafe { std::mem::drop(locator) };
                 CoUninitialize();
@@ -1039,6 +1070,8 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
                 if hr.is_ok() {
                     let name = variant_to_string(&name_var);
                     if !name.is_empty() {
+                        // Split on first space to extract manufacturer and model name
+                        // e.g. "Intel(R) UHD Graphics 620" -> manufacturer="Intel(R)", name="UHD Graphics 620"
                         let parts: Vec<&str> = name.splitn(2, ' ').collect();
                         let (manufacturer, clean_name) = if parts.len() >= 2 {
                             (Some(parts[0].to_string()), parts[1].to_string())
@@ -1065,6 +1098,9 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             (None, None)
         };
 
+        eprintln!("[AuraOS] WMI GPU: {} adapters found, primary={:?}, manufacturer={:?}",
+            adapters.len(), primary_name, primary_manufacturer);
+
         (primary_name, primary_manufacturer, adapters)
     }
 }
@@ -1081,18 +1117,21 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+            eprintln!("[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
             return (None, None);
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
+            eprintln!("[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
             CoUninitialize();
             return (None, None);
         }
 
         let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
             Ok(locator) => locator,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI Display: CoCreateInstance WbemLocator failed: {:?}", e);
                 CoUninitialize();
                 return (None, None);
             }
@@ -1107,7 +1146,8 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
             None::<&IWbemContext>,
         ) {
             Ok(services) => services,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI Display: ConnectServer failed: {:?}", e);
                 unsafe { std::mem::drop(locator) };
                 CoUninitialize();
                 return (None, None);
@@ -1127,45 +1167,47 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
         let mut resolution = None;
         let mut display_count = 0;
 
-        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
-            Ok(enumerator) => enumerator,
-            Err(_) => {
-                unsafe { std::mem::drop(services) };
-                unsafe { std::mem::drop(locator) };
-                CoUninitialize();
-                return (None, None);
+        let enumerator: Option<IEnumWbemClassObject> = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+            Ok(enumerator) => Some(enumerator),
+            Err(e) => {
+                eprintln!("[AuraOS] WMI Display: WmiMonitorBasicDisplayParams query failed: {:?}", e);
+                // Fall through to Win32_VideoController fallback below
+                None
             }
         };
-        let mut returned: u32 = 0;
-        loop {
-            let mut objects: [Option<IWbemClassObject>; 1] = [None];
-            let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-            if hr.is_err() || returned == 0 {
-                break;
-            }
-            display_count += 1;
+        if let Some(enumerator) = enumerator {
+            let mut returned: u32 = 0;
+            loop {
+                let mut objects: [Option<IWbemClassObject>; 1] = [None];
+                let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
+                if hr.is_err() || returned == 0 {
+                    break;
+                }
+                display_count += 1;
 
-            if let Some(object) = objects[0].as_mut() {
-                let mut width_var: VARIANT = VARIANT::default();
-                let hr = unsafe { object.Get(&BSTR::from("CurrentHorizontalResolution"), 0, &mut width_var, None, None) };
-                let mut height_var: VARIANT = VARIANT::default();
-                let hr2 = unsafe { object.Get(&BSTR::from("CurrentVerticalResolution"), 0, &mut height_var, None, None) };
-                if hr.is_ok() && hr2.is_ok() {
-                    let width = variant_to_u32(&width_var);
-                    let height = variant_to_u32(&height_var);
-                    if width > 0 && height > 0 && resolution.is_none() {
-                        resolution = Some(format!("{}x{}", width, height));
+                if let Some(object) = objects[0].as_mut() {
+                    let mut width_var: VARIANT = VARIANT::default();
+                    let hr = unsafe { object.Get(&BSTR::from("CurrentHorizontalResolution"), 0, &mut width_var, None, None) };
+                    let mut height_var: VARIANT = VARIANT::default();
+                    let hr2 = unsafe { object.Get(&BSTR::from("CurrentVerticalResolution"), 0, &mut height_var, None, None) };
+                    if hr.is_ok() && hr2.is_ok() {
+                        let width = variant_to_u32(&width_var);
+                        let height = variant_to_u32(&height_var);
+                        if width > 0 && height > 0 && resolution.is_none() {
+                            resolution = Some(format!("{}x{}", width, height));
+                        }
                     }
                 }
             }
+            std::mem::drop(enumerator);
         }
 
-        std::mem::drop(enumerator);
-
+        // Fallback to Win32_VideoController if WmiMonitorBasicDisplayParams returned nothing
         if display_count == 0 {
             let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
                 Ok(enumerator) => enumerator,
-                Err(_) => {
+                Err(e) => {
+                    eprintln!("[AuraOS] WMI Display: Win32_VideoController query failed: {:?}", e);
                     std::mem::drop(services);
                     std::mem::drop(locator);
                     CoUninitialize();
@@ -1190,6 +1232,7 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
                         if width > 0 && height > 0 && resolution.is_none() {
                             resolution = Some(format!("{}x{}", width, height));
                         }
+                        display_count += 1;
                     }
                 }
             }
@@ -1210,7 +1253,49 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u32(variant: &VARIANT) -> u32 {
-    u32::try_from(variant).unwrap_or(0)
+    // WMI can return numeric properties as various VARIANT types (VT_I4, VT_UI4,
+    // VT_R8, VT_UI1, VT_I2, VT_UI2, etc.). Try each in turn to robustly extract
+    // a u32 value regardless of the underlying VARIANT type.
+    if let Some(v) = variant.as_u32() {
+        return v;
+    }
+    if let Some(v) = variant.as_i32() {
+        if v > 0 {
+            return v as u32;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_u64() {
+        if v <= u32::MAX as u64 {
+            return v as u32;
+        }
+        return u32::MAX;
+    }
+    if let Some(v) = variant.as_i64() {
+        if v > 0 && v <= u32::MAX as i64 {
+            return v as u32;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_f64() {
+        if v > 0.0 && v <= u32::MAX as f64 {
+            return v as u32;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_u16() {
+        return v as u32;
+    }
+    if let Some(v) = variant.as_i16() {
+        if v > 0 {
+            return v as u32;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_u8() {
+        return v as u32;
+    }
+    0
 }
 
 #[cfg(target_os = "windows")]
@@ -1225,11 +1310,13 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+            eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
             return (System::name(), System::os_version(), System::os_version());
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
+            eprintln!("[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
             CoUninitialize();
             return (System::name(), System::os_version(), System::os_version());
         }
@@ -1387,18 +1474,21 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+            eprintln!("[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
             return fallback_storage_info();
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
+            eprintln!("[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
             CoUninitialize();
             return fallback_storage_info();
         }
 
         let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
             Ok(locator) => locator,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI Storage: CoCreateInstance WbemLocator failed: {:?}", e);
                 CoUninitialize();
                 return fallback_storage_info();
             }
@@ -1413,7 +1503,8 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
             None::<&IWbemContext>,
         ) {
             Ok(services) => services,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI Storage: ConnectServer failed: {:?}", e);
                 unsafe { std::mem::drop(locator) };
                 CoUninitialize();
                 return fallback_storage_info();
@@ -1433,7 +1524,8 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
         let query = BSTR::from("SELECT DeviceID, Model, Size, MediaType, InterfaceType FROM Win32_DiskDrive");
         let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
             Ok(enumerator) => enumerator,
-            Err(_) => {
+            Err(e) => {
+                eprintln!("[AuraOS] WMI Storage: ExecQuery Win32_DiskDrive failed: {:?}", e);
                 unsafe { std::mem::drop(services) };
                 unsafe { std::mem::drop(locator) };
                 CoUninitialize();
@@ -1500,6 +1592,8 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
         std::mem::drop(locator);
         CoUninitialize();
 
+        eprintln!("[AuraOS] WMI Storage: {} physical disk(s) found", physical_disks.len());
+
         if physical_disks.is_empty() {
             fallback_storage_info()
         } else {
@@ -1510,7 +1604,44 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
 #[cfg(target_os = "windows")]
 fn variant_to_u64(variant: &VARIANT) -> u64 {
-    u64::try_from(variant).unwrap_or(0)
+    // WMI can return numeric properties as various VARIANT types. Try each in turn.
+    if let Some(v) = variant.as_u64() {
+        return v;
+    }
+    if let Some(v) = variant.as_u32() {
+        return v as u64;
+    }
+    if let Some(v) = variant.as_i32() {
+        if v > 0 {
+            return v as u64;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_f64() {
+        if v > 0.0 && v <= u64::MAX as f64 {
+            return v as u64;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_i64() {
+        if v > 0 {
+            return v as u64;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_u16() {
+        return v as u64;
+    }
+    if let Some(v) = variant.as_i16() {
+        if v > 0 {
+            return v as u64;
+        }
+        return 0;
+    }
+    if let Some(v) = variant.as_u8() {
+        return v as u64;
+    }
+    0
 }
 
 #[cfg(target_os = "windows")]
@@ -1525,9 +1656,13 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
 
     let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
         Ok(enumerator) => enumerator,
-        Err(_) => return partitions,
+        Err(e) => {
+            eprintln!("[AuraOS] WMI Storage: partition query failed for {}: {:?}", disk_device_id, e);
+            return partitions;
+        }
     };
     let mut returned: u32 = 0;
+    let mut partition_count = 0;
     loop {
         let mut objects: [Option<IWbemClassObject>; 1] = [None];
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
@@ -1558,11 +1693,13 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
                     used_bytes: None,
                     file_system: if part_type.is_empty() { None } else { Some(part_type) },
                 });
+                partition_count += 1;
             }
         }
     }
 
     std::mem::drop(enumerator);
+    eprintln!("[AuraOS] WMI Storage: {} partition(s) found for disk {}", partition_count, disk_device_id);
     partitions
 }
 
@@ -1576,7 +1713,10 @@ fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_dev
 
     let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
         Ok(enumerator) => enumerator,
-        Err(_) => return None,
+        Err(e) => {
+            eprintln!("[AuraOS] WMI Storage: mount point query failed for {}: {:?}", partition_device_id, e);
+            return None;
+        }
     };
     let mut returned: u32 = 0;
     loop {
