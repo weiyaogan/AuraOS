@@ -8,7 +8,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { 
   MessageSquare, Cpu, FolderOpen, CheckSquare, Settings, 
-  ChevronRight, ChevronLeft, Sparkles, User 
+  ChevronRight, ChevronLeft, User 
 } from 'lucide-react';
 import { FocusTrap } from './FocusTrap';
 import { Tooltip } from './Tooltip';
@@ -142,7 +142,7 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
     const trimmed = userName.trim();
     if (!trimmed) return;
     setUserName(trimmed);
-    onComplete();
+    handleNext();
   };
 
   const handleComplete = () => {
@@ -187,7 +187,7 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
             {isWelcomeStep && (
               <div className="text-center">
                 <div className="w-20 h-20 rounded-2xl bg-[#496957]/10 flex items-center justify-center mx-auto mb-6">
-                  <Sparkles className="w-10 h-10 text-[#496957]" aria-hidden="true" />
+                  <div className="w-10 h-10 text-[#496957] font-bold text-[24px] font-sans">A</div>
                 </div>
                 <h1 id="welcome-title" className="text-2xl font-semibold text-[#2e4037] mb-3">Welcome to AuraOS</h1>
                 <p className="text-lg text-[#7d8d87] mb-6 max-w-md mx-auto">
@@ -218,16 +218,19 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
                 </p>
                 <div className="flex flex-col items-center gap-3 max-w-md mx-auto">
                   <div className="relative w-full">
+                    <label htmlFor="welcome-name" className="block text-sm font-medium text-[#2e4037] mb-1">
+                      Your name
+                    </label>
                     <input
+                      id="welcome-name"
                       ref={nameInputRef}
                       type="text"
                       value={userName}
                       onChange={(e) => setUserNameInput(e.target.value)}
-                      placeholder="Your name"
+                      placeholder="Enter your name"
                       className="w-full px-4 py-3 bg-white border border-[#d7dfd6] rounded-xl text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
                       maxLength={50}
                       autoFocus
-                      aria-label="Your name"
                     />
                   </div>
                   <button
