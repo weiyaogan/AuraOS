@@ -73,6 +73,8 @@ const FEATURES: Feature[] = [
 ];
 
 export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps) {
+  console.log('[WelcomeModal] render', { isOpen, currentStep: undefined });
+
   const [currentStep, setCurrentStep] = useState(0);
   const [showSkip, setShowSkip] = useState(true);
   const [userName, setUserNameInput] = useState('');
@@ -82,8 +84,11 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
   const completeBtnRef = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
+  console.log('[WelcomeModal] mounted', { isOpen });
+
   // Focus management
   useEffect(() => {
+    console.log('[WelcomeModal] focus effect', { isOpen, currentStep });
     if (!isOpen) return;
     const timer = setTimeout(() => {
       if (currentStep === 0) {
@@ -146,12 +151,20 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
   };
 
   const handleComplete = () => {
+    console.log('[WelcomeModal] handleComplete called');
     onComplete();
   };
 
   const handleSkip = () => {
+    console.log('[WelcomeModal] handleSkip called');
     onComplete();
   };
+
+  useEffect(() => {
+    return () => {
+      console.log('[WelcomeModal] unmounted');
+    };
+  }, []);
 
   if (!isOpen) return null;
 

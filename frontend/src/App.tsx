@@ -17,11 +17,17 @@ function AppContent() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
 
+  console.log('[AppContent] render', { showWelcome, currentPage, sidebarCollapsed });
+
   // Check if welcome should be shown on first launch
   useEffect(() => {
+    console.log('[AppContent] useEffect: checking welcome state', {
+      isWelcomeCompleted: isWelcomeCompleted(),
+    });
     if (!isWelcomeCompleted()) {
       // Small delay to ensure app is fully rendered
       const timer = setTimeout(() => {
+        console.log('[AppContent] timeout: showing welcome modal');
         setShowWelcome(true);
       }, 500);
       return () => clearTimeout(timer);
@@ -29,14 +35,16 @@ function AppContent() {
   }, []);
 
   const handleWelcomeComplete = () => {
-    console.log('[App] Welcome completed, transitioning to main interface');
+    console.log('[AppContent] handleWelcomeComplete called');
     markWelcomeCompleted();
+    console.log('[AppContent] markWelcomeCompleted done, setting showWelcome=false');
     setShowWelcome(false);
   };
 
   const handleWelcomeSkip = () => {
-    console.log('[App] Welcome skipped, transitioning to main interface');
+    console.log('[AppContent] handleWelcomeSkip called');
     markWelcomeCompleted();
+    console.log('[AppContent] markWelcomeCompleted done, setting showWelcome=false');
     setShowWelcome(false);
   };
 
@@ -121,8 +129,18 @@ function AppContent() {
 
 export default function App() {
   return (
-    <NavigationProvider>
-      <AppContent />
-    </NavigationProvider>
+    <ErrorBoundary
+      onError={(error, errorInfo) => {
+        console.error(
+          '[App] Top-level ErrorBoundary caught error:',
+          error,
+          errorInfo?.componentStack || 'No stack trace available',
+        );
+      }}
+    >
+      <NavigationProvider>
+        <AppContent />
+      </NavigationProvider>
+    </ErrorBoundary>
   );
 }

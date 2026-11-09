@@ -56,8 +56,10 @@ export function FocusTrap({ children, active, onEscape, onDeactivate }: FocusTra
     document.addEventListener('keydown', handleKeyDown);
     
     return () => {
+      console.log('[FocusTrap] cleanup: removing keydown listener, restoring focus');
       document.removeEventListener('keydown', handleKeyDown);
       if (previousActiveElement.current) {
+        console.log('[FocusTrap] cleanup: calling focus() on previous element');
         previousActiveElement.current.focus();
       }
     };
