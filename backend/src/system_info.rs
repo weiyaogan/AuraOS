@@ -854,13 +854,13 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", hr.code());
             return Err("Failed to initialize COM".into());
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
-            eprintln!("[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}", hr.code());
             CoUninitialize();
             return Err("Failed to initialize security".into());
         }
@@ -970,17 +970,35 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
 #[cfg(target_os = "windows")]
 fn variant_to_string(variant: &VARIANT) -> String {
-    use windows::core::BSTR;
-    // WMI string properties are usually VT_BSTR, but can also be VT_LPWSTR or
-    // other string-compatible VARIANT types. Try BSTR first, then fall back.
-    if let Ok(bstr) = BSTR::try_from(variant) {
-        if let Ok(s) = String::try_from(&bstr) {
-            if !s.is_empty() {
-                return s;
+    unsafe {
+        match variant.VariantType() {
+            VT_BSTR => {
+                let ptr = variant.Anonymous.bstrVal;
+                if ptr.is_null() {
+                    return String::new();
+                }
+                let mut len = 0usize;
+                while *ptr.add(len * 2) != 0 || *ptr.add(len * 2 + 1) != 0 {
+                    len += 1;
+                }
+                let utf16: Vec<u16> = std::slice::from_raw_parts(ptr, len).to_vec();
+                String::from_utf16_lossy(&utf16)
             }
+            VT_LPWSTR => {
+                let ptr = variant.Anonymous.pwszVal;
+                if ptr.is_null() {
+                    return String::new();
+                }
+                let mut len = 0usize;
+                while *ptr.add(len * 2) != 0 || *ptr.add(len * 2 + 1) != 0 {
+                    len += 1;
+                }
+                let utf16: Vec<u16> = std::slice::from_raw_parts(ptr, len).to_vec();
+                String::from_utf16_lossy(&utf16)
+            }
+            _ => String::new(),
         }
     }
-    String::new()
 }
 
 #[cfg(target_os = "windows")]
@@ -995,13 +1013,13 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", hr.code());
             return (None, None, Vec::new());
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
-            eprintln!("[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}", hr.code());
             CoUninitialize();
             return (None, None, Vec::new());
         }
@@ -1117,13 +1135,13 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}", hr.code());
             return (None, None);
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
-            eprintln!("[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}", hr.code());
             CoUninitialize();
             return (None, None);
         }
@@ -1256,46 +1274,20 @@ fn variant_to_u32(variant: &VARIANT) -> u32 {
     // WMI can return numeric properties as various VARIANT types (VT_I4, VT_UI4,
     // VT_R8, VT_UI1, VT_I2, VT_UI2, etc.). Try each in turn to robustly extract
     // a u32 value regardless of the underlying VARIANT type.
-    if let Some(v) = variant.as_u32() {
-        return v;
-    }
-    if let Some(v) = variant.as_i32() {
-        if v > 0 {
-            return v as u32;
+    unsafe {
+        match variant.VariantType() {
+            VT_I4 => variant.Anonymous.lVal as u32,
+            VT_UI4 => variant.Anonymous.ulVal,
+            VT_I8 => variant.Anonymous.llVal as u32,
+            VT_UI8 => variant.Anonymous.ullVal as u32,
+            VT_R4 => variant.Anonymous.fltVal as u32,
+            VT_R8 => variant.Anonymous.dblVal as u32,
+            VT_UI1 => variant.Anonymous.bVal as u32,
+            VT_I2 => variant.Anonymous.iVal as u32,
+            VT_UI2 => variant.Anonymous.uiVal as u32,
+            _ => 0,
         }
-        return 0;
     }
-    if let Some(v) = variant.as_u64() {
-        if v <= u32::MAX as u64 {
-            return v as u32;
-        }
-        return u32::MAX;
-    }
-    if let Some(v) = variant.as_i64() {
-        if v > 0 && v <= u32::MAX as i64 {
-            return v as u32;
-        }
-        return 0;
-    }
-    if let Some(v) = variant.as_f64() {
-        if v > 0.0 && v <= u32::MAX as f64 {
-            return v as u32;
-        }
-        return 0;
-    }
-    if let Some(v) = variant.as_u16() {
-        return v as u32;
-    }
-    if let Some(v) = variant.as_i16() {
-        if v > 0 {
-            return v as u32;
-        }
-        return 0;
-    }
-    if let Some(v) = variant.as_u8() {
-        return v as u32;
-    }
-    0
 }
 
 #[cfg(target_os = "windows")]
@@ -1310,13 +1302,13 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", hr.code());
             return (System::name(), System::os_version(), System::os_version());
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
-            eprintln!("[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}", hr.code());
             CoUninitialize();
             return (System::name(), System::os_version(), System::os_version());
         }
@@ -1474,13 +1466,13 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}", hr.code());
             return fallback_storage_info();
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
         if hr.is_err() {
-            eprintln!("[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}", hr.into_raw());
+            eprintln!("[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}", hr.code());
             CoUninitialize();
             return fallback_storage_info();
         }
@@ -1605,43 +1597,20 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 #[cfg(target_os = "windows")]
 fn variant_to_u64(variant: &VARIANT) -> u64 {
     // WMI can return numeric properties as various VARIANT types. Try each in turn.
-    if let Some(v) = variant.as_u64() {
-        return v;
-    }
-    if let Some(v) = variant.as_u32() {
-        return v as u64;
-    }
-    if let Some(v) = variant.as_i32() {
-        if v > 0 {
-            return v as u64;
+    unsafe {
+        match variant.VariantType() {
+            VT_I4 => variant.Anonymous.lVal as u64,
+            VT_UI4 => variant.Anonymous.ulVal as u64,
+            VT_I8 => variant.Anonymous.llVal,
+            VT_UI8 => variant.Anonymous.ullVal,
+            VT_R4 => variant.Anonymous.fltVal as u64,
+            VT_R8 => variant.Anonymous.dblVal as u64,
+            VT_UI1 => variant.Anonymous.bVal as u64,
+            VT_I2 => variant.Anonymous.iVal as u64,
+            VT_UI2 => variant.Anonymous.uiVal as u64,
+            _ => 0,
         }
-        return 0;
     }
-    if let Some(v) = variant.as_f64() {
-        if v > 0.0 && v <= u64::MAX as f64 {
-            return v as u64;
-        }
-        return 0;
-    }
-    if let Some(v) = variant.as_i64() {
-        if v > 0 {
-            return v as u64;
-        }
-        return 0;
-    }
-    if let Some(v) = variant.as_u16() {
-        return v as u64;
-    }
-    if let Some(v) = variant.as_i16() {
-        if v > 0 {
-            return v as u64;
-        }
-        return 0;
-    }
-    if let Some(v) = variant.as_u8() {
-        return v as u64;
-    }
-    0
 }
 
 #[cfg(target_os = "windows")]
@@ -1728,19 +1697,9 @@ fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_dev
 
         if let Some(object) = objects[0].as_mut() {
             let mut device_id_var: VARIANT = VARIANT::default();
-            let mut free_space_var: VARIANT = VARIANT::default();
-            let mut size_var: VARIANT = VARIANT::default();
-            let mut fs_var: VARIANT = VARIANT::default();
 
             let hr1 = unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
-            let hr2 = unsafe { object.Get(&BSTR::from("FreeSpace"), 0, &mut free_space_var, None, None) };
-            let hr3 = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
-            let hr4 = unsafe { object.Get(&BSTR::from("FileSystem"), 0, &mut fs_var, None, None) };
-
             let device_id = if hr1.is_ok() { variant_to_string(&device_id_var) } else { String::new() };
-            let free_space = if hr2.is_ok() { variant_to_u64(&free_space_var) } else { 0 };
-            let size = if hr3.is_ok() { variant_to_u64(&size_var) } else { 0 };
-            let fs = if hr4.is_ok() { Some(variant_to_string(&fs_var)) } else { None };
 
             if !device_id.is_empty() {
                 return Some(device_id);
