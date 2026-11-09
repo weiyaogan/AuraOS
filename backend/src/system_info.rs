@@ -1,8 +1,8 @@
 use serde::Serialize;
 use std::process::Command;
-use sysinfo::System;
 #[cfg(target_os = "linux")]
 use sysinfo::Disks;
+use sysinfo::System;
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct SystemInfo {
@@ -113,7 +113,8 @@ pub fn collect_system_info() -> SystemInfo {
     let memory_usage_percent = usage_percent(used_memory, total_memory);
 
     // Collect enhanced CPU info (platform-specific)
-    let (cpu_manufacturer, cpu_model, current_freq_mhz, max_freq_mhz) = collect_cpu_info(&cpus, global_cpu);
+    let (cpu_manufacturer, cpu_model, current_freq_mhz, max_freq_mhz) =
+        collect_cpu_info(&cpus, global_cpu);
 
     // Collect GPU info (platform-specific)
     let (gpu_name, gpu_manufacturer, gpu_adapters) = collect_gpu_info();
@@ -171,7 +172,9 @@ fn collect_cpu_info(
     _global_cpu: &sysinfo::Cpu,
 ) -> (Option<String>, Option<String>, Option<u64>, Option<u64>) {
     // Try to get better CPU info from /proc/cpuinfo
-    let (vendor_id, model_name) = if let Ok(output) = Command::new("cat").arg("/proc/cpuinfo").output() {
+    let (vendor_id, model_name) = if let Ok(output) =
+        Command::new("cat").arg("/proc/cpuinfo").output()
+    {
         if output.status.success() {
             let content = String::from_utf8_lossy(&output.stdout);
             let mut vendor_id = None;
@@ -183,7 +186,9 @@ fn collect_cpu_info(
                     let value = value.trim();
                     match key {
                         "vendor_id" if vendor_id.is_none() => vendor_id = Some(value.to_string()),
-                        "model name" if model_name.is_none() => model_name = Some(value.to_string()),
+                        "model name" if model_name.is_none() => {
+                            model_name = Some(value.to_string())
+                        }
                         _ => {}
                     }
                 }
@@ -296,7 +301,10 @@ fn collect_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             let content = String::from_utf8_lossy(&output.stdout);
             for line in content.lines() {
                 let line_lower = line.to_lowercase();
-                if line_lower.contains("vga") || line_lower.contains("3d") || line_lower.contains("display") {
+                if line_lower.contains("vga")
+                    || line_lower.contains("3d")
+                    || line_lower.contains("display")
+                {
                     if let Some(adapter) = parse_lspci_line(line) {
                         adapters.push(adapter);
                     }
@@ -338,7 +346,9 @@ fn parse_lspci_line(line: &str) -> Option<GpuAdapter> {
         if let Some(bracket_idx) = name.rfind(" [") {
             // Check if it looks like a PCI ID [xxxx:xxxx]
             let after_bracket = &name[bracket_idx + 2..];
-            if after_bracket.contains(':') && after_bracket.starts_with(|c: char| c.is_ascii_hexdigit()) {
+            if after_bracket.contains(':')
+                && after_bracket.starts_with(|c: char| c.is_ascii_hexdigit())
+            {
                 name = name[..bracket_idx].trim().to_string();
             }
         }
@@ -357,7 +367,9 @@ fn parse_lspci_line(line: &str) -> Option<GpuAdapter> {
         // Clean up the name: remove PCI vendor/device ID [xxxx:xxxx] and revision (rev xx)
         if let Some(bracket_idx) = name.rfind(" [") {
             let after_bracket = &name[bracket_idx + 2..];
-            if after_bracket.contains(':') && after_bracket.starts_with(|c: char| c.is_ascii_hexdigit()) {
+            if after_bracket.contains(':')
+                && after_bracket.starts_with(|c: char| c.is_ascii_hexdigit())
+            {
                 name = name[..bracket_idx].trim().to_string();
             }
         }
@@ -412,7 +424,9 @@ fn collect_display_info() -> (Option<String>, Option<u32>) {
                             let _display_name = parts[0];
                             let rest = &parts[1..];
                             for part in rest {
-                                if part.contains('x') && part.chars().next().map_or(false, |c| c.is_ascii_digit()) {
+                                if part.contains('x')
+                                    && part.chars().next().map_or(false, |c| c.is_ascii_digit())
+                                {
                                     resolution = Some(part.to_string());
                                     break;
                                 }
@@ -516,10 +530,18 @@ fn collect_os_info() -> (Option<String>, Option<String>, Option<String>) {
         ("Arch Linux".to_string(), version_str.to_string(), None)
     } else if !distribution_id.is_empty() && distribution_id != "linux" {
         // Other known distributions
-        (capitalize_first(&distribution_id), version_str.to_string(), None)
+        (
+            capitalize_first(&distribution_id),
+            version_str.to_string(),
+            None,
+        )
     } else {
         // Fallback
-        (name.unwrap_or_else(|| "Linux".to_string()), version_str.to_string(), edition)
+        (
+            name.unwrap_or_else(|| "Linux".to_string()),
+            version_str.to_string(),
+            edition,
+        )
     };
 
     (Some(clean_name), Some(clean_version), clean_edition)
@@ -540,7 +562,11 @@ fn collect_os_info() -> (Option<String>, Option<String>, Option<String>) {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn collect_os_info() -> (Option<String>, Option<String>, Option<String>) {
-    (System::name(), System::os_version(), System::long_os_version())
+    (
+        System::name(),
+        System::os_version(),
+        System::long_os_version(),
+    )
 }
 
 // ========== Platform-specific Storage detection ==========
@@ -548,7 +574,14 @@ fn collect_os_info() -> (Option<String>, Option<String>, Option<String>) {
 #[cfg(target_os = "linux")]
 fn collect_storage_info() -> Vec<PhysicalDiskInfo> {
     // Use lsblk JSON output for structured storage information
-    if let Ok(output) = Command::new("lsblk").args(["-J", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL,TRAN,ROTA"]).output() {
+    if let Ok(output) = Command::new("lsblk")
+        .args([
+            "-J",
+            "-o",
+            "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL,TRAN,ROTA",
+        ])
+        .output()
+    {
         if output.status.success() {
             let content = String::from_utf8_lossy(&output.stdout);
             if let Ok(parsed) = parse_lsblk_json(&content) {
@@ -566,7 +599,9 @@ fn parse_lsblk_json(json_str: &str) -> Result<Vec<PhysicalDiskInfo>, Box<dyn std
     use serde_json::Value;
 
     let value: Value = serde_json::from_str(json_str)?;
-    let blockdevices = value["blockdevices"].as_array().ok_or("No blockdevices array")?;
+    let blockdevices = value["blockdevices"]
+        .as_array()
+        .ok_or("No blockdevices array")?;
 
     let mut disks = Vec::new();
 
@@ -591,8 +626,16 @@ fn parse_lsblk_json(json_str: &str) -> Result<Vec<PhysicalDiskInfo>, Box<dyn std
             continue;
         }
 
-        let model = device["model"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
-        let transport = device["tran"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
+        let model = device["model"]
+            .as_str()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let transport = device["tran"]
+            .as_str()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         let rota = device["rota"].as_str().and_then(|s| s.parse::<u8>().ok());
 
         let disk_type = determine_disk_type(&name, &transport, rota, &model);
@@ -605,8 +648,16 @@ fn parse_lsblk_json(json_str: &str) -> Result<Vec<PhysicalDiskInfo>, Box<dyn std
                     let part_name = child["name"].as_str().unwrap_or("").to_string();
                     let part_size_str = child["size"].as_str().unwrap_or("0B");
                     let part_total_bytes = parse_size_to_bytes(part_size_str);
-                    let part_fstype = child["fstype"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
-                    let part_mountpoint = child["mountpoint"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
+                    let part_fstype = child["fstype"]
+                        .as_str()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let part_mountpoint = child["mountpoint"]
+                        .as_str()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
 
                     // Try to get used/available space from the mountpoint
                     let (available_bytes, used_bytes) = if let Some(mount) = &part_mountpoint {
@@ -677,7 +728,12 @@ fn parse_size_to_bytes(size_str: &str) -> u64 {
     (number * multiplier) as u64
 }
 
-fn determine_disk_type(name: &str, transport: &Option<String>, rota: Option<u8>, model: &Option<String>) -> DiskType {
+fn determine_disk_type(
+    name: &str,
+    transport: &Option<String>,
+    rota: Option<u8>,
+    model: &Option<String>,
+) -> DiskType {
     // Check for optical drives first
     if name.starts_with("sr") {
         return DiskType::Optical;
@@ -732,7 +788,10 @@ fn determine_disk_type(name: &str, transport: &Option<String>, rota: Option<u8>,
 
 fn get_disk_usage(mount_point: &str) -> (Option<u64>, Option<u64>) {
     // Use statvfs to get available space
-    if let Ok(output) = Command::new("df").args(["--output=avail,used", "-B1", mount_point]).output() {
+    if let Ok(output) = Command::new("df")
+        .args(["--output=avail,used", "-B1", mount_point])
+        .output()
+    {
         if output.status.success() {
             let content = String::from_utf8_lossy(&output.stdout);
             let lines: Vec<&str> = content.lines().collect();
@@ -774,7 +833,11 @@ fn fallback_storage_info() -> Vec<PhysicalDiskInfo> {
             transport: None,
             partitions: vec![PartitionInfo {
                 name: name.clone(),
-                mount_point: if mount_point.is_empty() { None } else { Some(mount_point) },
+                mount_point: if mount_point.is_empty() {
+                    None
+                } else {
+                    Some(mount_point)
+                },
                 total_bytes: Some(total_bytes),
                 available_bytes: Some(available_bytes),
                 used_bytes: Some(used_bytes),
@@ -813,7 +876,11 @@ fn collect_storage_info() -> Vec<PhysicalDiskInfo> {
             transport: None,
             partitions: vec![PartitionInfo {
                 name: disk.name().to_string_lossy().to_string(),
-                mount_point: if mount_point.is_empty() { None } else { Some(mount_point) },
+                mount_point: if mount_point.is_empty() {
+                    None
+                } else {
+                    Some(mount_point)
+                },
                 total_bytes: Some(total_bytes),
                 available_bytes: Some(available_bytes),
                 used_bytes: Some(used_bytes),
@@ -843,7 +910,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::Wmi::IWbemServices;
 
 #[cfg(target_os = "windows")]
-fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), Box<dyn std::error::Error>> {
+fn get_windows_cpu_info(
+) -> Result<(String, String, Option<u64>, Option<u64>), Box<dyn std::error::Error>> {
     use windows::core::BSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::*;
@@ -853,35 +921,60 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", hr.0 as u32);
-            return Err("Failed to initialize COM".into());
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
+                eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", code);
+                return Err("Failed to initialize COM".into());
+            }
         }
 
-        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        let hr = CoInitializeSecurity(
+            None,
+            -1,
+            None,
+            None,
+            RPC_C_AUTHN_LEVEL_DEFAULT,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+            None,
+        );
         if let Err(e) = hr {
-            eprintln!("[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
+            eprintln!(
+                "[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}",
+                e.code().0 as u32
+            );
             CoUninitialize();
             return Err("Failed to initialize security".into());
         }
 
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER)
-            .map_err(|e| {
-                eprintln!("[AuraOS] WMI CPU: CoCreateInstance WbemLocator failed: {:?}", e);
-                "Failed to create WbemLocator".to_string()
-            })?;
-        let services: IWbemServices = locator.ConnectServer(
-            &BSTR::from(r"ROOT\CIMV2"),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            0,
-            &BSTR::from(""),
-            None::<&IWbemContext>,
-        ).map_err(|e| {
-            eprintln!("[AuraOS] WMI CPU: ConnectServer failed: {:?}", e);
-            "Failed to connect to WMI".to_string()
+        let locator: IWbemLocator = CoCreateInstance(
+            &WbemLocator,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        )
+        .map_err(|e| {
+            eprintln!(
+                "[AuraOS] WMI CPU: CoCreateInstance WbemLocator failed: {:?}",
+                e
+            );
+            "Failed to create WbemLocator".to_string()
         })?;
+        let services: IWbemServices = locator
+            .ConnectServer(
+                &BSTR::from(r"ROOT\CIMV2"),
+                &BSTR::from(""),
+                &BSTR::from(""),
+                &BSTR::from(""),
+                0,
+                &BSTR::from(""),
+                None::<&IWbemContext>,
+            )
+            .map_err(|e| {
+                eprintln!("[AuraOS] WMI CPU: ConnectServer failed: {:?}", e);
+                "Failed to connect to WMI".to_string()
+            })?;
         let _ = CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -893,8 +986,16 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
             EOAC_NONE,
         );
 
-        let query = BSTR::from("SELECT Name, Manufacturer, CurrentClockSpeed, MaxClockSpeed FROM Win32_Processor");
-        let enumerator: IEnumWbemClassObject = services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
+        let query = BSTR::from(
+            "SELECT Name, Manufacturer, CurrentClockSpeed, MaxClockSpeed FROM Win32_Processor",
+        );
+        let enumerator: IEnumWbemClassObject = services
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
             .map_err(|e| {
                 eprintln!("[AuraOS] WMI CPU: ExecQuery failed: {:?}", e);
                 "Failed to execute WMI query".to_string()
@@ -924,7 +1025,9 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
                 }
 
                 let mut manuf_var: VARIANT = VARIANT::default();
-                let hr = unsafe { object.Get(&BSTR::from("Manufacturer"), 0, &mut manuf_var, None, None) };
+                let hr = unsafe {
+                    object.Get(&BSTR::from("Manufacturer"), 0, &mut manuf_var, None, None)
+                };
                 if hr.is_ok() {
                     let manufacturer = variant_to_string(&manuf_var);
                     if !manufacturer.is_empty() && cpu_manufacturer.is_empty() {
@@ -933,7 +1036,15 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
                 }
 
                 let mut curr_freq_var: VARIANT = VARIANT::default();
-                let hr = unsafe { object.Get(&BSTR::from("CurrentClockSpeed"), 0, &mut curr_freq_var, None, None) };
+                let hr = unsafe {
+                    object.Get(
+                        &BSTR::from("CurrentClockSpeed"),
+                        0,
+                        &mut curr_freq_var,
+                        None,
+                        None,
+                    )
+                };
                 if hr.is_ok() && current_freq_mhz.is_none() {
                     let freq = variant_to_u32(&curr_freq_var);
                     if freq > 0 {
@@ -942,7 +1053,15 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
                 }
 
                 let mut max_freq_var: VARIANT = VARIANT::default();
-                let hr = unsafe { object.Get(&BSTR::from("MaxClockSpeed"), 0, &mut max_freq_var, None, None) };
+                let hr = unsafe {
+                    object.Get(
+                        &BSTR::from("MaxClockSpeed"),
+                        0,
+                        &mut max_freq_var,
+                        None,
+                        None,
+                    )
+                };
                 if hr.is_ok() && max_freq_mhz.is_none() {
                     let freq = variant_to_u32(&max_freq_var);
                     if freq > 0 {
@@ -961,8 +1080,10 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
             return Err("No CPU info found".into());
         }
 
-        eprintln!("[AuraOS] WMI CPU: name={}, manufacturer={}, current_freq={:?}MHz, max_freq={:?}MHz",
-            cpu_name, cpu_manufacturer, current_freq_mhz, max_freq_mhz);
+        eprintln!(
+            "[AuraOS] WMI CPU: name={}, manufacturer={}, current_freq={:?}MHz, max_freq={:?}MHz",
+            cpu_name, cpu_manufacturer, current_freq_mhz, max_freq_mhz
+        );
 
         Ok((cpu_manufacturer, cpu_name, current_freq_mhz, max_freq_mhz))
     }
@@ -972,17 +1093,15 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 fn variant_to_string(variant: &VARIANT) -> String {
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
-        if vt == VT_BSTR {
-            let ptr = variant.Anonymous.Anonymous.Anonymous.bstrVal;
-            if ptr.is_null() {
+        if vt.0 == VT_BSTR.0 {
+            let bstr = &variant.Anonymous.Anonymous.Anonymous.bstrVal;
+            let ptr = bstr.as_ptr();
+            let len = bstr.len();
+            if ptr.is_null() || len == 0 {
                 return String::new();
             }
-            let mut len = 0usize;
-            while *ptr.add(len * 2) != 0 || *ptr.add(len * 2 + 1) != 0 {
-                len += 1;
-            }
-            let utf16: Vec<u16> = std::slice::from_raw_parts(ptr, len).to_vec();
-            String::from_utf16_lossy(&utf16)
+            let utf16 = std::slice::from_raw_parts(ptr, len);
+            String::from_utf16_lossy(utf16)
         } else {
             String::new()
         }
@@ -1000,22 +1119,45 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", hr.0 as u32);
-            return (None, None, Vec::new());
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
+                eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", code);
+                return (None, None, Vec::new());
+            }
         }
 
-        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        let hr = CoInitializeSecurity(
+            None,
+            -1,
+            None,
+            None,
+            RPC_C_AUTHN_LEVEL_DEFAULT,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+            None,
+        );
         if let Err(e) = hr {
-            eprintln!("[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
+            eprintln!(
+                "[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}",
+                e.code().0 as u32
+            );
             CoUninitialize();
             return (None, None, Vec::new());
         }
 
-        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+        let locator: IWbemLocator = match CoCreateInstance(
+            &WbemLocator,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) {
             Ok(locator) => locator,
             Err(e) => {
-                eprintln!("[AuraOS] WMI GPU: CoCreateInstance WbemLocator failed: {:?}", e);
+                eprintln!(
+                    "[AuraOS] WMI GPU: CoCreateInstance WbemLocator failed: {:?}",
+                    e
+                );
                 CoUninitialize();
                 return (None, None, Vec::new());
             }
@@ -1049,7 +1191,14 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
         );
 
         let query = BSTR::from("SELECT Name, AdapterRAM, DriverVersion FROM Win32_VideoController");
-        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+        let enumerator: IEnumWbemClassObject = match unsafe {
+            services.ExecQuery(
+                &BSTR::from("WQL"),
+                &query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
+        } {
             Ok(enumerator) => enumerator,
             Err(e) => {
                 eprintln!("[AuraOS] WMI GPU: ExecQuery failed: {:?}", e);
@@ -1104,8 +1253,12 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             (None, None)
         };
 
-        eprintln!("[AuraOS] WMI GPU: {} adapters found, primary={:?}, manufacturer={:?}",
-            adapters.len(), primary_name, primary_manufacturer);
+        eprintln!(
+            "[AuraOS] WMI GPU: {} adapters found, primary={:?}, manufacturer={:?}",
+            adapters.len(),
+            primary_name,
+            primary_manufacturer
+        );
 
         (primary_name, primary_manufacturer, adapters)
     }
@@ -1122,22 +1275,48 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}", hr.0 as u32);
-            return (None, None);
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
+                eprintln!(
+                    "[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}",
+                    code
+                );
+                return (None, None);
+            }
         }
 
-        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        let hr = CoInitializeSecurity(
+            None,
+            -1,
+            None,
+            None,
+            RPC_C_AUTHN_LEVEL_DEFAULT,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+            None,
+        );
         if let Err(e) = hr {
-            eprintln!("[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
+            eprintln!(
+                "[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}",
+                e.code().0 as u32
+            );
             CoUninitialize();
             return (None, None);
         }
 
-        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+        let locator: IWbemLocator = match CoCreateInstance(
+            &WbemLocator,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) {
             Ok(locator) => locator,
             Err(e) => {
-                eprintln!("[AuraOS] WMI Display: CoCreateInstance WbemLocator failed: {:?}", e);
+                eprintln!(
+                    "[AuraOS] WMI Display: CoCreateInstance WbemLocator failed: {:?}",
+                    e
+                );
                 CoUninitialize();
                 return (None, None);
             }
@@ -1173,10 +1352,20 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
         let mut resolution = None;
         let mut display_count = 0;
 
-        let enumerator: Option<IEnumWbemClassObject> = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+        let enumerator: Option<IEnumWbemClassObject> = match unsafe {
+            services.ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT ScreenWidth, ScreenHeight FROM WmiMonitorBasicDisplayParams"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
+        } {
             Ok(enumerator) => Some(enumerator),
             Err(e) => {
-                eprintln!("[AuraOS] WMI Display: WmiMonitorBasicDisplayParams query failed: {:?}", e);
+                eprintln!(
+                    "[AuraOS] WMI Display: WmiMonitorBasicDisplayParams query failed: {:?}",
+                    e
+                );
                 // Fall through to Win32_VideoController fallback below
                 None
             }
@@ -1193,9 +1382,25 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
                 if let Some(object) = objects[0].as_mut() {
                     let mut width_var: VARIANT = VARIANT::default();
-                    let hr = unsafe { object.Get(&BSTR::from("CurrentHorizontalResolution"), 0, &mut width_var, None, None) };
+                    let hr = unsafe {
+                        object.Get(
+                            &BSTR::from("CurrentHorizontalResolution"),
+                            0,
+                            &mut width_var,
+                            None,
+                            None,
+                        )
+                    };
                     let mut height_var: VARIANT = VARIANT::default();
-                    let hr2 = unsafe { object.Get(&BSTR::from("CurrentVerticalResolution"), 0, &mut height_var, None, None) };
+                    let hr2 = unsafe {
+                        object.Get(
+                            &BSTR::from("CurrentVerticalResolution"),
+                            0,
+                            &mut height_var,
+                            None,
+                            None,
+                        )
+                    };
                     if hr.is_ok() && hr2.is_ok() {
                         let width = variant_to_u32(&width_var);
                         let height = variant_to_u32(&height_var);
@@ -1210,10 +1415,15 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
         // Fallback to Win32_VideoController if WmiMonitorBasicDisplayParams returned nothing
         if display_count == 0 {
-            let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+            let enumerator: IEnumWbemClassObject = match unsafe {
+                services.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
+            } {
                 Ok(enumerator) => enumerator,
                 Err(e) => {
-                    eprintln!("[AuraOS] WMI Display: Win32_VideoController query failed: {:?}", e);
+                    eprintln!(
+                        "[AuraOS] WMI Display: Win32_VideoController query failed: {:?}",
+                        e
+                    );
                     std::mem::drop(services);
                     std::mem::drop(locator);
                     CoUninitialize();
@@ -1229,9 +1439,25 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
                 }
                 if let Some(object) = objects[0].as_mut() {
                     let mut width_var: VARIANT = VARIANT::default();
-                    let hr = unsafe { object.Get(&BSTR::from("CurrentHorizontalResolution"), 0, &mut width_var, None, None) };
+                    let hr = unsafe {
+                        object.Get(
+                            &BSTR::from("CurrentHorizontalResolution"),
+                            0,
+                            &mut width_var,
+                            None,
+                            None,
+                        )
+                    };
                     let mut height_var: VARIANT = VARIANT::default();
-                    let hr2 = unsafe { object.Get(&BSTR::from("CurrentVerticalResolution"), 0, &mut height_var, None, None) };
+                    let hr2 = unsafe {
+                        object.Get(
+                            &BSTR::from("CurrentVerticalResolution"),
+                            0,
+                            &mut height_var,
+                            None,
+                            None,
+                        )
+                    };
                     if hr.is_ok() && hr2.is_ok() {
                         let width = variant_to_u32(&width_var);
                         let height = variant_to_u32(&height_var);
@@ -1264,23 +1490,23 @@ fn variant_to_u32(variant: &VARIANT) -> u32 {
     // a u32 value regardless of the underlying VARIANT type.
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
-        if vt == VT_I4 {
+        if vt.0 == VT_I4.0 {
             variant.Anonymous.Anonymous.Anonymous.lVal as u32
-        } else if vt == VT_UI4 {
+        } else if vt.0 == VT_UI4.0 {
             variant.Anonymous.Anonymous.Anonymous.ulVal
-        } else if vt == VT_I8 {
+        } else if vt.0 == VT_I8.0 {
             variant.Anonymous.Anonymous.Anonymous.llVal as u32
-        } else if vt == VT_UI8 {
+        } else if vt.0 == VT_UI8.0 {
             variant.Anonymous.Anonymous.Anonymous.ullVal as u32
-        } else if vt == VT_R4 {
+        } else if vt.0 == VT_R4.0 {
             variant.Anonymous.Anonymous.Anonymous.fltVal as u32
-        } else if vt == VT_R8 {
+        } else if vt.0 == VT_R8.0 {
             variant.Anonymous.Anonymous.Anonymous.dblVal as u32
-        } else if vt == VT_UI1 {
+        } else if vt.0 == VT_UI1.0 {
             variant.Anonymous.Anonymous.Anonymous.bVal as u32
-        } else if vt == VT_I2 {
+        } else if vt.0 == VT_I2.0 {
             variant.Anonymous.Anonymous.Anonymous.iVal as u32
-        } else if vt == VT_UI2 {
+        } else if vt.0 == VT_UI2.0 {
             variant.Anonymous.Anonymous.Anonymous.uiVal as u32
         } else {
             0
@@ -1299,19 +1525,39 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", hr.0 as u32);
-            return (System::name(), System::os_version(), System::os_version());
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
+                eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", code);
+                return (System::name(), System::os_version(), System::os_version());
+            }
         }
 
-        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        let hr = CoInitializeSecurity(
+            None,
+            -1,
+            None,
+            None,
+            RPC_C_AUTHN_LEVEL_DEFAULT,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+            None,
+        );
         if let Err(e) = hr {
-            eprintln!("[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
+            eprintln!(
+                "[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}",
+                e.code().0 as u32
+            );
             CoUninitialize();
             return (System::name(), System::os_version(), System::os_version());
         }
 
-        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+        let locator: IWbemLocator = match CoCreateInstance(
+            &WbemLocator,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) {
             Ok(locator) => locator,
             Err(_) => {
                 CoUninitialize();
@@ -1345,8 +1591,17 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
             EOAC_NONE,
         );
 
-        let query = BSTR::from("SELECT Caption, Version, BuildNumber, OperatingSystemSKU FROM Win32_OperatingSystem");
-        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+        let query = BSTR::from(
+            "SELECT Caption, Version, BuildNumber, OperatingSystemSKU FROM Win32_OperatingSystem",
+        );
+        let enumerator: IEnumWbemClassObject = match unsafe {
+            services.ExecQuery(
+                &BSTR::from("WQL"),
+                &query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
+        } {
             Ok(enumerator) => enumerator,
             Err(_) => {
                 unsafe { std::mem::drop(services) };
@@ -1374,10 +1629,22 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
                 let mut build_var: VARIANT = VARIANT::default();
                 let mut sku_var: VARIANT = VARIANT::default();
 
-                let hr1 = unsafe { object.Get(&BSTR::from("Caption"), 0, &mut caption_var, None, None) };
-                let hr2 = unsafe { object.Get(&BSTR::from("Version"), 0, &mut version_var, None, None) };
-                let hr3 = unsafe { object.Get(&BSTR::from("BuildNumber"), 0, &mut build_var, None, None) };
-                let hr4 = unsafe { object.Get(&BSTR::from("OperatingSystemSKU"), 0, &mut sku_var, None, None) };
+                let hr1 =
+                    unsafe { object.Get(&BSTR::from("Caption"), 0, &mut caption_var, None, None) };
+                let hr2 =
+                    unsafe { object.Get(&BSTR::from("Version"), 0, &mut version_var, None, None) };
+                let hr3 = unsafe {
+                    object.Get(&BSTR::from("BuildNumber"), 0, &mut build_var, None, None)
+                };
+                let hr4 = unsafe {
+                    object.Get(
+                        &BSTR::from("OperatingSystemSKU"),
+                        0,
+                        &mut sku_var,
+                        None,
+                        None,
+                    )
+                };
 
                 if hr1.is_ok() && hr2.is_ok() && hr3.is_ok() {
                     let caption = variant_to_string(&caption_var);
@@ -1443,7 +1710,8 @@ fn sku_to_edition(sku: u32) -> String {
         72 => "Windows 11 SE",
         73 => "Windows 11 SE N",
         _ => "Windows",
-    }.to_string()
+    }
+    .to_string()
 }
 
 #[cfg(target_os = "windows")]
@@ -1463,22 +1731,48 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-            eprintln!("[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}", hr.0 as u32);
-            return fallback_storage_info();
+        if let Err(e) = hr {
+            let code = e.code().0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
+                eprintln!(
+                    "[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}",
+                    code
+                );
+                return fallback_storage_info();
+            }
         }
 
-        let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
+        let hr = CoInitializeSecurity(
+            None,
+            -1,
+            None,
+            None,
+            RPC_C_AUTHN_LEVEL_DEFAULT,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+            None,
+        );
         if let Err(e) = hr {
-            eprintln!("[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
+            eprintln!(
+                "[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}",
+                e.code().0 as u32
+            );
             CoUninitialize();
             return fallback_storage_info();
         }
 
-        let locator: IWbemLocator = match CoCreateInstance(&WbemLocator, None::<&windows::core::IUnknown>, CLSCTX_INPROC_SERVER) {
+        let locator: IWbemLocator = match CoCreateInstance(
+            &WbemLocator,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) {
             Ok(locator) => locator,
             Err(e) => {
-                eprintln!("[AuraOS] WMI Storage: CoCreateInstance WbemLocator failed: {:?}", e);
+                eprintln!(
+                    "[AuraOS] WMI Storage: CoCreateInstance WbemLocator failed: {:?}",
+                    e
+                );
                 CoUninitialize();
                 return fallback_storage_info();
             }
@@ -1511,11 +1805,23 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
             EOAC_NONE,
         );
 
-        let query = BSTR::from("SELECT DeviceID, Model, Size, MediaType, InterfaceType FROM Win32_DiskDrive");
-        let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+        let query = BSTR::from(
+            "SELECT DeviceID, Model, Size, MediaType, InterfaceType FROM Win32_DiskDrive",
+        );
+        let enumerator: IEnumWbemClassObject = match unsafe {
+            services.ExecQuery(
+                &BSTR::from("WQL"),
+                &query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
+        } {
             Ok(enumerator) => enumerator,
             Err(e) => {
-                eprintln!("[AuraOS] WMI Storage: ExecQuery Win32_DiskDrive failed: {:?}", e);
+                eprintln!(
+                    "[AuraOS] WMI Storage: ExecQuery Win32_DiskDrive failed: {:?}",
+                    e
+                );
                 unsafe { std::mem::drop(services) };
                 unsafe { std::mem::drop(locator) };
                 CoUninitialize();
@@ -1540,26 +1846,67 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
                 let mut media_type_var: VARIANT = VARIANT::default();
                 let mut interface_var: VARIANT = VARIANT::default();
 
-                let hr1 = unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
-                let hr2 = unsafe { object.Get(&BSTR::from("Model"), 0, &mut model_var, None, None) };
+                let hr1 = unsafe {
+                    object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None)
+                };
+                let hr2 =
+                    unsafe { object.Get(&BSTR::from("Model"), 0, &mut model_var, None, None) };
                 let hr3 = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
-                let hr4 = unsafe { object.Get(&BSTR::from("MediaType"), 0, &mut media_type_var, None, None) };
-                let hr5 = unsafe { object.Get(&BSTR::from("InterfaceType"), 0, &mut interface_var, None, None) };
+                let hr4 = unsafe {
+                    object.Get(&BSTR::from("MediaType"), 0, &mut media_type_var, None, None)
+                };
+                let hr5 = unsafe {
+                    object.Get(
+                        &BSTR::from("InterfaceType"),
+                        0,
+                        &mut interface_var,
+                        None,
+                        None,
+                    )
+                };
 
-                let device_id = if hr1.is_ok() { variant_to_string(&device_id_var) } else { String::new() };
-                let model = if hr2.is_ok() { Some(variant_to_string(&model_var)) } else { None };
-                let size = if hr3.is_ok() { variant_to_u64(&size_var) } else { 0 };
-                let media_type = if hr4.is_ok() { variant_to_string(&media_type_var) } else { String::new() };
-                let interface_type = if hr5.is_ok() { variant_to_string(&interface_var) } else { String::new() };
+                let device_id = if hr1.is_ok() {
+                    variant_to_string(&device_id_var)
+                } else {
+                    String::new()
+                };
+                let model = if hr2.is_ok() {
+                    Some(variant_to_string(&model_var))
+                } else {
+                    None
+                };
+                let size = if hr3.is_ok() {
+                    variant_to_u64(&size_var)
+                } else {
+                    0
+                };
+                let media_type = if hr4.is_ok() {
+                    variant_to_string(&media_type_var)
+                } else {
+                    String::new()
+                };
+                let interface_type = if hr5.is_ok() {
+                    variant_to_string(&interface_var)
+                } else {
+                    String::new()
+                };
 
                 if !device_id.is_empty() && size > 0 {
                     let partitions = get_windows_partitions_for_disk(&services, &device_id);
 
-                    let disk_type = if media_type.to_lowercase().contains("removable") || interface_type.to_lowercase().contains("usb") {
+                    let disk_type = if media_type.to_lowercase().contains("removable")
+                        || interface_type.to_lowercase().contains("usb")
+                    {
                         DiskType::Removable
-                    } else if media_type.to_lowercase().contains("ssd") || model.as_ref().map_or(false, |m| m.to_lowercase().contains("ssd")) {
+                    } else if media_type.to_lowercase().contains("ssd")
+                        || model
+                            .as_ref()
+                            .map_or(false, |m| m.to_lowercase().contains("ssd"))
+                    {
                         DiskType::Ssd
-                    } else if media_type.to_lowercase().contains("hdd") || media_type.to_lowercase().contains("fixed") {
+                    } else if media_type.to_lowercase().contains("hdd")
+                        || media_type.to_lowercase().contains("fixed")
+                    {
                         DiskType::Hdd
                     } else {
                         DiskType::Unknown
@@ -1582,7 +1929,10 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
         std::mem::drop(locator);
         CoUninitialize();
 
-        eprintln!("[AuraOS] WMI Storage: {} physical disk(s) found", physical_disks.len());
+        eprintln!(
+            "[AuraOS] WMI Storage: {} physical disk(s) found",
+            physical_disks.len()
+        );
 
         if physical_disks.is_empty() {
             fallback_storage_info()
@@ -1597,27 +1947,27 @@ fn variant_to_u64(variant: &VARIANT) -> u64 {
     // WMI can return numeric properties as various VARIANT types. Try each in turn.
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
-        if vt == VT_I4 {
+        if vt.0 == VT_I4.0 {
             variant.Anonymous.Anonymous.Anonymous.lVal as u64
-        } else if vt == VT_UI4 {
+        } else if vt.0 == VT_UI4.0 {
             variant.Anonymous.Anonymous.Anonymous.ulVal as u64
-        } else if vt == VT_I8 {
+        } else if vt.0 == VT_I8.0 {
             let val = variant.Anonymous.Anonymous.Anonymous.llVal;
             if val < 0 {
                 return 0;
             }
             val as u64
-        } else if vt == VT_UI8 {
+        } else if vt.0 == VT_UI8.0 {
             variant.Anonymous.Anonymous.Anonymous.ullVal
-        } else if vt == VT_R4 {
+        } else if vt.0 == VT_R4.0 {
             variant.Anonymous.Anonymous.Anonymous.fltVal as u64
-        } else if vt == VT_R8 {
+        } else if vt.0 == VT_R8.0 {
             variant.Anonymous.Anonymous.Anonymous.dblVal as u64
-        } else if vt == VT_UI1 {
+        } else if vt.0 == VT_UI1.0 {
             variant.Anonymous.Anonymous.Anonymous.bVal as u64
-        } else if vt == VT_I2 {
+        } else if vt.0 == VT_I2.0 {
             variant.Anonymous.Anonymous.Anonymous.iVal as u64
-        } else if vt == VT_UI2 {
+        } else if vt.0 == VT_UI2.0 {
             variant.Anonymous.Anonymous.Anonymous.uiVal as u64
         } else {
             0
@@ -1626,19 +1976,35 @@ fn variant_to_u64(variant: &VARIANT) -> u64 {
 }
 
 #[cfg(target_os = "windows")]
-fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &str) -> Vec<PartitionInfo> {
+fn get_windows_partitions_for_disk(
+    services: &IWbemServices,
+    disk_device_id: &str,
+) -> Vec<PartitionInfo> {
     use windows::core::BSTR;
-    use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
+    use windows::Win32::System::Wmi::{
+        IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY,
+        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    };
 
     let mut partitions = Vec::new();
 
     let query_str = format!("ASSOCIATORS OF {{Win32_DiskDrive.DeviceID=\"{}\"}} WHERE AssocClass=Win32_DiskDriveToDiskPartition", disk_device_id.replace("\\", "\\\\"));
     let query = BSTR::from(&query_str);
 
-    let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+    let enumerator: IEnumWbemClassObject = match unsafe {
+        services.ExecQuery(
+            &BSTR::from("WQL"),
+            &query,
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None::<&IWbemContext>,
+        )
+    } {
         Ok(enumerator) => enumerator,
         Err(e) => {
-            eprintln!("[AuraOS] WMI Storage: partition query failed for {}: {:?}", disk_device_id, e);
+            eprintln!(
+                "[AuraOS] WMI Storage: partition query failed for {}: {:?}",
+                disk_device_id, e
+            );
             return partitions;
         }
     };
@@ -1660,9 +2026,21 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
             let hr2 = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
             let hr3 = unsafe { object.Get(&BSTR::from("Type"), 0, &mut type_var, None, None) };
 
-            let name = if hr1.is_ok() { variant_to_string(&name_var) } else { String::new() };
-            let size = if hr2.is_ok() { variant_to_u64(&size_var) } else { 0 };
-            let part_type = if hr3.is_ok() { variant_to_string(&type_var) } else { String::new() };
+            let name = if hr1.is_ok() {
+                variant_to_string(&name_var)
+            } else {
+                String::new()
+            };
+            let size = if hr2.is_ok() {
+                variant_to_u64(&size_var)
+            } else {
+                0
+            };
+            let part_type = if hr3.is_ok() {
+                variant_to_string(&type_var)
+            } else {
+                String::new()
+            };
 
             if !name.is_empty() && size > 0 {
                 let mount_point = get_windows_mount_point_for_partition(services, &name);
@@ -1672,7 +2050,11 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
                     total_bytes: Some(size),
                     available_bytes: None,
                     used_bytes: None,
-                    file_system: if part_type.is_empty() { None } else { Some(part_type) },
+                    file_system: if part_type.is_empty() {
+                        None
+                    } else {
+                        Some(part_type)
+                    },
                 });
                 partition_count += 1;
             }
@@ -1680,22 +2062,41 @@ fn get_windows_partitions_for_disk(services: &IWbemServices, disk_device_id: &st
     }
 
     std::mem::drop(enumerator);
-    eprintln!("[AuraOS] WMI Storage: {} partition(s) found for disk {}", partition_count, disk_device_id);
+    eprintln!(
+        "[AuraOS] WMI Storage: {} partition(s) found for disk {}",
+        partition_count, disk_device_id
+    );
     partitions
 }
 
 #[cfg(target_os = "windows")]
-fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_device_id: &str) -> Option<String> {
+fn get_windows_mount_point_for_partition(
+    services: &IWbemServices,
+    partition_device_id: &str,
+) -> Option<String> {
     use windows::core::BSTR;
-    use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
+    use windows::Win32::System::Wmi::{
+        IEnumWbemClassObject, IWbemClassObject, IWbemContext, WBEM_FLAG_FORWARD_ONLY,
+        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    };
 
     let query_str = format!("ASSOCIATORS OF {{Win32_LogicalDiskToPartition.DeviceID=\"{}\"}} WHERE AssocClass=Win32_LogicalDiskToPartition", partition_device_id.replace("\\", "\\\\"));
     let query = BSTR::from(&query_str);
 
-    let enumerator: IEnumWbemClassObject = match unsafe { services.ExecQuery(&BSTR::from("WQL"), &query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>) } {
+    let enumerator: IEnumWbemClassObject = match unsafe {
+        services.ExecQuery(
+            &BSTR::from("WQL"),
+            &query,
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None::<&IWbemContext>,
+        )
+    } {
         Ok(enumerator) => enumerator,
         Err(e) => {
-            eprintln!("[AuraOS] WMI Storage: mount point query failed for {}: {:?}", partition_device_id, e);
+            eprintln!(
+                "[AuraOS] WMI Storage: mount point query failed for {}: {:?}",
+                partition_device_id, e
+            );
             return None;
         }
     };
@@ -1710,8 +2111,13 @@ fn get_windows_mount_point_for_partition(services: &IWbemServices, partition_dev
         if let Some(object) = objects[0].as_mut() {
             let mut device_id_var: VARIANT = VARIANT::default();
 
-            let hr1 = unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
-            let device_id = if hr1.is_ok() { variant_to_string(&device_id_var) } else { String::new() };
+            let hr1 =
+                unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
+            let device_id = if hr1.is_ok() {
+                variant_to_string(&device_id_var)
+            } else {
+                String::new()
+            };
 
             if !device_id.is_empty() {
                 return Some(device_id);
@@ -1750,7 +2156,10 @@ mod tests {
 
     #[test]
     fn normalize_cpu_vendor_unknown() {
-        assert_eq!(normalize_cpu_vendor("UnknownVendor".to_string()), "UnknownVendor");
+        assert_eq!(
+            normalize_cpu_vendor("UnknownVendor".to_string()),
+            "UnknownVendor"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1761,7 +2170,10 @@ mod tests {
         assert!(result.is_some());
         let adapter = result.unwrap();
         assert_eq!(adapter.manufacturer, Some("Intel".to_string()));
-        assert_eq!(adapter.name, "Corporation Core Processor Integrated Graphics Controller");
+        assert_eq!(
+            adapter.name,
+            "Corporation Core Processor Integrated Graphics Controller"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1783,7 +2195,10 @@ mod tests {
         assert!(result.is_some());
         let adapter = result.unwrap();
         assert_eq!(adapter.manufacturer, Some("Advanced".to_string()));
-        assert_eq!(adapter.name, "Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT/6900 XT]");
+        assert_eq!(
+            adapter.name,
+            "Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT/6900 XT]"
+        );
     }
 
     #[test]
@@ -1803,27 +2218,42 @@ mod tests {
 
     #[test]
     fn determine_disk_type_nvme() {
-        assert_eq!(determine_disk_type("nvme0n1", &Some("nvme".to_string()), None, &None), DiskType::Nvme);
+        assert_eq!(
+            determine_disk_type("nvme0n1", &Some("nvme".to_string()), None, &None),
+            DiskType::Nvme
+        );
     }
 
     #[test]
     fn determine_disk_type_usb() {
-        assert_eq!(determine_disk_type("sdb", &Some("usb".to_string()), None, &None), DiskType::Removable);
+        assert_eq!(
+            determine_disk_type("sdb", &Some("usb".to_string()), None, &None),
+            DiskType::Removable
+        );
     }
 
     #[test]
     fn determine_disk_type_optical() {
-        assert_eq!(determine_disk_type("sr0", &Some("sata".to_string()), None, &None), DiskType::Optical);
+        assert_eq!(
+            determine_disk_type("sr0", &Some("sata".to_string()), None, &None),
+            DiskType::Optical
+        );
     }
 
     #[test]
     fn determine_disk_type_rotational_hdd() {
-        assert_eq!(determine_disk_type("sda", &Some("sata".to_string()), Some(1), &None), DiskType::Hdd);
+        assert_eq!(
+            determine_disk_type("sda", &Some("sata".to_string()), Some(1), &None),
+            DiskType::Hdd
+        );
     }
 
     #[test]
     fn determine_disk_type_rotational_ssd() {
-        assert_eq!(determine_disk_type("sda", &Some("sata".to_string()), Some(0), &None), DiskType::Ssd);
+        assert_eq!(
+            determine_disk_type("sda", &Some("sata".to_string()), Some(0), &None),
+            DiskType::Ssd
+        );
     }
 
     #[cfg(target_os = "windows")]
