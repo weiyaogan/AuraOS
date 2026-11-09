@@ -921,9 +921,9 @@ fn get_windows_cpu_info(
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = hr {
-            let code = e.code().0 as u32;
-            if code != RPC_E_CHANGED_MODE.0 as u32 {
+        if hr < 0 {
+            let code = hr as u32;
+            if code != RPC_E_CHANGED_MODE as u32 {
                 eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", code);
                 return Err("Failed to initialize COM".into());
             }
@@ -940,10 +940,11 @@ fn get_windows_cpu_info(
             EOAC_NONE,
             None,
         );
-        if let Err(e) = hr {
+        if hr < 0 {
+            let code = hr as u32;
             eprintln!(
                 "[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}",
-                e.code().0 as u32
+                code
             );
             CoUninitialize();
             return Err("Failed to initialize security".into());
@@ -1091,6 +1092,7 @@ fn get_windows_cpu_info(
 
 #[cfg(target_os = "windows")]
 fn variant_to_string(variant: &VARIANT) -> String {
+    use windows::Win32::System::Variant::*;
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
         if vt.0 == VT_BSTR.0 {
@@ -1119,9 +1121,9 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = hr {
-            let code = e.code().0 as u32;
-            if code != RPC_E_CHANGED_MODE.0 as u32 {
+        if hr < 0 {
+            let code = hr as u32;
+            if code != RPC_E_CHANGED_MODE as u32 {
                 eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", code);
                 return (None, None, Vec::new());
             }
@@ -1138,10 +1140,11 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
             EOAC_NONE,
             None,
         );
-        if let Err(e) = hr {
+        if hr < 0 {
+            let code = hr as u32;
             eprintln!(
                 "[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}",
-                e.code().0 as u32
+                code
             );
             CoUninitialize();
             return (None, None, Vec::new());
@@ -1275,9 +1278,9 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = hr {
-            let code = e.code().0 as u32;
-            if code != RPC_E_CHANGED_MODE.0 as u32 {
+        if hr < 0 {
+            let code = hr as u32;
+            if code != RPC_E_CHANGED_MODE as u32 {
                 eprintln!(
                     "[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}",
                     code
@@ -1297,10 +1300,11 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
             EOAC_NONE,
             None,
         );
-        if let Err(e) = hr {
+        if hr < 0 {
+            let code = hr as u32;
             eprintln!(
                 "[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}",
-                e.code().0 as u32
+                code
             );
             CoUninitialize();
             return (None, None);
@@ -1488,6 +1492,7 @@ fn variant_to_u32(variant: &VARIANT) -> u32 {
     // WMI can return numeric properties as various VARIANT types (VT_I4, VT_UI4,
     // VT_R8, VT_UI1, VT_I2, VT_UI2, etc.). Try each in turn to robustly extract
     // a u32 value regardless of the underlying VARIANT type.
+    use windows::Win32::System::Variant::*;
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
         if vt.0 == VT_I4.0 {
@@ -1525,9 +1530,9 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = hr {
-            let code = e.code().0 as u32;
-            if code != RPC_E_CHANGED_MODE.0 as u32 {
+        if hr < 0 {
+            let code = hr as u32;
+            if code != RPC_E_CHANGED_MODE as u32 {
                 eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", code);
                 return (System::name(), System::os_version(), System::os_version());
             }
@@ -1544,10 +1549,11 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
             EOAC_NONE,
             None,
         );
-        if let Err(e) = hr {
+        if hr < 0 {
+            let code = hr as u32;
             eprintln!(
                 "[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}",
-                e.code().0 as u32
+                code
             );
             CoUninitialize();
             return (System::name(), System::os_version(), System::os_version());
@@ -1731,9 +1737,9 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = hr {
-            let code = e.code().0 as u32;
-            if code != RPC_E_CHANGED_MODE.0 as u32 {
+        if hr < 0 {
+            let code = hr as u32;
+            if code != RPC_E_CHANGED_MODE as u32 {
                 eprintln!(
                     "[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}",
                     code
@@ -1753,10 +1759,11 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
             EOAC_NONE,
             None,
         );
-        if let Err(e) = hr {
+        if hr < 0 {
+            let code = hr as u32;
             eprintln!(
                 "[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}",
-                e.code().0 as u32
+                code
             );
             CoUninitialize();
             return fallback_storage_info();
@@ -1945,6 +1952,7 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 #[cfg(target_os = "windows")]
 fn variant_to_u64(variant: &VARIANT) -> u64 {
     // WMI can return numeric properties as various VARIANT types. Try each in turn.
+    use windows::Win32::System::Variant::*;
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
         if vt.0 == VT_I4.0 {
