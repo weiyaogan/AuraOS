@@ -1,6 +1,6 @@
 import { PageTransition } from '../components/PageTransition';
 import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
 import {
@@ -101,6 +101,14 @@ export function SettingsPage() {
   const [statusMessage, setStatusMessage] = useState('');
   const [resetConfirm, setResetConfirm] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearStatusTimeout = useCallback(() => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+  }, []);
 
   const handleChange = useCallback((key: string, value: any) => {
     setSettings(prev => ({ ...prev, [key]: value }));
@@ -110,6 +118,7 @@ export function SettingsPage() {
   }, []);
 
   const handleSave = useCallback(() => {
+    clearStatusTimeout();
     setSaveStatus('saving');
     const success = saveSettings(settings);
     if (success) {
@@ -120,8 +129,8 @@ export function SettingsPage() {
       setSaveStatus('error');
       setStatusMessage('Failed to save settings.');
     }
-    setTimeout(() => setSaveStatus('idle'), 3000);
-  }, [settings]);
+    saveTimeoutRef.current = setTimeout(() => setSaveStatus('idle'), 3000);
+  }, [settings, clearStatusTimeout]);
 
   const handleReset = () => {
     let cleared = true;
@@ -139,8 +148,17 @@ export function SettingsPage() {
       setSaveStatus('error');
       setStatusMessage('Settings reset for this session, but saved settings could not be cleared.');
     }
-    setTimeout(() => setSaveStatus('idle'), 3000);
+    clearStatusTimeout();
+    saveTimeoutRef.current = setTimeout(() => setSaveStatus('idle'), 3000);
   };
+
+  useEffect(() => {
+    return () => {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+      }
+    };
+  }, []);
 
   const isSaveDisabled = saveStatus === 'saving' || (!hasUnsavedChanges && saveStatus !== 'error');
 
