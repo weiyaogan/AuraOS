@@ -84,8 +84,17 @@ export function ComputerPage() {
     setError(null);
     try {
       const info = await invoke<SystemInfo>('get_system_info');
+      console.log('[ComputerPage] System info received from backend:', {
+        os: info.os,
+        processor: info.processor,
+        memory: info.memory,
+        graphics: info.graphics,
+        storageCount: info.storage.length,
+        display: info.display,
+      });
       setSystemInfo(info);
-    } catch {
+    } catch (error) {
+      console.error('[ComputerPage] Failed to load system info:', error);
       setError('AuraOS could not collect system information. Please try again.');
     } finally {
       setIsLoading(false);
