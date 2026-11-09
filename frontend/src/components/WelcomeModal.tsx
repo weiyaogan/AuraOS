@@ -84,19 +84,19 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
 
   // Focus management
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => {
-        if (currentStep === 0) {
-          nextBtnRef.current?.focus();
-        } else if (currentStep === 1) {
-          nameInputRef.current?.focus();
-        } else if (currentStep === FEATURES.length + 2) {
-          completeBtnRef.current?.focus();
-        } else {
-          nextBtnRef.current?.focus();
-        }
-      }, 100);
-    }
+    if (!isOpen) return;
+    const timer = setTimeout(() => {
+      if (currentStep === 0) {
+        nextBtnRef.current?.focus();
+      } else if (currentStep === 1) {
+        nameInputRef.current?.focus();
+      } else if (currentStep === FEATURES.length + 2) {
+        completeBtnRef.current?.focus();
+      } else {
+        nextBtnRef.current?.focus();
+      }
+    }, 100);
+    return () => clearTimeout(timer);
   }, [isOpen, currentStep]);
 
   // Handle keyboard navigation
@@ -187,7 +187,24 @@ export function WelcomeModal({ isOpen, onClose, onComplete }: WelcomeModalProps)
             {isWelcomeStep && (
               <div className="text-center">
                 <div className="w-20 h-20 rounded-2xl bg-[#496957]/10 flex items-center justify-center mx-auto mb-6">
-                  <div className="w-10 h-10 text-[#496957] font-bold text-[24px] font-sans">A</div>
+                  <svg
+                    width={40}
+                    height={40}
+                    viewBox="0 0 100 100"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                    className="filter drop-shadow-[0_0_8px_rgba(73,105,87,0.3)]"
+                  >
+                    <rect x="6" y="6" width="88" height="88" rx="12" fill="#263a32" />
+                    <path
+                      d="M23 76 L46 27 Q50 18 55 27 L78 76 M37 62 Q50 55 64 62"
+                      stroke="#d6e4d8"
+                      strokeWidth="5.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </div>
                 <h1 id="welcome-title" className="text-2xl font-semibold text-[#2e4037] mb-3">Welcome to AuraOS</h1>
                 <p className="text-lg text-[#7d8d87] mb-6 max-w-md mx-auto">

@@ -29,11 +29,13 @@ function AppContent() {
   }, []);
 
   const handleWelcomeComplete = () => {
+    console.log('[App] Welcome completed, transitioning to main interface');
     markWelcomeCompleted();
     setShowWelcome(false);
   };
 
   const handleWelcomeSkip = () => {
+    console.log('[App] Welcome skipped, transitioning to main interface');
     markWelcomeCompleted();
     setShowWelcome(false);
   };
@@ -53,56 +55,66 @@ function AppContent() {
         onClose={handleWelcomeSkip}
         onComplete={handleWelcomeComplete}
       />
-      <div className="desktop" role="application" aria-label="AuraOS Desktop Interface">
-        <Sidebar isCollapsed={sidebarCollapsed} onToggleCollapse={setSidebarCollapsed} />
-        <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="flex-1 relative min-h-0 overflow-hidden">
-            {/* All pages are mounted persistently; only the active one is visible */}
-            <div className={`absolute inset-0 ${currentPage === 'home' ? 'block' : 'hidden'}`}>
-              <PageTransition isActive={currentPage === 'home'} className="h-full">
-                <ErrorBoundary>
-                  <HomePage />
-                </ErrorBoundary>
-              </PageTransition>
+      <ErrorBoundary
+        onError={(error, errorInfo) => {
+          console.error(
+            '[App] Uncaught error in main application UI:',
+            error,
+            errorInfo?.componentStack || 'No stack trace available',
+          );
+        }}
+      >
+        <div className="desktop" role="application" aria-label="AuraOS Desktop Interface">
+          <Sidebar isCollapsed={sidebarCollapsed} onToggleCollapse={setSidebarCollapsed} />
+          <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            <div className="flex-1 relative min-h-0 overflow-hidden">
+              {/* All pages are mounted persistently; only the active one is visible */}
+              <div className={`absolute inset-0 ${currentPage === 'home' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'home'} className="h-full">
+                  <ErrorBoundary>
+                    <HomePage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'chat' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'chat'} className="h-full">
+                  <ErrorBoundary>
+                    <ChatPage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'computer' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'computer'} className="h-full">
+                  <ErrorBoundary>
+                    <ComputerPage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'files' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'files'} className="h-full">
+                  <ErrorBoundary>
+                    <FilesPage isActive={currentPage === 'files'} />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'tasks' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'tasks'} className="h-full">
+                  <ErrorBoundary>
+                    <TasksPage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'settings' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'settings'} className="h-full">
+                  <ErrorBoundary>
+                    <SettingsPage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
             </div>
-            <div className={`absolute inset-0 ${currentPage === 'chat' ? 'block' : 'hidden'}`}>
-              <PageTransition isActive={currentPage === 'chat'} className="h-full">
-                <ErrorBoundary>
-                  <ChatPage />
-                </ErrorBoundary>
-              </PageTransition>
-            </div>
-            <div className={`absolute inset-0 ${currentPage === 'computer' ? 'block' : 'hidden'}`}>
-              <PageTransition isActive={currentPage === 'computer'} className="h-full">
-                <ErrorBoundary>
-                  <ComputerPage />
-                </ErrorBoundary>
-              </PageTransition>
-            </div>
-            <div className={`absolute inset-0 ${currentPage === 'files' ? 'block' : 'hidden'}`}>
-              <PageTransition isActive={currentPage === 'files'} className="h-full">
-                <ErrorBoundary>
-                  <FilesPage isActive={currentPage === 'files'} />
-                </ErrorBoundary>
-              </PageTransition>
-            </div>
-            <div className={`absolute inset-0 ${currentPage === 'tasks' ? 'block' : 'hidden'}`}>
-              <PageTransition isActive={currentPage === 'tasks'} className="h-full">
-                <ErrorBoundary>
-                  <TasksPage />
-                </ErrorBoundary>
-              </PageTransition>
-            </div>
-            <div className={`absolute inset-0 ${currentPage === 'settings' ? 'block' : 'hidden'}`}>
-              <PageTransition isActive={currentPage === 'settings'} className="h-full">
-                <ErrorBoundary>
-                  <SettingsPage />
-                </ErrorBoundary>
-              </PageTransition>
-            </div>
-          </div>
-        </main>
-      </div>
+          </main>
+        </div>
+      </ErrorBoundary>
     </>
   );
 }
