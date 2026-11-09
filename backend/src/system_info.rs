@@ -859,8 +859,8 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
-        if hr.is_err() {
-            eprintln!("[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}", hr.0 as u32);
+        if let Err(e) = hr {
+            eprintln!("[AuraOS] WMI CPU: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
             CoUninitialize();
             return Err("Failed to initialize security".into());
         }
@@ -972,20 +972,19 @@ fn get_windows_cpu_info() -> Result<(String, String, Option<u64>, Option<u64>), 
 fn variant_to_string(variant: &VARIANT) -> String {
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
-        match vt {
-            VT_BSTR => {
-                let ptr = variant.Anonymous.bstrVal;
-                if ptr.is_null() {
-                    return String::new();
-                }
-                let mut len = 0usize;
-                while *ptr.add(len * 2) != 0 || *ptr.add(len * 2 + 1) != 0 {
-                    len += 1;
-                }
-                let utf16: Vec<u16> = std::slice::from_raw_parts(ptr, len).to_vec();
-                String::from_utf16_lossy(&utf16)
+        if vt == VT_BSTR {
+            let ptr = variant.Anonymous.Anonymous.Anonymous.bstrVal;
+            if ptr.is_null() {
+                return String::new();
             }
-            _ => String::new(),
+            let mut len = 0usize;
+            while *ptr.add(len * 2) != 0 || *ptr.add(len * 2 + 1) != 0 {
+                len += 1;
+            }
+            let utf16: Vec<u16> = std::slice::from_raw_parts(ptr, len).to_vec();
+            String::from_utf16_lossy(&utf16)
+        } else {
+            String::new()
         }
     }
 }
@@ -1007,8 +1006,8 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
-        if hr.is_err() {
-            eprintln!("[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}", hr.0 as u32);
+        if let Err(e) = hr {
+            eprintln!("[AuraOS] WMI GPU: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
             CoUninitialize();
             return (None, None, Vec::new());
         }
@@ -1129,8 +1128,8 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
-        if hr.is_err() {
-            eprintln!("[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}", hr.0 as u32);
+        if let Err(e) = hr {
+            eprintln!("[AuraOS] WMI Display: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
             CoUninitialize();
             return (None, None);
         }
@@ -1265,17 +1264,26 @@ fn variant_to_u32(variant: &VARIANT) -> u32 {
     // a u32 value regardless of the underlying VARIANT type.
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
-        match vt {
-            VT_I4 => variant.Anonymous.Anonymous.Anonymous.lVal as u32,
-            VT_UI4 => variant.Anonymous.Anonymous.Anonymous.ulVal,
-            VT_I8 => variant.Anonymous.Anonymous.Anonymous.llVal as u32,
-            VT_UI8 => variant.Anonymous.Anonymous.Anonymous.ullVal as u32,
-            VT_R4 => variant.Anonymous.Anonymous.Anonymous.fltVal as u32,
-            VT_R8 => variant.Anonymous.Anonymous.Anonymous.dblVal as u32,
-            VT_UI1 => variant.Anonymous.Anonymous.Anonymous.bVal as u32,
-            VT_I2 => variant.Anonymous.Anonymous.Anonymous.iVal as u32,
-            VT_UI2 => variant.Anonymous.Anonymous.Anonymous.uiVal as u32,
-            _ => 0,
+        if vt == VT_I4 {
+            variant.Anonymous.Anonymous.Anonymous.lVal as u32
+        } else if vt == VT_UI4 {
+            variant.Anonymous.Anonymous.Anonymous.ulVal
+        } else if vt == VT_I8 {
+            variant.Anonymous.Anonymous.Anonymous.llVal as u32
+        } else if vt == VT_UI8 {
+            variant.Anonymous.Anonymous.Anonymous.ullVal as u32
+        } else if vt == VT_R4 {
+            variant.Anonymous.Anonymous.Anonymous.fltVal as u32
+        } else if vt == VT_R8 {
+            variant.Anonymous.Anonymous.Anonymous.dblVal as u32
+        } else if vt == VT_UI1 {
+            variant.Anonymous.Anonymous.Anonymous.bVal as u32
+        } else if vt == VT_I2 {
+            variant.Anonymous.Anonymous.Anonymous.iVal as u32
+        } else if vt == VT_UI2 {
+            variant.Anonymous.Anonymous.Anonymous.uiVal as u32
+        } else {
+            0
         }
     }
 }
@@ -1297,8 +1305,8 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
-        if hr.is_err() {
-            eprintln!("[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}", hr.0 as u32);
+        if let Err(e) = hr {
+            eprintln!("[AuraOS] WMI OS: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
             CoUninitialize();
             return (System::name(), System::os_version(), System::os_version());
         }
@@ -1461,8 +1469,8 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
         }
 
         let hr = CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None);
-        if hr.is_err() {
-            eprintln!("[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}", hr.0 as u32);
+        if let Err(e) = hr {
+            eprintln!("[AuraOS] WMI Storage: CoInitializeSecurity failed: 0x{:08X}", e.code().0 as u32);
             CoUninitialize();
             return fallback_storage_info();
         }
@@ -1589,17 +1597,30 @@ fn variant_to_u64(variant: &VARIANT) -> u64 {
     // WMI can return numeric properties as various VARIANT types. Try each in turn.
     unsafe {
         let vt = variant.Anonymous.Anonymous.vt;
-        match vt {
-            VT_I4 => variant.Anonymous.Anonymous.Anonymous.lVal as u64,
-            VT_UI4 => variant.Anonymous.Anonymous.Anonymous.ulVal as u64,
-            VT_I8 => variant.Anonymous.Anonymous.Anonymous.llVal,
-            VT_UI8 => variant.Anonymous.Anonymous.Anonymous.ullVal,
-            VT_R4 => variant.Anonymous.Anonymous.Anonymous.fltVal as u64,
-            VT_R8 => variant.Anonymous.Anonymous.Anonymous.dblVal as u64,
-            VT_UI1 => variant.Anonymous.Anonymous.Anonymous.bVal as u64,
-            VT_I2 => variant.Anonymous.Anonymous.Anonymous.iVal as u64,
-            VT_UI2 => variant.Anonymous.Anonymous.Anonymous.uiVal as u64,
-            _ => 0,
+        if vt == VT_I4 {
+            variant.Anonymous.Anonymous.Anonymous.lVal as u64
+        } else if vt == VT_UI4 {
+            variant.Anonymous.Anonymous.Anonymous.ulVal as u64
+        } else if vt == VT_I8 {
+            let val = variant.Anonymous.Anonymous.Anonymous.llVal;
+            if val < 0 {
+                return 0;
+            }
+            val as u64
+        } else if vt == VT_UI8 {
+            variant.Anonymous.Anonymous.Anonymous.ullVal
+        } else if vt == VT_R4 {
+            variant.Anonymous.Anonymous.Anonymous.fltVal as u64
+        } else if vt == VT_R8 {
+            variant.Anonymous.Anonymous.Anonymous.dblVal as u64
+        } else if vt == VT_UI1 {
+            variant.Anonymous.Anonymous.Anonymous.bVal as u64
+        } else if vt == VT_I2 {
+            variant.Anonymous.Anonymous.Anonymous.iVal as u64
+        } else if vt == VT_UI2 {
+            variant.Anonymous.Anonymous.Anonymous.uiVal as u64
+        } else {
+            0
         }
     }
 }
