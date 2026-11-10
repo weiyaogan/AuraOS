@@ -1,7 +1,96 @@
-import { AlertCircle, CheckCircle2, Cpu, HardDrive, Loader2, MemoryStick, Wifi, Monitor, Thermometer, Activity, Settings, Play, Square, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cpu,
+  HardDrive,
+  Loader2,
+  MemoryStick,
+  Monitor,
+  Activity,
+  Settings,
+  Play,
+  Square,
+  RefreshCw,
+} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
+
+// ============================================================================
+// Types matching the Rust backend contract (camelCase)
+// ============================================================================
+
+type CollectionStatus = 'available' | 'partial' | 'unavailable';
+
+interface CpuInfo {
+  name: string | null;
+  manufacturer: string | null;
+  physicalCores: number | null;
+  logicalProcessors: number | null;
+  maxClockSpeedMhz: number | null;
+  currentClockSpeedMhz: number | null;
+  status: CollectionStatus;
+  error: string | null;
+}
+
+interface GpuInfo {
+  name: string;
+  manufacturer: string | null;
+  dedicatedMemoryBytes: number | null;
+  driverVersion: string | null;
+  driverDate: string | null;
+  resolution: string | null;
+  status: CollectionStatus;
+  error: string | null;
+}
+
+interface DisplayInfo {
+  name: string | null;
+  width: number | null;
+  height: number | null;
+  refreshRateHz: number | null;
+  orientation: string | null;
+}
+
+interface OsInfo {
+  name: string | null;
+  version: string | null;
+  build: string | null;
+  architecture: string | null;
+  installDate: string | null;
+  lastBootTime: string | null;
+  kernelVersion: string | null;
+  hostname: string | null;
+  status: CollectionStatus;
+  error: string | null;
+}
+
+interface StorageInfo {
+  drive: string;
+  volumeName: string | null;
+  fileSystem: string | null;
+  totalBytes: number | null;
+  usedBytes: number | null;
+  freeBytes: number | null;
+  status: CollectionStatus;
+  error: string | null;
+}
+
+interface MemoryInfo {
+  totalBytes: number | null;
+  availableBytes: number | null;
+  usedBytes: number | null;
+  usagePercent: number | null;
+}
+
+interface SystemInformation {
+  cpu: CpuInfo;
+  gpus: GpuInfo[];
+  displays: DisplayInfo[];
+  operatingSystem: OsInfo;
+  storage: StorageInfo[];
+  memory: MemoryInfo;
+}
 
 type CalculatorLaunchState =
   | { status: 'idle' }
@@ -14,95 +103,88 @@ function getLaunchErrorMessage(error: unknown) {
   return 'Unable to launch Calculator. Please try again.';
 }
 
-export interface PartitionInfo {
-  name: string;
-  mount_point: string | null;
-  total_bytes: number | null;
-  available_bytes: number | null;
-  used_bytes: number | null;
-  file_system: string | null;
+// ============================================================================
+// Formatting helpers
+// ============================================================================
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || bytes === 0) return 'Not available';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  return `${value.toFixed(1)} ${units[unitIndex]}`;
 }
 
-export interface PhysicalDiskInfo {
-  name: string;
-  total_bytes: number | null;
-  model: string | null;
-  transport: string | null;
-  partitions: PartitionInfo[];
-  disk_type: string;
+function formatFrequency(mhz: number | null | undefined): string {
+  if (mhz === null || mhz === undefined || mhz === 0) return 'Not available';
+  if (mhz >= 1000) return `${(mhz / 1000).toFixed(1)} GHz`;
+  return `${mhz} MHz`;
 }
 
-export interface GpuAdapter {
-  name: string;
-  manufacturer: string | null;
+function formatResolution(
+  width: number | null | undefined,
+  height: number | null | undefined
+): string {
+  if (width === null || width === undefined || height === null || height === undefined)
+    return 'Not available';
+  return `${width} × ${height}`;
 }
 
-export interface SystemInfo {
-  os: {
-    name: string | null;
-    version: string | null;
-    edition: string | null;
-    architecture: string | null;
-    kernel_version: string | null;
-    hostname: string | null;
-  };
-  processor: {
-    manufacturer: string | null;
-    model: string | null;
-    physical_cores: number | null;
-    logical_cores: number | null;
-    current_frequency_mhz: number | null;
-    max_frequency_mhz: number | null;
-  };
-  memory: {
-    total_bytes: number | null;
-    available_bytes: number | null;
-    used_bytes: number | null;
-    usage_percent: number | null;
-  };
-  graphics: {
-    name: string | null;
-    manufacturer: string | null;
-    adapters: GpuAdapter[];
-  };
-  storage: PhysicalDiskInfo[];
-  display: {
-    resolution: string | null;
-    connected_displays: number | null;
-  };
+function formatRefreshRate(hz: number | null | undefined): string {
+  if (hz === null || hz === undefined || hz === 0) return 'Not available';
+  return `${hz} Hz`;
 }
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value) return 'Not available';
+  return value;
+}
+
+function formatPercent(value: number | null | undefined): string {
+  if (value === null || value === undefined) return 'Not available';
+  return `${value.toFixed(0)}%`;
+}
+
+// ============================================================================
+// ComputerPage
+// ============================================================================
 
 export function ComputerPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources'>('overview');
-  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [systemInfo, setSystemInfo] = useState<SystemInformation | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshInProgress, setRefreshInProgress] = useState(false);
   const hasLoadedRef = useRef(false);
+  const refreshGenerationRef = useRef(0);
 
   const loadSystemInfo = async () => {
     setIsLoading(true);
     setError(null);
     try {
-      const info = await invoke<SystemInfo>('get_system_info');
-      console.log('[ComputerPage] System info received from backend:', {
-        os: info.os,
-        processor: info.processor,
-        memory: info.memory,
-        graphics: info.graphics,
-        storageCount: info.storage.length,
-        display: info.display,
-      });
+      const info = await invoke<SystemInformation>('get_system_info');
       setSystemInfo(info);
     } catch (error) {
       console.error('[ComputerPage] Failed to load system info:', error);
       setError('AuraOS could not collect system information. Please try again.');
     } finally {
       setIsLoading(false);
+      setRefreshInProgress(false);
     }
   };
 
   const refreshSystemInfo = async () => {
+    if (refreshInProgress) return;
+    setRefreshInProgress(true);
+    refreshGenerationRef.current += 1;
+    const generation = refreshGenerationRef.current;
     await loadSystemInfo();
+    // If a newer refresh started while this one was in flight, don't overwrite
+    if (generation !== refreshGenerationRef.current) return;
   };
 
   useEffect(() => {
@@ -116,143 +198,92 @@ export function ComputerPage() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
-        {/* Page Header */}
-        <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
-              <Monitor className="w-5 h-5 text-[#496957]" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="text-[16px] font-semibold text-[#2e4037]">Computer</h2>
-              <p className="text-[11px] text-[#829087]">System information and control</p>
-            </div>
+      {/* Page Header */}
+      <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
+            <Monitor className="w-5 h-5 text-[#496957]" aria-hidden="true" />
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void refreshSystemInfo()}
-              disabled={isLoading}
-              aria-label="Refresh"
-              title="Refresh system information"
-              className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#f5f6f2] transition-colors disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f6f2]"
-            >
-              <RefreshCw className={`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            </button>
-            <DisabledButton aria-label="Settings" title="System settings will be available in Phase 4">
-              <Settings className="w-5 h-5" aria-hidden="true" />
-            </DisabledButton>
+          <div>
+            <h2 className="text-[16px] font-semibold text-[#2e4037]">Computer</h2>
+            <p className="text-[11px] text-[#829087]">System information and control</p>
           </div>
         </div>
-
-        {/* Tab Navigation */}
-        <div className="flex border-b border-[#d7dfd6] bg-white px-[17px_16px] flex-shrink-0 overflow-x-auto">
-          {[
-            { id: 'overview' as const, label: 'Overview', icon: Monitor },
-            { id: 'apps' as const, label: 'Applications', icon: Square },
-            { id: 'terminal' as const, label: 'Terminal', icon: Cpu },
-            { id: 'resources' as const, label: 'Resources', icon: Activity },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as typeof activeTab)}
-              className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                activeTab === tab.id
-                  ? 'border-[#496957] text-[#496957]'
-                  : 'border-transparent text-[#7d8d82] hover:text-[#2e4037] hover:border-[#d7dfd6]'
-              }`}
-              aria-current={activeTab === tab.id ? 'page' : undefined}
-            >
-              <tab.icon className="w-4 h-4" aria-hidden="true" />
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void refreshSystemInfo()}
+            disabled={isLoading || refreshInProgress}
+            aria-label="Refresh"
+            title="Refresh system information"
+            className="p-2 rounded-lg text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#f5f6f2] transition-colors disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f6f2]"
+          >
+            <RefreshCw className={`w-5 h-5 ${(isLoading || refreshInProgress) ? 'animate-spin' : ''}`} aria-hidden="true" />
+          </button>
+          <DisabledButton aria-label="Settings" title="System settings will be available in Phase 4">
+            <Settings className="w-5 h-5" aria-hidden="true" />
+          </DisabledButton>
         </div>
+      </div>
 
-        {/* Tab Content */}
-        <div className="flex-1 min-h-0 overflow-hidden">
-          <div className="h-full flex flex-col">
-            <div className="flex-1 overflow-auto p-[17px_16px]">
-              {activeTab === 'overview' && (
-                <OverviewTab
-                  systemInfo={systemInfo}
-                  isLoading={isLoading}
-                  error={error}
-                  onRefresh={refreshSystemInfo}
-                />
-              )}
-              {activeTab === 'apps' && <AppsTab />}
-              {activeTab === 'terminal' && <TerminalTab />}
-              {activeTab === 'resources' && <ResourcesTab />}
-            </div>
+      {/* Tab Navigation */}
+      <div className="flex border-b border-[#d7dfd6] bg-white px-[17px_16px] flex-shrink-0 overflow-x-auto">
+        {[
+          { id: 'overview' as const, label: 'Overview', icon: Monitor },
+          { id: 'apps' as const, label: 'Applications', icon: Square },
+          { id: 'terminal' as const, label: 'Terminal', icon: Cpu },
+          { id: 'resources' as const, label: 'Resources', icon: Activity },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id as typeof activeTab)}
+            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === tab.id
+                ? 'border-[#496957] text-[#496957]'
+                : 'border-transparent text-[#7d8d82] hover:text-[#2e4037] hover:border-[#d7dfd6]'
+            }`}
+            aria-current={activeTab === tab.id ? 'page' : undefined}
+          >
+            <tab.icon className="w-4 h-4" aria-hidden="true" />
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab Content */}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        <div className="h-full flex flex-col">
+          <div className="flex-1 overflow-auto p-[17px_16px]">
+            {activeTab === 'overview' && (
+              <OverviewTab
+                systemInfo={systemInfo}
+                isLoading={isLoading}
+                error={error}
+              />
+            )}
+            {activeTab === 'apps' && <AppsTab />}
+            {activeTab === 'terminal' && <TerminalTab />}
+            {activeTab === 'resources' && <ResourcesTab />}
           </div>
         </div>
       </div>
+    </div>
   );
 }
+
+// ============================================================================
+// Overview Tab
+// ============================================================================
 
 function OverviewTab({
   systemInfo,
   isLoading,
   error,
-  onRefresh: _onRefresh,
 }: {
-  systemInfo: SystemInfo | null;
+  systemInfo: SystemInformation | null;
   isLoading: boolean;
   error: string | null;
-  onRefresh: () => Promise<void>;
 }) {
-  const os = systemInfo?.os;
-  const processor = systemInfo?.processor;
-  const memory = systemInfo?.memory;
-  const graphics = systemInfo?.graphics;
-  const storage = systemInfo?.storage ?? [];
-  const display = systemInfo?.display;
-
-  // Format bytes using binary units (GiB, MiB) with clear labels
-  const formatBytes = (bytes: number | null | undefined): string => {
-    if (bytes === null || bytes === undefined || bytes === 0) return '—';
-    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-    let value = bytes;
-    let unitIndex = 0;
-    while (value >= 1024 && unitIndex < units.length - 1) {
-      value /= 1024;
-      unitIndex += 1;
-    }
-    return `${value.toFixed(1)} ${units[unitIndex]}`;
-  };
-
-  // Also provide decimal GB for reference where useful
-  const formatBytesDecimal = (bytes: number | null | undefined): string => {
-    if (bytes === null || bytes === undefined || bytes === 0) return '—';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let value = bytes;
-    let unitIndex = 0;
-    while (value >= 1000 && unitIndex < units.length - 1) {
-      value /= 1000;
-      unitIndex += 1;
-    }
-    return `${value.toFixed(1)} ${units[unitIndex]}`;
-  };
-
-  const formatFrequency = (mhz: number | null | undefined): string => {
-    if (mhz === null || mhz === undefined || mhz === 0) return 'Unavailable';
-    if (mhz >= 1000) return `${(mhz / 1000).toFixed(1)} GHz`;
-    return `${mhz} MHz`;
-  };
-
-  const formatDiskType = (type: string): string => {
-    const labels: Record<string, string> = {
-      hdd: 'HDD',
-      ssd: 'SSD',
-      nvme: 'NVMe',
-      removable: 'Removable',
-      optical: 'Optical',
-      virtual: 'Virtual',
-      unknown: 'Unknown',
-    };
-    return labels[type.toLowerCase()] ?? type;
-  };
-
   if (isLoading) {
     return (
       <div className="max-w-4xl mx-auto">
@@ -277,240 +308,345 @@ function OverviewTab({
     );
   }
 
-  const cpuValue = [processor?.manufacturer, processor?.model].filter(Boolean).join(' ') || '—';
-  const memoryTotal = memory?.total_bytes ?? null;
-  const memoryUsed = memory?.used_bytes ?? null;
-  const memoryUsagePercent = memory?.usage_percent ?? null;
-
-  const osRows: Array<{ label: string; value: string }> = [
-    { label: 'Distribution', value: os?.name ?? '—' },
-    { label: 'Version', value: os?.version ?? '—' },
-    { label: 'Edition', value: os?.edition ?? '—' },
-    { label: 'Architecture', value: os?.architecture ?? '—' },
-    { label: 'Kernel', value: os?.kernel_version ?? '—' },
-    { label: 'Hostname', value: os?.hostname ?? '—' },
-  ];
-
-  const physicalCores = processor?.physical_cores ?? null;
-  const logicalCores = processor?.logical_cores ?? null;
-
-  const processorRows: Array<{ label: string; value: string }> = [
-    { label: 'CPU Manufacturer', value: processor?.manufacturer ?? '—' },
-    { label: 'CPU Model', value: processor?.model ?? '—' },
-    { label: 'Physical Cores', value: physicalCores !== null ? String(physicalCores) : '—' },
-    { label: 'Logical Cores', value: logicalCores !== null ? String(logicalCores) : '—' },
-    { label: 'Current Frequency', value: formatFrequency(processor?.current_frequency_mhz) },
-    { label: 'Max Frequency', value: formatFrequency(processor?.max_frequency_mhz) },
-  ];
-
-  const memoryRows: Array<{ label: string; value: string }> = [
-    { label: 'Total Memory', value: formatBytes(memoryTotal) },
-    { label: 'Available Memory', value: formatBytes(memory?.available_bytes ?? null) },
-    { label: 'Used Memory', value: formatBytes(memoryUsed) },
-    { label: 'Memory Usage', value: memoryUsagePercent !== null ? `${memoryUsagePercent.toFixed(0)}%` : '—' },
-  ];
-
-  // Build storage rows with physical disks and their partitions
-  const buildStorageRows = () => {
-    const rows: Array<{ label: string; value: string; indent?: number; isDisk?: boolean }> = [];
-
-    for (const disk of storage) {
-      const diskLabel = disk.model
-        ? `${disk.name} (${disk.model})`
-        : disk.name;
-      const diskType = formatDiskType(disk.disk_type);
-      const diskSize = formatBytes(disk.total_bytes);
-      const diskSizeDecimal = formatBytesDecimal(disk.total_bytes);
-
-      rows.push({
-        label: diskLabel,
-        value: `${diskSize} (${diskSizeDecimal}) • ${diskType}`,
-        isDisk: true,
-      });
-
-      for (const partition of disk.partitions) {
-        const partLabel = partition.name;
-        const partSize = formatBytes(partition.total_bytes);
-        const partSizeDecimal = formatBytesDecimal(partition.total_bytes);
-        const mountInfo = partition.mount_point ? ` • ${partition.mount_point}` : ' • (unmounted)';
-        const fsInfo = partition.file_system ? ` • ${partition.file_system}` : '';
-        let usageInfo = '';
-        if (partition.used_bytes !== null && partition.available_bytes !== null) {
-          const total = partition.total_bytes ?? 0;
-          const used = partition.used_bytes;
-          const pct = total > 0 ? Math.round((used / total) * 100) : 0;
-          usageInfo = ` • ${formatBytes(used)} used (${pct}%)`;
-        } else if (partition.available_bytes !== null) {
-          usageInfo = ` • ${formatBytes(partition.available_bytes)} free`;
-        }
-
-        rows.push({
-          label: partLabel,
-          value: `${partSize} (${partSizeDecimal})${mountInfo}${fsInfo}${usageInfo}`,
-          indent: 1,
-        });
-      }
-    }
-
-    return rows;
-  };
-
-  const storageRows = buildStorageRows();
-
-  // Graphics - show all adapters
-  const graphicsAdapters = graphics?.adapters ?? [];
-  const primaryGraphics = graphics?.name ?? (graphicsAdapters[0]?.name ?? '—');
-
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      {/* Computer overview */}
-      <div className="space-y-3">
-        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Computer Overview</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <InfoCard
-            icon={<Cpu className="w-5 h-5" />}
-            label="CPU"
-            value={cpuValue}
-            detail={`${processor?.physical_cores ?? processor?.logical_cores ?? 0} cores • ${formatFrequency(processor?.current_frequency_mhz)}`}
-          />
-          <InfoCard
-            icon={<MemoryStick className="w-5 h-5" />}
-            label="Memory"
-            value={formatBytes(memoryTotal)}
-            detail={`${formatBytes(memoryUsed)} used • ${memoryUsagePercent?.toFixed(0) ?? 0}%`}
-          />
-          <InfoCard
-            icon={<HardDrive className="w-5 h-5" />}
-            label="Storage"
-            value={storage.length > 0 ? formatBytes(storage[0].total_bytes) : '—'}
-            detail={`${storage.length} physical disk(s) detected`}
-          />
-          <InfoCard
-            icon={<Monitor className="w-5 h-5" />}
-            label="Display"
-            value={display?.resolution ?? '—'}
-            detail={display?.connected_displays ? `${display.connected_displays} connected display(s)` : 'Not reported'}
-          />
-        </div>
-      </div>
+      {/* CPU */}
+      <CpuSection cpu={systemInfo.cpu} />
 
-      {/* Operating system */}
-      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Operating System</h3>
-        </div>
-        <div className="divide-y divide-[#d7dfd6]">
-          {osRows.map((row) => (
-            <div key={row.label} className="flex items-center justify-between px-5 py-4">
-              <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
-              <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Processor */}
-      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Processor</h3>
-        </div>
-        <div className="divide-y divide-[#d7dfd6]">
-          {processorRows.map((row) => (
-            <div key={row.label} className="flex items-center justify-between px-5 py-4">
-              <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
-              <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Memory */}
-      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Memory</h3>
-        </div>
-        <div className="divide-y divide-[#d7dfd6]">
-          {memoryRows.map((row) => (
-            <div key={row.label} className="flex items-center justify-between px-5 py-4">
-              <span className="text-[13px] font-medium text-[#2e4037]">{row.label}</span>
-              <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Graphics */}
-      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Graphics</h3>
-        </div>
-        <div className="divide-y divide-[#d7dfd6]">
-          {graphicsAdapters.length > 0 ? (
-            graphicsAdapters.map((adapter, index) => (
-              <div key={`${adapter.name}-${index}`} className="px-5 py-4 flex items-center justify-between">
-                <span className="text-[13px] font-medium text-[#2e4037]">
-                  GPU {graphicsAdapters.length > 1 ? `#${index + 1}` : ''}
-                </span>
-                <span className="text-[13px] text-[#7d8d82] font-mono">
-                  {adapter.manufacturer ? `${adapter.manufacturer} ${adapter.name}` : adapter.name}
-                </span>
-              </div>
-            ))
-          ) : (
-            <div className="px-5 py-4 flex items-center justify-between">
-              <span className="text-[13px] font-medium text-[#2e4037]">GPU</span>
-              <span className="text-[13px] text-[#7d8d82] font-mono">{primaryGraphics}</span>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Storage */}
-      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Storage</h3>
-        </div>
-        {storageRows.length > 0 ? (
-          <div className="divide-y divide-[#d7dfd6]">
-            {storageRows.map((row, index) => (
-              <div
-                key={`${row.label}-${index}`}
-                className={`flex items-center justify-between px-5 py-4 ${row.indent ? 'pl-10 bg-[#fafbf9]' : ''}`}
-                style={{ fontWeight: row.isDisk ? 600 : 400 }}
-              >
-                <span className={`text-[13px] text-[#2e4037] ${row.indent ? 'font-mono' : 'font-medium'}`}>
-                  {row.indent ? '└─ ' : ''}{row.label}
-                </span>
-                <span className="text-[13px] text-[#7d8d82] font-mono">{row.value}</span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="px-5 py-4">
-            <span className="text-[13px] text-[#7d8d82]">No storage devices detected.</span>
-          </div>
-        )}
-      </section>
+      {/* GPU */}
+      <GpuSection gpus={systemInfo.gpus} />
 
       {/* Display */}
-      <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
-          <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Display</h3>
-        </div>
-        <div className="divide-y divide-[#d7dfd6]">
-          <div className="flex items-center justify-between px-5 py-4">
-            <span className="text-[13px] font-medium text-[#2e4037]">Resolution</span>
-            <span className="text-[13px] text-[#7d8d82] font-mono">{display?.resolution ?? '—'}</span>
-          </div>
-          <div className="flex items-center justify-between px-5 py-4">
-            <span className="text-[13px] font-medium text-[#2e4037]">Connected Displays</span>
-            <span className="text-[13px] text-[#7d8d82] font-mono">{display?.connected_displays ? String(display.connected_displays) : '—'}</span>
-          </div>
-        </div>
-      </section>
+      <DisplaySection displays={systemInfo.displays} />
+
+      {/* Operating System */}
+      <OsSection os={systemInfo.operatingSystem} />
+
+      {/* Storage */}
+      <StorageSection storage={systemInfo.storage} />
+
+      {/* Memory */}
+      <MemorySection memory={systemInfo.memory} />
     </div>
   );
 }
+
+// ============================================================================
+// CPU Section
+// ============================================================================
+
+function CpuSection({ cpu }: { cpu: CpuInfo }) {
+  const statusColor = cpu.status === 'available' ? '#496957' : cpu.status === 'partial' ? '#f59e0b' : '#b45454';
+
+  return (
+    <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex items-center justify-between">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">CPU</h3>
+        {cpu.status !== 'available' && (
+          <span className={`text-[11px] font-medium px-2 py-1 rounded bg-[#f5f6f2] text-[${statusColor}]`}>
+            {cpu.status}
+          </span>
+        )}
+      </div>
+      <div className="divide-y divide-[#d7dfd6]">
+        {cpu.error && (
+          <div className="px-5 py-3 bg-[#fbeaea] border border-[#b45454]/30">
+            <p className="text-[12px] text-[#984747]">{cpu.error}</p>
+          </div>
+        )}
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Model</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{cpu.name ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Manufacturer</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{cpu.manufacturer ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Physical Cores</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{cpu.physicalCores ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Logical Processors</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{cpu.logicalProcessors ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Maximum Clock Speed</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatFrequency(cpu.maxClockSpeedMhz)}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Current Clock Speed</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatFrequency(cpu.currentClockSpeedMhz)}</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ============================================================================
+// GPU Section
+// ============================================================================
+
+function GpuSection({ gpus }: { gpus: GpuInfo[] }) {
+  return (
+    <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">
+          Graphics ({gpus.length})
+        </h3>
+      </div>
+      <div className="divide-y divide-[#d7dfd6]">
+        {gpus.map((gpu, index) => {
+          const statusColor = gpu.status === 'available' ? '#496957' : gpu.status === 'partial' ? '#f59e0b' : '#b45454';
+          return (
+            <div key={`${gpu.name}-${index}`} className="px-5 py-4">
+              {gpu.status !== 'available' && (
+                <div className="mb-2">
+                  <span className={`text-[11px] font-medium px-2 py-1 rounded bg-[#f5f6f2] text-[${statusColor}]`}>
+                    {gpu.status}
+                  </span>
+                  {gpu.error && <p className="text-[11px] text-[#b45454] mt-1">{gpu.error}</p>}
+                </div>
+              )}
+              <div className="flex items-center justify-between px-5 py-4">
+                <span className="text-[13px] font-medium text-[#2e4037]">
+                  GPU {gpus.length > 1 ? `#${index + 1}` : ''}
+                </span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">
+                  {gpu.manufacturer ? `${gpu.manufacturer} ${gpu.name}` : gpu.name}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Manufacturer</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{gpu.manufacturer ?? 'Not available'}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Dedicated Memory</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{formatBytes(gpu.dedicatedMemoryBytes)}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Driver Version</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{gpu.driverVersion ?? 'Not available'}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Driver Date</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{formatDateTime(gpu.driverDate)}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Resolution</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{gpu.resolution ?? 'Not available'}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+// ============================================================================
+// Display Section
+// ============================================================================
+
+function DisplaySection({ displays }: { displays: DisplayInfo[] }) {
+  return (
+    <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">
+          Display ({displays.length} connected)
+        </h3>
+      </div>
+      <div className="divide-y divide-[#d7dfd6]">
+        {displays.map((display, index) => {
+          return (
+            <div key={index} className="px-5 py-4">
+              <div className="flex items-center justify-between px-5 py-4">
+                <span className="text-[13px] font-medium text-[#2e4037]">
+                  Display {displays.length > 1 ? `#${index + 1}` : ''}
+                </span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">
+                  {display.name ?? 'Not available'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Resolution</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">
+                  {formatResolution(display.width, display.height)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Refresh Rate</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{formatRefreshRate(display.refreshRateHz)}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Orientation</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{display.orientation ?? 'Not available'}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+// ============================================================================
+// OS Section
+// ============================================================================
+
+function OsSection({ os }: { os: OsInfo }) {
+  const statusColor = os.status === 'available' ? '#496957' : os.status === 'partial' ? '#f59e0b' : '#b45454';
+
+  return (
+    <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex items-center justify-between">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Operating System</h3>
+        {os.status !== 'available' && (
+          <span className={`text-[11px] font-medium px-2 py-1 rounded bg-[#f5f6f2] text-[${statusColor}]`}>
+            {os.status}
+          </span>
+        )}
+      </div>
+      <div className="divide-y divide-[#d7dfd6]">
+        {os.error && (
+          <div className="px-5 py-3 bg-[#fbeaea] border border-[#b45454]/30">
+            <p className="text-[12px] text-[#984747]">{os.error}</p>
+          </div>
+        )}
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Edition</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{os.name ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Version</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{os.version ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Build</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{os.build ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Architecture</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{os.architecture ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Installation Date</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatDateTime(os.installDate)}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Last Boot Time</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatDateTime(os.lastBootTime)}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Kernel Version</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{os.kernelVersion ?? 'Not available'}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Hostname</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{os.hostname ?? 'Not available'}</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ============================================================================
+// Storage Section
+// ============================================================================
+
+function StorageSection({ storage }: { storage: StorageInfo[] }) {
+  return (
+    <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Storage</h3>
+      </div>
+      <div className="divide-y divide-[#d7dfd6]">
+        {storage.map((drive, index) => {
+          const statusColor = drive.status === 'available' ? '#496957' : drive.status === 'partial' ? '#f59e0b' : '#b45454';
+          const total = drive.totalBytes ?? 0;
+          const used = drive.usedBytes ?? 0;
+          const pct = total > 0 ? Math.round((used / total) * 100) : 0;
+
+          return (
+            <div key={`${drive.drive}-${index}`} className="px-5 py-4">
+              {drive.status !== 'available' && (
+                <div className="mb-2">
+                  <span className={`text-[11px] font-medium px-2 py-1 rounded bg-[#f5f6f2] text-[${statusColor}]`}>
+                    {drive.status}
+                  </span>
+                  {drive.error && <p className="text-[11px] text-[#b45454] mt-1">{drive.error}</p>}
+                </div>
+              )}
+              <div className="flex items-center justify-between px-5 py-4">
+                <span className="text-[13px] font-medium text-[#2e4037]">
+                  {drive.volumeName ? `${drive.drive} (${drive.volumeName})` : drive.drive}
+                </span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">
+                  {drive.fileSystem ?? 'Not available'}
+                </span>
+              </div>
+              <div className="px-5 py-2">
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="text-[#7d8d82]">Used</span>
+                  <span className="text-[#7d8d82] font-mono">{formatBytes(drive.usedBytes)}</span>
+                </div>
+                <div className="h-1.5 bg-[#d7dfd6] rounded-full overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: total > 0 ? `${Math.min(pct, 100)}%` : '0%',
+                      backgroundColor: statusColor,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] mt-1">
+                  <span className="text-[#7d8d82] font-mono">{formatBytes(drive.totalBytes)} total</span>
+                  <span className="text-[#7d8d82] font-mono">{pct}% used</span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+// ============================================================================
+// Memory Section
+// ============================================================================
+
+function MemorySection({ memory }: { memory: MemoryInfo }) {
+  return (
+    <section className="bg-white border border-[#d7dfd6] rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-[#d7dfd6] bg-[#f5f6f2]">
+        <h3 className="text-[13px] font-semibold text-[#2e4037] uppercase tracking-wider">Memory</h3>
+      </div>
+      <div className="divide-y divide-[#d7dfd6]">
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Total</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatBytes(memory.totalBytes)}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Available</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatBytes(memory.availableBytes)}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Used</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatBytes(memory.usedBytes)}</span>
+        </div>
+        <div className="flex items-center justify-between px-5 py-4">
+          <span className="text-[13px] font-medium text-[#2e4037]">Usage</span>
+          <span className="text-[13px] text-[#7d8d82] font-mono">{formatPercent(memory.usagePercent)}</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ============================================================================
+// Apps Tab
+// ============================================================================
 
 function AppsTab() {
   const [calculatorLaunch, setCalculatorLaunch] = useState<CalculatorLaunchState>({ status: 'idle' });
@@ -571,6 +707,29 @@ function AppsTab() {
   );
 }
 
+function GlobeIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>;
+}
+function CodeIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>;
+}
+function TerminalIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>;
+}
+function FolderIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>;
+}
+function SettingsIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>;
+}
+function CalculatorIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
+  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="16" y1="10" x2="16" y2="14"/><line x1="12" y1="14" x2="12" y2="18"/></svg>;
+}
+
+// ============================================================================
+// Terminal Tab
+// ============================================================================
+
 function TerminalTab() {
   return (
     <div className="max-w-4xl mx-auto h-full">
@@ -598,14 +757,18 @@ function TerminalTab() {
           <div className="text-[#496957] mb-2">➜  ~ _</div>
           <div className="flex items-center gap-2">
             <span className="text-[#496957]">➜  ~ </span>
-            <input type="text" className="flex-1 bg-transparent border-none outline-none text-[#e1e1e3] font-mono text-[13px]" placeholder="Type a command..." disabled title="Terminal functionality will be implemented in Phase 4" />
+            <input type="text" className="flex-1 bg-transparent border-none outline-none text-[#e1e1e3] font-mono text-[13px]" placeholder="Type a command..." disabled title="Terminal functionality will be available in Phase 4" />
           </div>
         </div>
+        <p className="text-sm text-[#7d8d82] mt-4 text-center">Terminal functionality will be available in Phase 4</p>
       </div>
-      <p className="text-sm text-[#7d8d82] mt-4 text-center">Terminal functionality will be implemented in Phase 4</p>
     </div>
   );
 }
+
+// ============================================================================
+// Resources Tab
+// ============================================================================
 
 function ResourcesTab() {
   const resources = [
@@ -613,10 +776,10 @@ function ResourcesTab() {
     { label: 'Memory', value: '3.8 / 32 GB', icon: MemoryStick, color: '#3b82f6', progress: 12 },
     { label: 'Disk', value: '153 / 1000 GB', icon: HardDrive, color: '#8b5cf6', progress: 15 },
     { label: 'GPU', value: '8%', icon: Monitor, color: '#f59e0b', progress: 8 },
-    { label: 'Network ↑', value: '2.4 Mbps', icon: Wifi, color: '#06b6d4', progress: 5 },
-    { label: 'Network ↓', value: '15.7 Mbps', icon: Wifi, color: '#06b6d4', progress: 8 },
-    { label: 'Temperature', value: '42°C', icon: Thermometer, color: '#ef4444', progress: 30 },
-    { label: 'Battery', value: '87%', icon: BatteryIcon, color: '#496957', progress: 87 },
+    { label: 'Network ↑', value: '2.4 Mbps', icon: Monitor, color: '#06b6d4', progress: 5 },
+    { label: 'Network ↓', value: '15.7 Mbps', icon: Monitor, color: '#06b6d4', progress: 8 },
+    { label: 'Temperature', value: '42°C', icon: Monitor, color: '#ef4444', progress: 30 },
+    { label: 'Battery', value: '87%', icon: Monitor, color: '#496957', progress: 87 },
   ];
 
   return (
@@ -626,23 +789,6 @@ function ResourcesTab() {
         {resources.map((resource) => (
           <ResourceCard key={resource.label} {...resource} />
         ))}
-      </div>
-    </div>
-  );
-}
-
-function InfoCard({ icon, label, value, detail }: { icon: React.ReactNode; label: string; value: string; detail: string }) {
-  return (
-    <div className="bg-white border border-[#d7dfd6] rounded-xl p-5">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-medium text-[#7d8d82] uppercase tracking-wider mb-1">{label}</p>
-          <p className="text-[16px] font-semibold text-[#2e4037]">{value}</p>
-          <p className="text-[11px] text-[#7d8d82] mt-1">{detail}</p>
-        </div>
-        <div className="w-12 h-12 rounded-lg bg-[#496957]/10 flex items-center justify-center flex-shrink-0 text-[#496957]">
-          {icon}
-        </div>
       </div>
     </div>
   );
@@ -770,26 +916,4 @@ function ResourceCard({ label, value, icon: Icon, color, progress }: { label: st
       </div>
     </div>
   );
-}
-
-function GlobeIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>;
-}
-function CodeIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>;
-}
-function TerminalIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>;
-}
-function FolderIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>;
-}
-function SettingsIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>;
-}
-function CalculatorIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="16" y1="10" x2="16" y2="14"/><line x1="12" y1="14" x2="12" y2="18"/></svg>;
-}
-function BatteryIcon({ className, style, ...props }: { className?: string; style?: React.CSSProperties }) {
-  return <svg className={className} style={style} {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="23" y1="8" x2="23" y2="16"/></svg>;
 }
