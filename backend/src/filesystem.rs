@@ -123,22 +123,22 @@ fn validate_blocked_dirs(
     Ok(())
 }
 
-/// Returns `true` if `path` is absolute, rooted, drive-prefixed, or otherwise
-/// not a safe relative path for the home-directory sandbox.
+/// Returns `true` if `path` is a path traversal attempt or otherwise unsafe
+/// for the home-directory sandbox.
+///
+/// Absolute paths within home are allowed here; they will be validated
+/// by canonicalization + `starts_with(home_canonical)` in
+/// `validate_and_resolve_path` and `resolve_path_within_base`.
 ///
 /// On Windows this additionally rejects:
-/// - Rooted paths without a drive prefix (e.g. `/etc/passwd`)
-/// - Drive-relative paths (e.g. `C:relative-path`)
-/// - UNC paths (e.g. `\\server\share`) — already covered by `is_absolute()`
-/// - Verbatim paths (e.g. `\\?\C:\...`) — already covered by `is_absolute()`
+/// - Drive-relative paths like `C:relative-path` (disk prefix but not absolute)
+/// - Rooted paths without drive prefix like `/etc/passwd`
 ///
-/// On non-Windows platforms only `is_absolute()` is checked.
+/// On non-Windows platforms, no paths are rejected here; absolute paths
+/// within home are allowed and validated by canonicalization below.
 fn is_rejected_path(path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
-        if path.is_absolute() {
-            return true;
-        }
         // Drive-relative paths like C:relative (disk prefix but not absolute)
         if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
             if matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
@@ -155,7 +155,11 @@ fn is_rejected_path(path: &Path) -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        path.is_absolute()
+        // On Linux, absolute paths within home are allowed here;
+        // they will be validated by canonicalization + `starts_with(home_canonical)`
+        // in `validate_and_resolve_path` and `resolve_path_within_base`.
+        // Absolute paths outside home will be rejected by that check.
+        false
     }
 }
 
@@ -1150,34 +1154,35 @@ mod tests {
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
-            .contains("Absolute paths are not allowed"));
+            .contains("Access denied: path resolves outside home directory"));
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn test_validate_and_resolve_path_windows_drive_absolute_rejected() {
-        // Drive-prefixed absolute path like C:\Windows\System32
+        // Drive-prefixed absolute path like C:\Windows\System32 — rejected because
+        // it resolves outside home, not because it's absolute
         let result = validate_and_resolve_path(r"C:\Windows\System32");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
-            .contains("Absolute paths are not allowed"));
+            .contains("Access denied: path resolves outside home directory"));
 
-        // Drive-relative path like C:relative-path
+        // Drive-relative path like C:relative-path — still rejected by is_rejected_path
         let result = validate_and_resolve_path(r"C:relative-path");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
             .contains("Absolute paths are not allowed"));
 
-        // UNC path like \\server\share
+        // UNC path like \\server\share — rejected because it can't be canonicalized
         let result = validate_and_resolve_path(r"\\server\share");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
-            .contains("Absolute paths are not allowed"));
+            .contains("Path does not exist or cannot be accessed"));
 
-        // Rooted path without drive prefix like /etc/passwd
+        // Rooted path without drive prefix like /etc/passwd — still rejected
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
         assert!(result
