@@ -921,9 +921,9 @@ fn get_windows_cpu_info(
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 {
-            let code = hr as u32;
-            if code != RPC_E_CHANGED_MODE as u32 {
+        if hr.0 < 0 {
+            let code = hr.0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
                 eprintln!("[AuraOS] WMI CPU: CoInitializeEx failed: 0x{:08X}", code);
                 return Err("Failed to initialize COM".into());
             }
@@ -1121,9 +1121,9 @@ fn get_windows_gpu_info() -> (Option<String>, Option<String>, Vec<GpuAdapter>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 {
-            let code = hr as u32;
-            if code != RPC_E_CHANGED_MODE as u32 {
+        if hr.0 < 0 {
+            let code = hr.0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
                 eprintln!("[AuraOS] WMI GPU: CoInitializeEx failed: 0x{:08X}", code);
                 return (None, None, Vec::new());
             }
@@ -1278,9 +1278,9 @@ fn get_windows_display_info() -> (Option<String>, Option<u32>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 {
-            let code = hr as u32;
-            if code != RPC_E_CHANGED_MODE as u32 {
+        if hr.0 < 0 {
+            let code = hr.0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
                 eprintln!(
                     "[AuraOS] WMI Display: CoInitializeEx failed: 0x{:08X}",
                     code
@@ -1530,9 +1530,9 @@ fn get_windows_os_info() -> (Option<String>, Option<String>, Option<String>) {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 {
-            let code = hr as u32;
-            if code != RPC_E_CHANGED_MODE as u32 {
+        if hr.0 < 0 {
+            let code = hr.0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
                 eprintln!("[AuraOS] WMI OS: CoInitializeEx failed: 0x{:08X}", code);
                 return (System::name(), System::os_version(), System::os_version());
             }
@@ -1737,9 +1737,9 @@ fn get_windows_storage_info() -> Vec<PhysicalDiskInfo> {
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr < 0 {
-            let code = hr as u32;
-            if code != RPC_E_CHANGED_MODE as u32 {
+        if hr.0 < 0 {
+            let code = hr.0 as u32;
+            if code != RPC_E_CHANGED_MODE.0 as u32 {
                 eprintln!(
                     "[AuraOS] WMI Storage: CoInitializeEx failed: 0x{:08X}",
                     code
