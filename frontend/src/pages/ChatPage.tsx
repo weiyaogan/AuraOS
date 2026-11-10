@@ -411,6 +411,15 @@ export function ChatPage() {
       return;
     }
     // Unknown messages are currently not handled - could be extended for AI in future
+    const assistantId = nextMessageId();
+    const assistantMessage: Message = {
+      id: assistantId,
+      role: 'assistant',
+      content: "I'm not sure how to help with that yet. Try asking me to launch an application (e.g., 'open calculator') or ask me something else.",
+      timestamp: new Date(),
+      tone: 'info',
+    };
+    setMessages((previous) => [...previous, assistantMessage]);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

@@ -78,8 +78,7 @@ pub struct ReadDirParams {
 }
 
 fn get_home_root() -> Result<PathBuf, String> {
-    dirs::home_dir()
-        .ok_or_else(|| "Could not determine home directory".to_string())
+    dirs::home_dir().ok_or_else(|| "Could not determine home directory".to_string())
 }
 
 fn is_blocked_dir(name: &str) -> bool {
@@ -88,7 +87,10 @@ fn is_blocked_dir(name: &str) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        if WINDOWS_BLOCKED_DIRS.iter().any(|b| b.eq_ignore_ascii_case(name)) {
+        if WINDOWS_BLOCKED_DIRS
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(name))
+        {
             return true;
         }
     }
@@ -107,7 +109,11 @@ fn has_blocked_component(path: &Path, home_canonical: &Path) -> bool {
     false
 }
 
-fn validate_blocked_dirs(original: &Path, canonical: &Path, home_canonical: &Path) -> Result<(), String> {
+fn validate_blocked_dirs(
+    original: &Path,
+    canonical: &Path,
+    home_canonical: &Path,
+) -> Result<(), String> {
     if has_blocked_component(canonical, home_canonical) {
         return Err("Access denied: path contains restricted directory".to_string());
     }
@@ -165,7 +171,9 @@ fn validate_and_resolve_path(requested: &str) -> Result<(PathBuf, PathBuf), Stri
 
     let requested_path = Path::new(requested);
     if is_rejected_path(requested_path) {
-        return Err("Absolute paths are not allowed. Use paths relative to home directory.".to_string());
+        return Err(
+            "Absolute paths are not allowed. Use paths relative to home directory.".to_string(),
+        );
     }
 
     for component in requested_path.components() {
@@ -192,18 +200,17 @@ fn validate_and_resolve_path(requested: &str) -> Result<(PathBuf, PathBuf), Stri
 const MAX_FILENAME_LENGTH: usize = 255;
 
 // Forbidden filename patterns (path traversal attempts in filenames)
-const FORBIDDEN_FILENAME_PATTERNS: &[&str] = &[
-    "..",
-    ".",
-    "",
-];
+const FORBIDDEN_FILENAME_PATTERNS: &[&str] = &["..", ".", ""];
 
 fn validate_filename(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Filename cannot be empty".to_string());
     }
     if name.len() > MAX_FILENAME_LENGTH {
-        return Err(format!("Filename too long (max {} characters)", MAX_FILENAME_LENGTH));
+        return Err(format!(
+            "Filename too long (max {} characters)",
+            MAX_FILENAME_LENGTH
+        ));
     }
     // Check for path traversal attempts in filename
     for pattern in FORBIDDEN_FILENAME_PATTERNS {
@@ -234,7 +241,9 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
 
     let requested_path = Path::new(requested);
     if is_rejected_path(requested_path) {
-        return Err("Absolute paths are not allowed. Use paths relative to home directory.".to_string());
+        return Err(
+            "Absolute paths are not allowed. Use paths relative to home directory.".to_string(),
+        );
     }
 
     for component in requested_path.components() {
@@ -246,8 +255,7 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
     let original = home.join(requested_path);
 
     let canonical = if original.exists() {
-        fs::canonicalize(&original)
-            .map_err(|e| format!("Path cannot be accessed: {}", e))?
+        fs::canonicalize(&original).map_err(|e| format!("Path cannot be accessed: {}", e))?
     } else {
         let parent = original.parent().unwrap_or(&home);
         let parent_canonical = fs::canonicalize(parent)
@@ -261,7 +269,8 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
             return Err("Access denied: parent path contains restricted directory".to_string());
         }
 
-        let final_comp = original.file_name()
+        let final_comp = original
+            .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| "Invalid path".to_string())?;
 
@@ -269,7 +278,10 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
         validate_filename(final_comp)?;
 
         if is_blocked_dir(&final_comp) {
-            return Err(format!("Access denied: '{}' is a restricted directory", final_comp));
+            return Err(format!(
+                "Access denied: '{}' is a restricted directory",
+                final_comp
+            ));
         }
 
         parent_canonical.join(final_comp)
@@ -310,9 +322,9 @@ fn calculate_folder_size(
     }
 
     // Check if we've already visited this path (symlink loop detection)
-    let canonical = fs::canonicalize(path)
-        .map_err(|e| format!("Failed to canonicalize path: {}", e))?;
-    
+    let canonical =
+        fs::canonicalize(path).map_err(|e| format!("Failed to canonicalize path: {}", e))?;
+
     if !visited.insert(canonical.clone()) {
         // Already visited, skip to avoid infinite loop
         return Ok(FolderSizeResult {
@@ -361,7 +373,7 @@ fn calculate_folder_size(
         };
 
         let name = entry.file_name().to_string_lossy().to_string();
-        
+
         // Skip . and ..
         if name == "." || name == ".." {
             continue;
@@ -417,7 +429,12 @@ fn calculate_folder_size(
             }
 
             // Recursively calculate size of the symlink target
-            let result = match calculate_folder_size(&resolved_canonical, home_canonical, visited, current_depth + 1) {
+            let result = match calculate_folder_size(
+                &resolved_canonical,
+                home_canonical,
+                visited,
+                current_depth + 1,
+            ) {
                 Ok(r) => r,
                 Err(_) => {
                     total_errors += 1;
@@ -432,7 +449,8 @@ fn calculate_folder_size(
             }
         } else if metadata.is_dir() {
             // Recursively calculate size of subdirectory
-            let result = calculate_folder_size(&entry_path, home_canonical, visited, current_depth + 1)?;
+            let result =
+                calculate_folder_size(&entry_path, home_canonical, visited, current_depth + 1)?;
             total_size = total_size.saturating_add(result.size);
             total_files += result.file_count;
             total_errors += result.error_count;
@@ -456,15 +474,16 @@ fn calculate_folder_size(
 }
 
 fn get_file_metadata(path: &Path) -> Result<FileMetadata, String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|e| format!("Failed to read metadata: {}", e))?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("Failed to read metadata: {}", e))?;
 
     let is_dir = metadata.is_dir();
     let is_file = metadata.is_file();
     let is_symlink = metadata.file_type().is_symlink();
     let size = metadata.len();
 
-    let modified = metadata.modified()
+    let modified = metadata
+        .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64);
@@ -488,7 +507,8 @@ fn get_file_entry(path: &Path, name: &str) -> Result<FileEntry, String> {
     let is_symlink = metadata.file_type().is_symlink();
     let size = metadata.len();
 
-    let modified = metadata.modified()
+    let modified = metadata
+        .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64);
@@ -536,8 +556,8 @@ pub async fn fs_read_dir(params: ReadDirParams) -> Result<ReadDirResult, String>
     let limit = params.limit.unwrap_or(MAX_DIR_ENTRIES).min(MAX_DIR_ENTRIES);
     let offset = params.offset.unwrap_or(0);
 
-    let entries = fs::read_dir(&canonical)
-        .map_err(|e| format!("Failed to read directory: {}", e))?;
+    let entries =
+        fs::read_dir(&canonical).map_err(|e| format!("Failed to read directory: {}", e))?;
 
     let mut results = Vec::new();
     let mut errors = Vec::new();
@@ -679,13 +699,16 @@ fn copy_to_workspace_recursive(
 ) -> Result<u64, String> {
     // Check depth limit
     if current_depth > MAX_WORKSPACE_IMPORT_DEPTH {
-        return Err(format!("Import depth exceeds maximum allowed ({})", MAX_WORKSPACE_IMPORT_DEPTH));
+        return Err(format!(
+            "Import depth exceeds maximum allowed ({})",
+            MAX_WORKSPACE_IMPORT_DEPTH
+        ));
     }
 
     // Check if we've already visited this path (symlink loop detection)
-    let canonical = fs::canonicalize(src)
-        .map_err(|e| format!("Failed to canonicalize source path: {}", e))?;
-    
+    let canonical =
+        fs::canonicalize(src).map_err(|e| format!("Failed to canonicalize source path: {}", e))?;
+
     if !visited.insert(canonical.clone()) {
         // Already visited, skip to avoid infinite loop
         return Ok(0);
@@ -701,13 +724,12 @@ fn copy_to_workspace_recursive(
         return Err("Access denied: source path contains restricted directory".to_string());
     }
 
-    let metadata = fs::symlink_metadata(src)
-        .map_err(|e| format!("Failed to read source metadata: {}", e))?;
+    let metadata =
+        fs::symlink_metadata(src).map_err(|e| format!("Failed to read source metadata: {}", e))?;
 
     if metadata.file_type().is_symlink() {
         // For symlinks, check if they point within the allowed sandbox
-        let target = fs::read_link(src)
-            .map_err(|e| format!("Failed to read symlink: {}", e))?;
+        let target = fs::read_link(src).map_err(|e| format!("Failed to read symlink: {}", e))?;
 
         let resolved_target = if target.is_absolute() {
             target
@@ -720,7 +742,9 @@ fn copy_to_workspace_recursive(
 
         // Check if resolved target is within home directory
         if !resolved_canonical.starts_with(home_canonical) {
-            return Err("Access denied: symlink target resolves outside home directory".to_string());
+            return Err(
+                "Access denied: symlink target resolves outside home directory".to_string(),
+            );
         }
 
         if has_blocked_component(&resolved_canonical, home_canonical) {
@@ -729,7 +753,8 @@ fn copy_to_workspace_recursive(
 
         // Copy the symlink itself
         if dst.exists() {
-            fs::remove_file(dst).map_err(|e| format!("Failed to remove existing destination: {}", e))?;
+            fs::remove_file(dst)
+                .map_err(|e| format!("Failed to remove existing destination: {}", e))?;
         }
         #[cfg(unix)]
         {
@@ -739,7 +764,10 @@ fn copy_to_workspace_recursive(
         }
         #[cfg(windows)]
         {
-            if fs::metadata(&resolved_target).map(|m| m.is_dir()).unwrap_or(false) {
+            if fs::metadata(&resolved_target)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
                 std::os::windows::fs::symlink_dir(&resolved_target, dst)
                     .map_err(|e| format!("Failed to create symlink: {}", e))?;
             } else {
@@ -756,27 +784,31 @@ fn copy_to_workspace_recursive(
         }
 
         let mut total_copied = 0u64;
-        let entries = fs::read_dir(src)
-            .map_err(|e| format!("Failed to read source directory: {}", e))?;
+        let entries =
+            fs::read_dir(src).map_err(|e| format!("Failed to read source directory: {}", e))?;
 
         for entry in entries {
             let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
             let name = entry.file_name();
             let src_child = entry.path();
             let dst_child = dst.join(name);
-            
-            total_copied = total_copied.saturating_add(
-                copy_to_workspace_recursive(&src_child, &dst_child, home_canonical, visited, current_depth + 1)?
-            );
+
+            total_copied = total_copied.saturating_add(copy_to_workspace_recursive(
+                &src_child,
+                &dst_child,
+                home_canonical,
+                visited,
+                current_depth + 1,
+            )?);
         }
         Ok(total_copied)
     } else if metadata.is_file() {
         // Copy file
         if dst.exists() {
-            fs::remove_file(dst).map_err(|e| format!("Failed to remove existing destination: {}", e))?;
+            fs::remove_file(dst)
+                .map_err(|e| format!("Failed to remove existing destination: {}", e))?;
         }
-        fs::copy(src, dst)
-            .map_err(|e| format!("Failed to copy file: {}", e))?;
+        fs::copy(src, dst).map_err(|e| format!("Failed to copy file: {}", e))?;
         Ok(metadata.len())
     } else {
         // Skip other file types (sockets, pipes, etc.)
@@ -869,7 +901,10 @@ fn import_paths_to_workspace_internal(
 
     // Check total file count limit before starting
     if paths.len() > MAX_WORKSPACE_IMPORT_FILES {
-        return Err(format!("Too many files to import (max {})", MAX_WORKSPACE_IMPORT_FILES));
+        return Err(format!(
+            "Too many files to import (max {})",
+            MAX_WORKSPACE_IMPORT_FILES
+        ));
     }
 
     for path in paths {
@@ -923,11 +958,16 @@ fn import_paths_to_workspace_internal(
         // top-level selections are never silently skipped.
         let mut visited = std::collections::HashSet::new();
 
-        match copy_to_workspace_recursive(&canonical, &final_dst, &home_canonical, &mut visited, 0) {
+        match copy_to_workspace_recursive(&canonical, &final_dst, &home_canonical, &mut visited, 0)
+        {
             Ok(size) => {
                 // Check file size limit
                 if size > MAX_WORKSPACE_FILE_SIZE {
-                    errors.push(format!("{}: file too large (max {} MB)", requested, MAX_WORKSPACE_FILE_SIZE / (1024 * 1024)));
+                    errors.push(format!(
+                        "{}: file too large (max {} MB)",
+                        requested,
+                        MAX_WORKSPACE_FILE_SIZE / (1024 * 1024)
+                    ));
                     // Clean up the copy so a failed import leaves nothing behind.
                     cleanup_failed_destination(&final_dst);
                 } else {
@@ -1010,19 +1050,24 @@ fn delete_path_inside_workspace(workspace_root: &Path, target: &Path) -> Result<
     let metadata = fs::symlink_metadata(target)
         .map_err(|e| format!("Path does not exist or cannot be accessed: {}", e))?;
 
-    if metadata.is_dir() {
-        fs::remove_dir_all(target)
-            .map_err(|e| format!("Failed to delete directory: {}", e))
-    } else if metadata.file_type().is_symlink() {
+    if metadata.file_type().is_symlink() {
+        // On Windows, remove_dir fails on symlinks to directories.
+        // Always use remove_file for symlinks, regardless of target type.
         #[cfg(windows)]
         {
-            let target_is_dir = fs::metadata(target).map(|m| m.is_dir()).unwrap_or(false);
-            if target_is_dir {
-                return fs::remove_dir(target)
-                    .map_err(|e| format!("Failed to delete directory link: {}", e));
+            fs::remove_file(target).map_err(|e| format!("Failed to delete symlink: {}", e))
+        }
+        #[cfg(not(windows))]
+        {
+            if metadata.is_dir() {
+                fs::remove_dir_all(target)
+                    .map_err(|e| format!("Failed to delete directory link: {}", e))
+            } else {
+                fs::remove_file(target).map_err(|e| format!("Failed to delete symlink: {}", e))
             }
         }
-        fs::remove_file(target).map_err(|e| format!("Failed to delete file: {}", e))
+    } else if metadata.is_dir() {
+        fs::remove_dir_all(target).map_err(|e| format!("Failed to delete directory: {}", e))
     } else {
         fs::remove_file(target).map_err(|e| format!("Failed to delete file: {}", e))
     }
@@ -1073,8 +1118,11 @@ mod tests {
     /// Creates an isolated destination workspace outside the real
     /// `~/.auraos/workspace` so tests never touch user data.
     fn test_workspace_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("auraos_test_workspace_{}_{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "auraos_test_workspace_{}_{}",
+            name,
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -1100,7 +1148,9 @@ mod tests {
     fn test_validate_and_resolve_path_absolute_rejected() {
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
     }
 
     #[cfg(target_os = "windows")]
@@ -1109,22 +1159,30 @@ mod tests {
         // Drive-prefixed absolute path like C:\Windows\System32
         let result = validate_and_resolve_path(r"C:\Windows\System32");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
 
         // Drive-relative path like C:relative-path
         let result = validate_and_resolve_path(r"C:relative-path");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
 
         // UNC path like \\server\share
         let result = validate_and_resolve_path(r"\\server\share");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
 
         // Rooted path without drive prefix like /etc/passwd
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
     }
 
     #[cfg(target_os = "windows")]
@@ -1133,22 +1191,30 @@ mod tests {
         // Drive-prefixed absolute path
         let result = validate_path_for_exists(r"C:\Windows\System32");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
 
         // Drive-relative path
         let result = validate_path_for_exists(r"C:relative-path");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
 
         // UNC path
         let result = validate_path_for_exists(r"\\server\share");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
 
         // Rooted path without drive prefix
         let result = validate_path_for_exists("/etc/passwd");
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Absolute paths are not allowed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
     }
 
     #[cfg(target_os = "windows")]
@@ -1158,7 +1224,10 @@ mod tests {
         // validate_and_resolve_path() can canonicalize them. Paths are relative
         // to home, so they must match the paths passed to the validator.
         let home = dirs::home_dir().unwrap();
-        let test_dir = home.join(format!(".auraos_test_windows_relative_{}", std::process::id()));
+        let test_dir = home.join(format!(
+            ".auraos_test_windows_relative_{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&test_dir);
         fs::create_dir_all(&test_dir).unwrap();
         fs::create_dir_all(test_dir.join("Documents")).unwrap();
@@ -1186,7 +1255,10 @@ mod tests {
             result.err()
         );
         let (_, canonical) = result.unwrap();
-        assert_eq!(canonical, fs::canonicalize(test_dir.join("Documents")).unwrap());
+        assert_eq!(
+            canonical,
+            fs::canonicalize(test_dir.join("Documents")).unwrap()
+        );
 
         let result = validate_and_resolve_path(&rel_doc_file.to_string_lossy());
         assert!(
@@ -1211,8 +1283,7 @@ mod tests {
         let (_, canonical) = result.unwrap();
         assert_eq!(
             canonical,
-            fs::canonicalize(test_dir.join(".auraos").join("workspace").join("file.txt"))
-                .unwrap()
+            fs::canonicalize(test_dir.join(".auraos").join("workspace").join("file.txt")).unwrap()
         );
 
         let _ = fs::remove_dir_all(&test_dir);
@@ -1318,8 +1389,15 @@ mod tests {
     #[test]
     fn test_fs_exists_false() {
         let result = futures::executor::block_on(fs_exists("nonexistent_file_12345".to_string()));
-        assert!(result.is_ok(), "fs_exists should return Ok for nonexistent path, got: {:?}", result);
-        assert!(!result.unwrap(), "fs_exists should return false for nonexistent path");
+        assert!(
+            result.is_ok(),
+            "fs_exists should return Ok for nonexistent path, got: {:?}",
+            result
+        );
+        assert!(
+            !result.unwrap(),
+            "fs_exists should return false for nonexistent path"
+        );
     }
 
     #[cfg(unix)]
@@ -1343,7 +1421,11 @@ mod tests {
 
         assert!(result.is_ok(), "fs_stat failed: {:?}", result);
         let meta = result.unwrap();
-        assert!(meta.is_symlink, "Expected is_symlink=true for symlink, got is_symlink={}, is_file={}, is_dir={}", meta.is_symlink, meta.is_file, meta.is_dir);
+        assert!(
+            meta.is_symlink,
+            "Expected is_symlink=true for symlink, got is_symlink={}, is_file={}, is_dir={}",
+            meta.is_symlink, meta.is_file, meta.is_dir
+        );
     }
 
     #[test]
@@ -1354,11 +1436,19 @@ mod tests {
         fs::create_dir_all(&test_dir).unwrap();
 
         for i in 0..25 {
-            fs::write(test_dir.join(format!("file_{:02}.txt", i)), format!("content {}", i)).unwrap();
+            fs::write(
+                test_dir.join(format!("file_{:02}.txt", i)),
+                format!("content {}", i),
+            )
+            .unwrap();
         }
 
         let result = futures::executor::block_on(fs_read_dir(ReadDirParams {
-            path: test_dir.strip_prefix(&home).unwrap().to_string_lossy().to_string(),
+            path: test_dir
+                .strip_prefix(&home)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
             offset: Some(0),
             limit: Some(10),
         }));
@@ -1380,7 +1470,11 @@ mod tests {
         fs::create_dir_all(&test_dir).unwrap();
 
         let result = futures::executor::block_on(fs_read_dir(ReadDirParams {
-            path: test_dir.strip_prefix(&home).unwrap().to_string_lossy().to_string(),
+            path: test_dir
+                .strip_prefix(&home)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
             offset: None,
             limit: None,
         }));
@@ -1398,7 +1492,11 @@ mod tests {
         if let Err(e) = result {
             // The error can be either "restricted"/"Access denied" if the directory exists,
             // or "Path does not exist" if .ssh doesn't exist in home
-            assert!(e.contains("restricted") || e.contains("Access denied") || e.contains("does not exist"));
+            assert!(
+                e.contains("restricted")
+                    || e.contains("Access denied")
+                    || e.contains("does not exist")
+            );
         }
     }
 
@@ -1596,9 +1694,8 @@ mod tests {
         fs::create_dir_all(test_dir.join("nested")).unwrap();
         fs::write(test_dir.join("nested").join("b.txt"), "123").unwrap();
 
-        let result = futures::executor::block_on(fs_folder_size(
-            test_dir.to_string_lossy().to_string(),
-        ));
+        let result =
+            futures::executor::block_on(fs_folder_size(test_dir.to_string_lossy().to_string()));
 
         let _ = fs::remove_dir_all(&test_dir);
 
@@ -1748,7 +1845,8 @@ mod tests {
         let absolute_path = file_path.to_string_lossy().to_string();
 
         // Import the file twice to exercise duplicate handling.
-        let result = import_paths_to_workspace_internal(&home, &workspace, vec![absolute_path.clone()]);
+        let result =
+            import_paths_to_workspace_internal(&home, &workspace, vec![absolute_path.clone()]);
         assert!(result.is_ok());
         let result2 = import_paths_to_workspace_internal(&home, &workspace, vec![absolute_path]);
         assert!(result2.is_ok());
@@ -1786,7 +1884,10 @@ mod tests {
         let result = result.expect("absolute import inside home should succeed");
         assert_eq!(result.imported_count, 1);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
-        assert!(source_still_exists, "import must copy, not move, the original");
+        assert!(
+            source_still_exists,
+            "import must copy, not move, the original"
+        );
         assert_eq!(copied.as_deref(), Some("absolute content"));
     }
 
@@ -1840,7 +1941,10 @@ mod tests {
         let result = result.expect("import command should return a result");
         assert_eq!(result.imported_count, 0);
         assert!(!result.errors.is_empty());
-        assert!(workspace_is_empty, "rejected imports must not create entries");
+        assert!(
+            workspace_is_empty,
+            "rejected imports must not create entries"
+        );
     }
 
     #[test]
@@ -2025,7 +2129,10 @@ mod tests {
 
         assert_eq!(result.imported_count, 0);
         assert!(!result.errors.is_empty());
-        assert!(workspace_is_empty, "blocked imports must not create entries");
+        assert!(
+            workspace_is_empty,
+            "blocked imports must not create entries"
+        );
     }
 
     #[cfg(unix)]
@@ -2097,8 +2204,7 @@ mod tests {
 
         fs::write(&absolute, "relative").unwrap();
         let relative = format!(".auraos/workspace/{}", name);
-        let relative_result =
-            futures::executor::block_on(fs_delete_workspace_item(relative));
+        let relative_result = futures::executor::block_on(fs_delete_workspace_item(relative));
         let relative_removed = !absolute.exists();
 
         let _ = fs::remove_file(&absolute);
@@ -2106,7 +2212,10 @@ mod tests {
         assert!(absolute_result.is_ok(), "{:?}", absolute_result);
         assert!(absolute_removed, "absolute workspace path must be deleted");
         assert!(relative_result.is_ok(), "{:?}", relative_result);
-        assert!(relative_removed, "home-relative workspace path must be deleted");
+        assert!(
+            relative_removed,
+            "home-relative workspace path must be deleted"
+        );
     }
 
     #[test]
@@ -2122,7 +2231,10 @@ mod tests {
         let file_exists = file.exists();
         let _ = fs::remove_dir_all(&outside);
 
-        assert!(result.is_err(), "the command must reject paths outside Workspace");
+        assert!(
+            result.is_err(),
+            "the command must reject paths outside Workspace"
+        );
         assert!(file_exists, "outside files must never be deleted");
     }
 
@@ -2270,7 +2382,10 @@ mod tests {
         assert!(result.is_ok(), "{:?}", result);
         assert!(!link_exists, "the directory symlink itself must be removed");
         assert!(outside_exists, "the linked directory must not be deleted");
-        assert!(keep_exists, "files inside the linked directory must be preserved");
+        assert!(
+            keep_exists,
+            "files inside the linked directory must be preserved"
+        );
     }
 
     #[cfg(unix)]
@@ -2291,7 +2406,10 @@ mod tests {
         let _ = fs::remove_dir_all(&link_parent);
         let _ = fs::remove_dir_all(&outside);
 
-        assert!(result.is_err(), "a symlinked Workspace root must be rejected");
+        assert!(
+            result.is_err(),
+            "a symlinked Workspace root must be rejected"
+        );
         assert!(victim_exists, "the symlink target must not be modified");
         assert!(link_exists, "the symlink itself must be left alone");
     }
@@ -2320,7 +2438,10 @@ mod tests {
         let _ = fs::remove_dir_all(&link_parent);
         let _ = fs::remove_dir_all(&outside);
 
-        assert!(result.is_err(), "a symlinked Workspace root must be rejected");
+        assert!(
+            result.is_err(),
+            "a symlinked Workspace root must be rejected"
+        );
         assert!(target_is_empty, "nothing may be copied through the symlink");
     }
 
@@ -2334,7 +2455,10 @@ mod tests {
         let keep_exists = root.join("keep.txt").exists();
         let _ = fs::remove_dir_all(&root);
 
-        assert!(result.is_err(), "a `.` alias of the Workspace root must be rejected");
+        assert!(
+            result.is_err(),
+            "a `.` alias of the Workspace root must be rejected"
+        );
         assert!(keep_exists);
     }
 
@@ -2353,7 +2477,10 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&sibling);
 
-        assert!(result.is_err(), "prefix look-alike directories must be rejected");
+        assert!(
+            result.is_err(),
+            "prefix look-alike directories must be rejected"
+        );
         assert!(keep_exists);
     }
 

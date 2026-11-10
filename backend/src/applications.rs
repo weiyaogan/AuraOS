@@ -437,7 +437,10 @@ fn not_found_message(query: &str, applications: &Arc<Vec<ApplicationEntry>>) -> 
             .iter()
             .map(|application| application.summary.name.as_str())
             .collect();
-        message = format!("I couldn't find {query} on this computer. Did you mean {}?", names.join(", "));
+        message = format!(
+            "I couldn't find {query} on this computer. Did you mean {}?",
+            names.join(", ")
+        );
     }
 
     message
@@ -1120,10 +1123,21 @@ fn launch_linux_command(program: &Path, args: &[String]) -> Result<(), String> {
         );
     }
 
+    // Spawn the calculator as a detached child process. We intentionally
+    // do not call wait() on the Child handle because we don't want to
+    // block the caller. Instead, we reap it in a background thread to
+    // prevent zombie process accumulation.
     Command::new(program)
         .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
         .spawn()
-        .map(|_| ())
+        .map(|mut child| {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        })
         .map_err(|error| format!("The application process could not be started: {error}."))
 }
 
@@ -1275,9 +1289,9 @@ fn scan_shortcut_directory(
 fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
 
+    use windows::core::BSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::BSTR;
 
     if !path.is_absolute() {
         return Err("The application shortcut path is not absolute.".to_string());
@@ -1645,7 +1659,11 @@ mod tests {
 
         let response = ambiguous_find_response("firefx", matches);
         match response {
-            FindResponse::Ambiguous { message, candidates, .. } => {
+            FindResponse::Ambiguous {
+                message,
+                candidates,
+                ..
+            } => {
                 assert_eq!(message, "Did you mean Firefox?");
                 assert_eq!(candidates.len(), 1);
                 assert_eq!(candidates[0].id, "firefox");
