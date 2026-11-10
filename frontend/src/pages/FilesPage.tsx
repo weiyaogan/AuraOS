@@ -4,7 +4,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef, DragEvent, Ke
 import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
-import { readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, getFolderSize, importToWorkspace, deleteWorkspaceItem } from '../services/files';
+import { readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, getFolderSizesBatch, importToWorkspace, deleteWorkspaceItem } from '../services/files';
 import { WorkspaceItem, WORKSPACE_DRAG_MIME, toWorkspaceItem, normalizeImportPaths, resolveDragPaths, parseWorkspaceDragPayload, isDuplicateDrop, describeImportResult } from '../services/workspaceImport';
 
 interface FileItem {
@@ -57,11 +57,11 @@ const FileCardGrid = React.memo(function FileCardGrid({ file, selected, onClick,
   const displaySize = isFolder
     ? folderSize?.calculating
       ? 'Calculating...'
-      : folderSize?.complete
-        ? formatFileSize(folderSize.size)
-        : (folderSize && folderSize.errorCount > 0)
-          ? 'Error'
-          : 'Unavailable'
+      : folderSize
+        ? folderSize.complete
+          ? formatFileSize(folderSize.size)
+          : `${formatFileSize(folderSize.size)} (incomplete)`
+        : '—'
     : file.sizeFormatted;
 
   const isFileItem = Boolean(onDragStart);
@@ -133,11 +133,11 @@ const FileRow = React.memo(function FileRow({ file, selected, onClick, onSelect,
   const displaySize = isFolder
     ? folderSize?.calculating
       ? 'Calculating...'
-      : folderSize?.complete
-        ? formatFileSize(folderSize.size)
-        : (folderSize && folderSize.errorCount > 0)
-          ? 'Error'
-          : 'Unavailable'
+      : folderSize
+        ? folderSize.complete
+          ? formatFileSize(folderSize.size)
+          : `${formatFileSize(folderSize.size)} (incomplete)`
+        : '—'
     : file.sizeFormatted;
 
   const isFileItem = Boolean(onDragStart);
@@ -514,6 +514,11 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const pickerOpenRef = useRef(false);
   const deleteInFlightRef = useRef(false);
   const lastDropRef = useRef<{ key: string; at: number } | null>(null);
+  const lastBatchRef = useRef<{ key: string; at: number } | null>(null);
+  const batchGenerationRef = useRef(0);
+
+  // Dedup window for batch folder-size requests (ms)
+  const BATCH_DEDUPE_WINDOW_MS = 1000;
 
   const loadDirectory = useCallback(async (pathSegments: string[], offsetParam = 0) => {
     setIsLoading(true);
@@ -687,59 +692,85 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     return result;
   }, [workspaceItems, workspaceSortBy, workspaceSortAsc]);
 
-  // Trigger folder size calculations for directories in the current view
+  // Trigger batch folder size calculation for directories in the current view.
+  // A single batch command is far more efficient than one IPC call per folder.
   useEffect(() => {
     if (isLoading || error) return;
 
     const directories = filteredFiles.filter(f => f.type === 'folder');
-    directories.forEach(dir => {
-      const pathKey = dir.path;
-      const existing = folderSizes.get(pathKey);
+    if (directories.length === 0) return;
 
-      // Only calculate if not already calculating and not already complete (success or permanent failure)
-      // Don't re-trigger if complete=true (success) or if complete=false with calculating=false (permanent failure)
-      const isPermanentFailure = existing && !existing.complete && !existing.calculating;
-      const isCalculating = existing && existing.calculating;
-      const isComplete = existing && existing.complete;
+    const dirPaths = directories.map(d => d.path);
 
-      if (!existing || (!isComplete && !isCalculating && !isPermanentFailure)) {
+    // Avoid starting a batch scan if one is already in flight for this directory set.
+    const batchKey = dirPaths.join('\n');
+    const now = Date.now();
+    if (lastBatchRef.current?.key === batchKey && now - lastBatchRef.current.at < BATCH_DEDUPE_WINDOW_MS) {
+      return;
+    }
+    lastBatchRef.current = { key: batchKey, at: now };
+
+    // Mark all directories as calculating
+    setFolderSizes(prev => {
+      const next = new Map(prev);
+      for (const dir of directories) {
+        const existing = next.get(dir.path);
+        if (!existing || (!existing.complete && !existing.calculating)) {
+          next.set(dir.path, { size: 0, complete: false, calculating: true, errorCount: 0, fileCount: 0 });
+        }
+      }
+      return next;
+    });
+
+    // Track this batch's generation to detect stale results
+    const batchGeneration = ++batchGenerationRef.current;
+
+    getFolderSizesBatch(currentPath.join('/') || '.')
+      .then(results => {
+        // Ignore stale results from a previous batch
+        if (batchGeneration !== batchGenerationRef.current) return;
+
+        const resultMap = new Map(results.map(r => [r.path, r]));
+
         setFolderSizes(prev => {
           const next = new Map(prev);
-          next.set(pathKey, { size: 0, complete: false, calculating: true, errorCount: 0, fileCount: 0 });
-          return next;
-        });
-
-        // Trigger async calculation
-        getFolderSize(pathKey)
-          .then(result => {
-            setFolderSizes(prev => {
-              const next = new Map(prev);
-              next.set(pathKey, {
+          for (const dir of directories) {
+            const result = resultMap.get(dir.path);
+            if (result) {
+              next.set(dir.path, {
                 size: result.size,
                 complete: result.complete,
                 calculating: false,
                 errorCount: result.error_count,
-                fileCount: result.file_count
+                fileCount: result.file_count,
               });
-              return next;
-            });
-          })
-          .catch(() => {
-            setFolderSizes(prev => {
-              const next = new Map(prev);
-              next.set(pathKey, {
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Ignore stale errors from a previous batch
+        if (batchGeneration !== batchGenerationRef.current) return;
+
+        setFolderSizes(prev => {
+          const next = new Map(prev);
+          for (const dir of directories) {
+            const existing = next.get(dir.path);
+            if (existing && existing.calculating) {
+              next.set(dir.path, {
                 size: 0,
                 complete: false,
                 calculating: false,
                 errorCount: 1,
-                fileCount: 0
+                fileCount: 0,
               });
-              return next;
-            });
-          });
-      }
-    });
-  }, [filteredFiles, isLoading, error]); // Remove folderSizes from deps to prevent re-triggering on size updates
+            }
+          }
+          return next;
+        });
+      });
+  }, [filteredFiles, isLoading, error, currentPath]); // Re-run when directory contents change
 
   // Clean up folder sizes cache when navigating away from current directory
   useEffect(() => {

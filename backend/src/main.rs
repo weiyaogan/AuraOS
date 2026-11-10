@@ -68,6 +68,7 @@ fn main() {
             filesystem::fs_stat,
             filesystem::fs_exists,
             filesystem::fs_folder_size,
+            filesystem::fs_folder_sizes_batch,
             filesystem::fs_import_to_workspace,
             filesystem::fs_delete_workspace_item
         ])

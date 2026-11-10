@@ -301,9 +301,14 @@ fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), Strin
     Ok((original, canonical))
 }
 
-// Constants for folder size calculation limits
-const MAX_FOLDER_SIZE_ENTRIES: usize = 10000;
-const MAX_FOLDER_SIZE_DEPTH: usize = 50;
+// Safety limit: if a directory tree contains more than this many entries,
+// the scan is aborted and reported as incomplete. This prevents runaway
+// scans on pathological filesystems while not affecting ordinary folders.
+const MAX_FOLDER_SIZE_ENTRIES: usize = 1_000_000;
+
+// Safety limit: maximum recursion depth for the iterative stack.
+// Prevents stack overflow on extremely deep directory trees.
+const MAX_FOLDER_SIZE_DEPTH: usize = 10_000;
 
 // Constants for workspace import limits
 const MAX_WORKSPACE_IMPORT_FILES: usize = 1000;
@@ -311,163 +316,124 @@ const MAX_WORKSPACE_IMPORT_TOTAL_SIZE: u64 = 1024 * 1024 * 1024; // 1 GB
 const MAX_WORKSPACE_IMPORT_DEPTH: usize = 100;
 const MAX_WORKSPACE_FILE_SIZE: u64 = 512 * 1024 * 1024; // 512 MB per file
 
-fn calculate_folder_size(
-    path: &Path,
-    home_canonical: &Path,
-    visited: &mut std::collections::HashSet<PathBuf>,
-    current_depth: usize,
-) -> Result<FolderSizeResult, String> {
-    if current_depth > MAX_FOLDER_SIZE_DEPTH {
-        return Ok(FolderSizeResult {
-            size: 0,
-            complete: false,
-            file_count: 0,
-            error_count: 1,
-        });
-    }
-
-    // Check if we've already visited this path (symlink loop detection)
-    let canonical =
-        fs::canonicalize(path).map_err(|e| format!("Failed to canonicalize path: {}", e))?;
-
-    if !visited.insert(canonical.clone()) {
-        // Already visited, skip to avoid infinite loop
-        return Ok(FolderSizeResult {
-            size: 0,
-            complete: true,
-            file_count: 0,
-            error_count: 0,
-        });
-    }
-
-    // Check if path is within home directory
-    if !canonical.starts_with(home_canonical) {
-        return Err("Access denied: path resolves outside home directory".to_string());
-    }
-
-    // Check blocked directories
-    if has_blocked_component(&canonical, home_canonical) {
-        return Err("Access denied: path contains restricted directory".to_string());
-    }
+fn calculate_folder_size(path: &Path, home_canonical: &Path) -> Result<FolderSizeResult, String> {
+    // Iterative depth-first traversal using an explicit stack.
+    // This avoids recursion-stack overflow on very deep directory trees.
+    //
+    // Symlinks (and Windows junctions/reparse points) are NOT followed.
+    // Each symlink is counted as an error entry so the result is never
+    // mistaken for a complete measurement when symlinks are present.
+    // This is the safest default: it prevents the scanner from escaping
+    // the sandbox, avoids double-counting files reachable via multiple
+    // symlinks, and produces predictable, deterministic sizes.
+    //
+    // The `visited` set tracks canonical paths already processed to
+    // prevent cycles (e.g. hardlinked directories on some filesystems
+    // or bind mounts) and double-counting.
+    let mut stack: Vec<PathBuf> = vec![path.to_path_buf()];
+    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
     let mut total_size = 0u64;
     let mut total_files = 0usize;
     let mut total_errors = 0usize;
     let mut complete = true;
 
-    let entries = match fs::read_dir(&canonical) {
-        Ok(e) => e,
-        Err(e) => {
-            return Err(format!("Failed to read directory: {}", e));
-        }
-    };
-
-    for entry in entries {
-        // Check if we've hit the entry limit
-        if total_files + total_errors >= MAX_FOLDER_SIZE_ENTRIES {
+    while let Some(current) = stack.pop() {
+        // Depth guard: prevent runaway traversal on pathological trees.
+        if stack.len() > MAX_FOLDER_SIZE_DEPTH {
             complete = false;
-            break;
-        }
-
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => {
-                total_errors += 1;
-                continue;
-            }
-        };
-
-        let name = entry.file_name().to_string_lossy().to_string();
-
-        // Skip . and ..
-        if name == "." || name == ".." {
             continue;
         }
 
-        let entry_path = entry.path();
+        // Entry-count guard: prevent runaway scans on enormous directories.
+        if total_files + total_errors > MAX_FOLDER_SIZE_ENTRIES {
+            complete = false;
+            continue;
+        }
 
-        // Use symlink_metadata to detect symlinks without following them
-        let metadata = match fs::symlink_metadata(&entry_path) {
-            Ok(m) => m,
+        let canonical = match fs::canonicalize(&current) {
+            Ok(c) => c,
             Err(_) => {
                 total_errors += 1;
+                complete = false;
                 continue;
             }
         };
 
-        if metadata.file_type().is_symlink() {
-            // For symlinks, check if they point within the allowed sandbox
-            let target = match fs::read_link(&entry_path) {
-                Ok(t) => t,
-                Err(_) => {
-                    total_errors += 1;
-                    continue;
-                }
-            };
-
-            // Resolve the symlink target
-            let resolved_target = if target.is_absolute() {
-                target
-            } else {
-                entry_path.parent().unwrap_or(&canonical).join(target)
-            };
-
-            let resolved_canonical = match fs::canonicalize(&resolved_target) {
-                Ok(c) => c,
-                Err(_) => {
-                    total_errors += 1;
-                    continue;
-                }
-            };
-
-            // Check if resolved target is within home directory
-            if !resolved_canonical.starts_with(home_canonical) {
-                // Symlink points outside sandbox - skip it
-                total_errors += 1;
-                continue;
-            }
-
-            // Check if resolved target is blocked
-            if has_blocked_component(&resolved_canonical, home_canonical) {
-                total_errors += 1;
-                continue;
-            }
-
-            // Recursively calculate size of the symlink target
-            let result = match calculate_folder_size(
-                &resolved_canonical,
-                home_canonical,
-                visited,
-                current_depth + 1,
-            ) {
-                Ok(r) => r,
-                Err(_) => {
-                    total_errors += 1;
-                    continue;
-                }
-            };
-            total_size = total_size.saturating_add(result.size);
-            total_files += result.file_count;
-            total_errors += result.error_count;
-            if !result.complete {
-                complete = false;
-            }
-        } else if metadata.is_dir() {
-            // Recursively calculate size of subdirectory
-            let result =
-                calculate_folder_size(&entry_path, home_canonical, visited, current_depth + 1)?;
-            total_size = total_size.saturating_add(result.size);
-            total_files += result.file_count;
-            total_errors += result.error_count;
-            if !result.complete {
-                complete = false;
-            }
-        } else if metadata.is_file() {
-            // Regular file - add its size
-            total_size = total_size.saturating_add(metadata.len());
-            total_files += 1;
+        // Skip already-visited canonical paths (cycle prevention).
+        if !visited.insert(canonical.clone()) {
+            continue;
         }
-        // Skip other file types (sockets, pipes, etc.)
+
+        // Security: path must resolve inside the home sandbox.
+        if !canonical.starts_with(home_canonical) {
+            total_errors += 1;
+            complete = false;
+            continue;
+        }
+
+        // Security: blocked directories are not scanned.
+        if has_blocked_component(&canonical, home_canonical) {
+            total_errors += 1;
+            complete = false;
+            continue;
+        }
+
+        let entries = match fs::read_dir(&canonical) {
+            Ok(e) => e,
+            Err(_) => {
+                total_errors += 1;
+                complete = false;
+                continue;
+            }
+        };
+
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(_) => {
+                    total_errors += 1;
+                    complete = false;
+                    continue;
+                }
+            };
+
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+
+            // Skip . and ..
+            if name_str == "." || name_str == ".." {
+                continue;
+            }
+
+            let entry_path = entry.path();
+
+            // Use symlink_metadata so symlinks are detected without following them.
+            let metadata = match fs::symlink_metadata(&entry_path) {
+                Ok(m) => m,
+                Err(_) => {
+                    total_errors += 1;
+                    complete = false;
+                    continue;
+                }
+            };
+
+            if metadata.file_type().is_symlink() {
+                // Do not follow symlinks / junctions / reparse points.
+                // Count as an error so the UI can show an incomplete state.
+                total_errors += 1;
+                complete = false;
+                continue;
+            }
+
+            if metadata.is_dir() {
+                stack.push(entry_path);
+            } else if metadata.is_file() {
+                total_size = total_size.saturating_add(metadata.len());
+                total_files += 1;
+            }
+            // Skip sockets, pipes, block devices, etc.
+        }
     }
 
     Ok(FolderSizeResult {
@@ -652,8 +618,124 @@ pub async fn fs_folder_size(path: String) -> Result<FolderSizeResult, String> {
         return Err("Path is not a directory".to_string());
     }
 
-    let mut visited = std::collections::HashSet::new();
-    calculate_folder_size(&canonical, &home_canonical, &mut visited, 0)
+    calculate_folder_size(&canonical, &home_canonical)
+}
+
+/// Result of a single child-folder size calculation within a batch scan.
+#[derive(Serialize, Debug, Clone)]
+pub struct FolderSizeEntry {
+    pub path: String,
+    pub size: u64,
+    pub complete: bool,
+    pub file_count: usize,
+    pub error_count: usize,
+}
+
+/// Batch folder-size command: calculates sizes for all immediate children
+/// of a directory in a single traversal. Much more efficient than calling
+/// `fs_folder_size` once per child because it avoids redundant IPC round
+/// trips and canonicalizations.
+#[command]
+pub async fn fs_folder_sizes_batch(path: String) -> Result<Vec<FolderSizeEntry>, String> {
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let (_, canonical) = if path.trim().is_empty() || path.trim() == "." {
+        (PathBuf::new(), home_canonical.clone())
+    } else {
+        resolve_path_within_base(&home, &path)?
+    };
+
+    if !canonical.is_dir() {
+        return Err("Path is not a directory".to_string());
+    }
+
+    let entries =
+        fs::read_dir(&canonical).map_err(|e| format!("Failed to read directory: {}", e))?;
+
+    let mut results: Vec<FolderSizeEntry> = Vec::new();
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => {
+                results.push(FolderSizeEntry {
+                    path: canonical.to_string_lossy().to_string(),
+                    size: 0,
+                    complete: false,
+                    file_count: 0,
+                    error_count: 1,
+                });
+                continue;
+            }
+        };
+
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+
+        if name_str == "." || name_str == ".." {
+            continue;
+        }
+
+        let entry_path = entry.path();
+        let path_str = entry_path.to_string_lossy().to_string();
+
+        let metadata = match fs::symlink_metadata(&entry_path) {
+            Ok(m) => m,
+            Err(_) => {
+                results.push(FolderSizeEntry {
+                    path: path_str,
+                    size: 0,
+                    complete: false,
+                    file_count: 0,
+                    error_count: 1,
+                });
+                continue;
+            }
+        };
+
+        if metadata.file_type().is_symlink() {
+            results.push(FolderSizeEntry {
+                path: path_str,
+                size: 0,
+                complete: false,
+                file_count: 0,
+                error_count: 1,
+            });
+            continue;
+        }
+
+        if metadata.is_dir() {
+            match calculate_folder_size(&entry_path, &home_canonical) {
+                Ok(result) => results.push(FolderSizeEntry {
+                    path: path_str,
+                    size: result.size,
+                    complete: result.complete,
+                    file_count: result.file_count,
+                    error_count: result.error_count,
+                }),
+                Err(_) => results.push(FolderSizeEntry {
+                    path: path_str,
+                    size: 0,
+                    complete: false,
+                    file_count: 0,
+                    error_count: 1,
+                }),
+            }
+        } else if metadata.is_file() {
+            results.push(FolderSizeEntry {
+                path: path_str,
+                size: metadata.len(),
+                complete: true,
+                file_count: 1,
+                error_count: 0,
+            });
+        }
+        // Skip sockets, pipes, block devices, etc.
+    }
+
+    Ok(results)
 }
 
 /// The Workspace directory itself must be a real directory. If it is replaced
@@ -1562,8 +1644,7 @@ mod tests {
         let _ = fs::remove_dir_all(&test_dir);
         fs::create_dir_all(&test_dir).unwrap();
 
-        let mut visited = std::collections::HashSet::new();
-        let result = calculate_folder_size(&test_dir, &home_canonical, &mut visited, 0);
+        let result = calculate_folder_size(&test_dir, &home_canonical);
 
         let _ = fs::remove_dir_all(&test_dir);
 
@@ -1593,8 +1674,7 @@ mod tests {
         fs::write(sub1.join("sub1.txt"), "sub1 content").unwrap();
         fs::write(sub2.join("sub2.txt"), "sub2 content").unwrap();
 
-        let mut visited = std::collections::HashSet::new();
-        let result = calculate_folder_size(&test_dir, &home_canonical, &mut visited, 0);
+        let result = calculate_folder_size(&test_dir, &home_canonical);
 
         let _ = fs::remove_dir_all(&test_dir);
 
@@ -1620,8 +1700,7 @@ mod tests {
         // so we test that the function handles errors gracefully by using
         // a path that doesn't exist (which will be handled by the caller)
         // For now, we just verify the function works with accessible files
-        let mut visited = std::collections::HashSet::new();
-        let result = calculate_folder_size(&test_dir, &home_canonical, &mut visited, 0);
+        let result = calculate_folder_size(&test_dir, &home_canonical);
 
         let _ = fs::remove_dir_all(&test_dir);
 
@@ -1652,18 +1731,17 @@ mod tests {
         let outside_link = test_dir.join("outside_link.txt");
         unix_symlink(&home, &outside_link).unwrap();
 
-        let mut visited = std::collections::HashSet::new();
-        let result = calculate_folder_size(&test_dir, &home_canonical, &mut visited, 0);
+        let result = calculate_folder_size(&test_dir, &home_canonical);
 
         let _ = fs::remove_dir_all(&test_dir);
 
         assert!(result.is_ok());
         let result = result.unwrap();
-        // Should count the target file and the symlink inside, but NOT follow the outside symlink
-        // The target file is 6 bytes, the symlink inside adds 0 (we count the target once)
-        // The outside symlink should be skipped (error_count incremented)
+        // target.txt is a regular file directly in the directory → counted (6 bytes)
+        // Both symlinks are NOT followed → counted as errors, complete=false
         assert!(result.size >= 6);
-        assert!(result.error_count >= 1); // outside symlink should be counted as error
+        assert!(result.error_count >= 2); // both symlinks are errors
+        assert!(!result.complete); // symlinks mean incomplete
     }
 
     #[test]
@@ -1674,23 +1752,24 @@ mod tests {
         let _ = fs::remove_dir_all(&test_dir);
         fs::create_dir_all(&test_dir).unwrap();
 
-        // Create a deeply nested structure (more than MAX_FOLDER_SIZE_DEPTH=50)
+        // Create a deep-but-creatable nested structure (200 levels).
+        // Each directory contains one file so we can verify complete counting.
         let mut current = test_dir.clone();
-        for i in 0..60 {
-            current = current.join(format!("level{}", i));
+        for i in 0..200 {
+            current = current.join(format!("{}", i % 10));
             fs::create_dir_all(&current).unwrap();
+            fs::write(current.join("file.txt"), "content").unwrap();
         }
-        fs::write(current.join("deep.txt"), "deep content").unwrap();
 
-        let mut visited = std::collections::HashSet::new();
-        let result = calculate_folder_size(&test_dir, &home_canonical, &mut visited, 0);
+        let result = calculate_folder_size(&test_dir, &home_canonical);
 
         let _ = fs::remove_dir_all(&test_dir);
 
         assert!(result.is_ok());
         let result = result.unwrap();
-        // Should be incomplete due to depth limit
-        assert!(!result.complete);
+        // Deep but creatable trees should be complete.
+        assert!(result.complete);
+        assert!(result.file_count >= 200);
     }
 
     #[test]
@@ -1709,6 +1788,228 @@ mod tests {
         assert_eq!(size.size, 8);
         assert_eq!(size.file_count, 2);
         assert!(size.complete);
+    }
+
+    #[test]
+    fn test_calculate_folder_size_zero_byte_files() {
+        let home = dirs::home_dir().unwrap();
+        let home_canonical = fs::canonicalize(&home).unwrap();
+        let test_dir = home.join(".auraos_test_calc_zero_byte");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        fs::write(test_dir.join("empty1.txt"), "").unwrap();
+        fs::write(test_dir.join("empty2.txt"), "").unwrap();
+        fs::write(test_dir.join("nonempty.txt"), "hello").unwrap();
+
+        let result = calculate_folder_size(&test_dir, &home_canonical);
+
+        let _ = fs::remove_dir_all(&test_dir);
+
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.size, 5);
+        assert_eq!(result.file_count, 3);
+        assert!(result.complete);
+    }
+
+    #[test]
+    fn test_calculate_folder_size_hidden_files() {
+        let home = dirs::home_dir().unwrap();
+        let home_canonical = fs::canonicalize(&home).unwrap();
+        let test_dir = home.join(".auraos_test_calc_hidden");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        fs::write(test_dir.join("visible.txt"), "visible").unwrap();
+        fs::write(test_dir.join(".hidden"), "hidden").unwrap();
+        fs::create_dir_all(test_dir.join(".hidden_dir")).unwrap();
+        fs::write(test_dir.join(".hidden_dir").join("inner.txt"), "inner").unwrap();
+
+        let result = calculate_folder_size(&test_dir, &home_canonical);
+
+        let _ = fs::remove_dir_all(&test_dir);
+
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        // Hidden files and directories are included (not blocked)
+        assert_eq!(result.size, 18); // "visible"(7) + "hidden"(6) + "inner"(5)
+        assert_eq!(result.file_count, 3);
+        assert!(result.complete);
+    }
+
+    #[test]
+    fn test_calculate_folder_size_unicode_filenames() {
+        let home = dirs::home_dir().unwrap();
+        let home_canonical = fs::canonicalize(&home).unwrap();
+        let test_dir = home.join(".auraos_test_calc_unicode");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        fs::write(test_dir.join("文档.txt"), "中文内容").unwrap();
+        fs::write(test_dir.join("résumé.txt"), "café").unwrap();
+        fs::write(test_dir.join("emoji_🚀.txt"), "rocket").unwrap();
+
+        let result = calculate_folder_size(&test_dir, &home_canonical);
+
+        let _ = fs::remove_dir_all(&test_dir);
+
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.file_count, 3);
+        assert!(result.complete);
+    }
+
+    #[test]
+    fn test_calculate_folder_size_large_files() {
+        let home = dirs::home_dir().unwrap();
+        let home_canonical = fs::canonicalize(&home).unwrap();
+        let test_dir = home.join(".auraos_test_calc_large");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        let content = vec![0u8; 1024 * 1024]; // 1 MB
+        fs::write(test_dir.join("large.bin"), &content).unwrap();
+
+        let result = calculate_folder_size(&test_dir, &home_canonical);
+
+        let _ = fs::remove_dir_all(&test_dir);
+
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        assert_eq!(result.size, 1024 * 1024);
+        assert_eq!(result.file_count, 1);
+        assert!(result.complete);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_calculate_folder_size_symlinks_not_followed() {
+        let home = dirs::home_dir().unwrap();
+        let home_canonical = fs::canonicalize(&home).unwrap();
+        let test_dir = home.join(".auraos_test_calc_symlinks");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        // Regular file
+        fs::write(test_dir.join("real.txt"), "real content").unwrap();
+
+        // Symlink to a regular file inside the directory - NOT followed
+        let target = test_dir.join("target.txt");
+        fs::write(&target, "target content").unwrap();
+        let link = test_dir.join("link.txt");
+        unix_symlink(&target, &link).unwrap();
+
+        // Symlink pointing outside sandbox - NOT followed, counted as error
+        let outside_link = test_dir.join("outside.txt");
+        unix_symlink(&home, &outside_link).unwrap();
+
+        // Dangling symlink - NOT followed, counted as error
+        let dangling = test_dir.join("dangling.txt");
+        unix_symlink(test_dir.join("nonexistent.txt"), &dangling).unwrap();
+
+        let result = calculate_folder_size(&test_dir, &home_canonical);
+
+        let _ = fs::remove_dir_all(&test_dir);
+
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        // Only regular files are counted; symlinks are NOT followed
+        // real.txt = "real content" (12 bytes), target.txt = "target content" (14 bytes)
+        assert_eq!(result.size, 26); // 12 + 14
+        assert_eq!(result.file_count, 2);
+        // All 3 symlinks are errors: link.txt, outside.txt, dangling.txt
+        assert_eq!(result.error_count, 3);
+        assert!(!result.complete);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_calculate_folder_size_symlink_loop() {
+        let home = dirs::home_dir().unwrap();
+        let home_canonical = fs::canonicalize(&home).unwrap();
+        let test_dir = home.join(".auraos_test_calc_loop");
+        let _ = fs::remove_dir_all(&test_dir);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        // Create a directory with a symlink back to itself (loop)
+        let subdir = test_dir.join("subdir");
+        fs::create_dir_all(&subdir).unwrap();
+        fs::write(subdir.join("file.txt"), "content").unwrap();
+
+        // Create symlink: subdir/loop -> test_dir (creates a cycle)
+        let loop_link = subdir.join("loop");
+        unix_symlink(&test_dir, &loop_link).unwrap();
+
+        let result = calculate_folder_size(&test_dir, &home_canonical);
+
+        let _ = fs::remove_dir_all(&test_dir);
+
+        assert!(result.is_ok());
+        let result = result.unwrap();
+        // file.txt counted once, loop symlink is an error
+        assert_eq!(result.size, 7); // "content"
+        assert_eq!(result.file_count, 1);
+        assert_eq!(result.error_count, 1); // the loop symlink
+        assert!(!result.complete);
+    }
+
+    #[test]
+    fn test_fs_folder_sizes_batch_command() {
+        let test_dir = test_home_dir("folder_size_batch");
+        let workspace = test_workspace_dir("folder_size_batch_ws");
+        let _ = fs::remove_dir_all(&test_dir);
+        let _ = fs::remove_dir_all(&workspace);
+        fs::create_dir_all(&test_dir).unwrap();
+
+        // Create subdirectories with known sizes
+        fs::create_dir_all(test_dir.join("small")).unwrap();
+        fs::write(test_dir.join("small").join("a.txt"), "hi").unwrap();
+        fs::write(test_dir.join("small").join("b.txt"), "there").unwrap();
+
+        fs::create_dir_all(test_dir.join("medium")).unwrap();
+        fs::write(
+            test_dir.join("medium").join("x.txt"),
+            "x".repeat(100).as_str(),
+        )
+        .unwrap();
+
+        fs::create_dir_all(test_dir.join("empty")).unwrap();
+
+        // Regular file at top level (not a child folder, not included in batch)
+        fs::write(test_dir.join("top.txt"), "top").unwrap();
+
+        let result = futures::executor::block_on(fs_folder_sizes_batch(
+            test_dir.to_string_lossy().to_string(),
+        ));
+
+        let _ = fs::remove_dir_all(&test_dir);
+        let _ = fs::remove_dir_all(&workspace);
+
+        assert!(result.is_ok());
+        let results = result.unwrap();
+        // Should have 4 entries: 3 directories + 1 top-level file
+        assert_eq!(results.len(), 4);
+
+        let small = results.iter().find(|r| r.path.contains("small")).unwrap();
+        assert_eq!(small.size, 7); // "hi" + "there"
+        assert_eq!(small.file_count, 2);
+        assert!(small.complete);
+
+        let medium = results.iter().find(|r| r.path.contains("medium")).unwrap();
+        assert_eq!(medium.size, 100);
+        assert_eq!(medium.file_count, 1);
+        assert!(medium.complete);
+
+        let empty = results.iter().find(|r| r.path.contains("empty")).unwrap();
+        assert_eq!(empty.size, 0);
+        assert_eq!(empty.file_count, 0);
+        assert!(empty.complete);
+
+        let top = results.iter().find(|r| r.path.contains("top.txt")).unwrap();
+        assert_eq!(top.size, 3); // "top"
+        assert_eq!(top.file_count, 1);
+        assert!(top.complete);
     }
 
     #[test]

@@ -90,6 +90,28 @@ export async function getFolderSize(path: string): Promise<FolderSizeResult> {
   }
 }
 
+/**
+ * Batch folder-size calculation: computes sizes for all immediate children
+ * of a directory in a single traversal. Much more efficient than calling
+ * `getFolderSize` once per child because it avoids redundant IPC round
+ * trips and canonicalizations.
+ */
+export async function getFolderSizesBatch(path: string): Promise<FolderSizeEntry[]> {
+  try {
+    return await invoke<FolderSizeEntry[]>('fs_folder_sizes_batch', { path });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to get folder sizes: ${path}`);
+  }
+}
+
+export interface FolderSizeEntry {
+  path: string;
+  size: number;
+  complete: boolean;
+  file_count: number;
+  error_count: number;
+}
+
 export async function importToWorkspace(paths: string[]): Promise<ImportResult> {
   try {
     return await invoke<ImportResult>('fs_import_to_workspace', { paths });
