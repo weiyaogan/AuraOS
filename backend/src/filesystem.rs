@@ -159,6 +159,7 @@ fn is_rejected_path(path: &Path) -> bool {
         // they will be validated by canonicalization + `starts_with(home_canonical)`
         // in `validate_and_resolve_path` and `resolve_path_within_base`.
         // Absolute paths outside home will be rejected by that check.
+        let _ = path;
         false
     }
 }

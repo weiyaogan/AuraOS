@@ -33,7 +33,15 @@ fn launch_first(candidates: &[&str]) -> Result<String, String> {
 
     for candidate in candidates {
         match Command::new(candidate).spawn() {
-            Ok(_) => return Ok(format!("Calculator launched using {candidate}.")),
+            Ok(mut child) => {
+                // Reap the child process in a background thread to prevent
+                // zombie process accumulation, matching the approach used
+                // in launch_linux_command.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(format!("Calculator launched using {candidate}."));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 attempts.push(format!("{candidate} was not found"));
             }

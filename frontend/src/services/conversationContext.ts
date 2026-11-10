@@ -298,11 +298,6 @@ export function detectFollowUp(
     return { intent: 'none', confidence: 'low' };
   }
 
-  // DEBUG: Log the normalized input and available messages
-  console.log('[DEBUG detectFollowUp] input:', userMessage, 'normalized:', normalized);
-  console.log('[DEBUG detectFollowUp] messages:', context.messages.map(m => `${m.role}:${m.content.substring(0,30)}`));
-  console.log('[DEBUG detectFollowUp] lastIntent:', context.lastIntent, 'lastListedItems:', context.lastListedItems.length);
-
   // Check for pending confirmation first
   const pending = getPendingAction(context);
   if (pending && pending.requiresConfirmation) {
