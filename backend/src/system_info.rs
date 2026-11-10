@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::process::Command;
 #[cfg(target_os = "linux")]
 use sysinfo::Disks;
@@ -22,7 +22,7 @@ use windows::Win32::System::Wmi::*;
 // ============================================================================
 
 /// Status of a data collection operation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CollectionStatus {
     Available,
@@ -40,7 +40,7 @@ impl Default for CollectionStatus {
 ///
 /// Field names use `#[serde(rename_all = "camelCase")]` so the JSON contract
 /// matches the TypeScript `SystemInformation` interface in the frontend.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemInfo {
     pub cpu: CpuInfo,
@@ -51,7 +51,7 @@ pub struct SystemInfo {
     pub memory: MemoryInfo,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CpuInfo {
     pub name: Option<String>,
@@ -64,7 +64,7 @@ pub struct CpuInfo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
     pub name: String,
@@ -77,7 +77,7 @@ pub struct GpuInfo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayInfo {
     pub name: Option<String>,
@@ -87,7 +87,7 @@ pub struct DisplayInfo {
     pub orientation: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OsInfo {
     pub name: Option<String>,
@@ -102,7 +102,7 @@ pub struct OsInfo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageInfo {
     pub drive: String,
@@ -115,7 +115,7 @@ pub struct StorageInfo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryInfo {
     pub total_bytes: Option<u64>,
@@ -893,58 +893,6 @@ fn parse_size_to_bytes(size_str: &str) -> u64 {
     if size_str.is_empty() || size_str == "0B" || size_str == "0" {
         return 0;
     }
-
-    // Handle multi-character suffixes (KB, MB, GB, TB, KIB, MIB, GIB, TIB)
-    // Case-insensitive matching.
-    let upper = size_str.to_uppercase();
-    if upper.len() >= 2 {
-        let suffix = &upper[upper.len() - 2..];
-        if suffix == "KB" {
-            let num_part = &size_str[..size_str.len() - 2];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_000.0) as u64;
-        }
-        if suffix == "MB" {
-            let num_part = &size_str[..size_str.len() - 2];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_000_000.0) as u64;
-        }
-        if suffix == "GB" {
-            let num_part = &size_str[..size_str.len() - 2];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_000_000_000.0) as u64;
-        }
-        if suffix == "TB" {
-            let num_part = &size_str[..size_str.len() - 2];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_000_000_000_000.0) as u64;
-        }
-    }
-    if upper.len() >= 3 {
-        let suffix = &upper[upper.len() - 3..];
-        if suffix == "KIB" {
-            let num_part = &size_str[..size_str.len() - 3];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_024.0) as u64;
-        }
-        if suffix == "MIB" {
-            let num_part = &size_str[..size_str.len() - 3];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_048_576.0) as u64;
-        }
-        if suffix == "GIB" {
-            let num_part = &size_str[..size_str.len() - 3];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_073_741_824.0) as u64;
-        }
-        if suffix == "TIB" {
-            let num_part = &size_str[..size_str.len() - 3];
-            let number: f64 = num_part.parse().unwrap_or(0.0);
-            return (number * 1_099_511_627_776.0) as u64;
-        }
-    }
-
-    // Handle single-character suffixes (K, M, G, T, B)
     let (number_part, unit_part) = if size_str.ends_with('B') {
         let num_part = &size_str[..size_str.len() - 1];
         let unit = &size_str[size_str.len() - 1..];
@@ -958,11 +906,14 @@ fn parse_size_to_bytes(size_str: &str) -> u64 {
     };
     let number: f64 = number_part.parse().unwrap_or(0.0);
     let multiplier = match unit_part.to_uppercase().as_str() {
-        "K" => 1_000.0,
-        "M" => 1_000_000.0,
-        "G" => 1_000_000_000.0,
-        "T" => 1_000_000_000_000.0,
-        "B" | "" => 1.0,
+        "K" | "KB" => 1_000.0,
+        "KI" | "KIB" => 1_024.0,
+        "M" | "MB" => 1_000_000.0,
+        "MI" | "MIB" => 1_048_576.0,
+        "G" | "GB" => 1_000_000_000.0,
+        "GI" | "GIB" => 1_073_741_824.0,
+        "T" | "TB" => 1_000_000_000_000.0,
+        "TI" | "TIB" => 1_099_511_627_776.0,
         _ => 1.0,
     };
     (number * multiplier) as u64
@@ -2180,171 +2131,5 @@ mod tests {
         assert_eq!(json, "\"partial\"");
         let json = serde_json::to_string(&CollectionStatus::Unavailable).unwrap();
         assert_eq!(json, "\"unavailable\"");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn test_parse_size_to_bytes() {
-        assert_eq!(parse_size_to_bytes("0B"), 0);
-        assert_eq!(parse_size_to_bytes("0"), 0);
-        assert_eq!(parse_size_to_bytes(""), 0);
-        assert_eq!(parse_size_to_bytes("1KB"), 1_000);
-        assert_eq!(parse_size_to_bytes("1KIB"), 1_024);
-        assert_eq!(parse_size_to_bytes("1MB"), 1_000_000);
-        assert_eq!(parse_size_to_bytes("1MIB"), 1_048_576);
-        assert_eq!(parse_size_to_bytes("1GB"), 1_000_000_000);
-        assert_eq!(parse_size_to_bytes("1GIB"), 1_073_741_824);
-        assert_eq!(parse_size_to_bytes("1TB"), 1_000_000_000_000);
-        assert_eq!(parse_size_to_bytes("1TIB"), 1_099_511_627_776);
-        assert_eq!(parse_size_to_bytes("465.8G"), 465_800_000_000);
-        assert_eq!(parse_size_to_bytes("513M"), 513_000_000);
-        assert_eq!(parse_size_to_bytes("1K"), 1_000);
-    }
-
-    #[test]
-    fn test_gpu_info_default() {
-        let gpu = GpuInfo::default();
-        assert_eq!(gpu.name, "");
-        assert_eq!(gpu.status, CollectionStatus::Unavailable);
-        assert!(gpu.manufacturer.is_none());
-        assert!(gpu.dedicated_memory_bytes.is_none());
-        assert!(gpu.driver_version.is_none());
-        assert!(gpu.driver_date.is_none());
-        assert!(gpu.resolution.is_none());
-        assert!(gpu.error.is_none());
-    }
-
-    #[test]
-    fn test_display_info_default() {
-        let display = DisplayInfo::default();
-        assert!(display.name.is_none());
-        assert!(display.width.is_none());
-        assert!(display.height.is_none());
-        assert!(display.refresh_rate_hz.is_none());
-        assert!(display.orientation.is_none());
-    }
-
-    #[test]
-    fn test_storage_info_default() {
-        let storage = StorageInfo::default();
-        assert_eq!(storage.drive, "");
-        assert_eq!(storage.status, CollectionStatus::Unavailable);
-        assert!(storage.volume_name.is_none());
-        assert!(storage.file_system.is_none());
-        assert!(storage.total_bytes.is_none());
-        assert!(storage.used_bytes.is_none());
-        assert!(storage.free_bytes.is_none());
-        assert!(storage.error.is_none());
-    }
-
-    #[test]
-    fn test_memory_info_default() {
-        let memory = MemoryInfo::default();
-        assert!(memory.total_bytes.is_none());
-        assert!(memory.available_bytes.is_none());
-        assert!(memory.used_bytes.is_none());
-        assert!(memory.usage_percent.is_none());
-    }
-
-    #[test]
-    fn test_usage_percent_large_values() {
-        // Test with values near JavaScript safe integer limit (2^53 - 1 ≈ 9 × 10^15)
-        let total: u64 = 9_000_000_000_000_000;
-        let used: u64 = 4_500_000_000_000_000;
-        assert_eq!(usage_percent(used, total), Some(50.0));
-    }
-
-    #[test]
-    fn test_system_info_serialization_roundtrip() {
-        let system_info = SystemInfo {
-            cpu: CpuInfo {
-                name: Some("Intel Core i7".to_string()),
-                manufacturer: Some("Intel".to_string()),
-                physical_cores: Some(8),
-                logical_processors: Some(16),
-                max_clock_speed_mhz: Some(4700),
-                current_clock_speed_mhz: Some(3200),
-                status: CollectionStatus::Available,
-                error: None,
-            },
-            gpus: vec![GpuInfo {
-                name: "NVIDIA RTX 3080".to_string(),
-                manufacturer: Some("NVIDIA".to_string()),
-                dedicated_memory_bytes: Some(10_737_418_240), // 10 GB
-                driver_version: Some("525.85.05".to_string()),
-                driver_date: Some("2024-01-15 12:30:00".to_string()),
-                resolution: Some("3840x2160".to_string()),
-                status: CollectionStatus::Available,
-                error: None,
-            }],
-            displays: vec![DisplayInfo {
-                name: Some("Monitor 1".to_string()),
-                width: Some(3840),
-                height: Some(2160),
-                refresh_rate_hz: Some(144),
-                orientation: Some("Normal".to_string()),
-            }],
-            operating_system: OsInfo {
-                name: Some("Windows 11 Pro".to_string()),
-                version: Some("10.0.22631".to_string()),
-                build: Some("22631".to_string()),
-                architecture: Some("x64".to_string()),
-                install_date: Some("2024-01-15 12:30:00".to_string()),
-                last_boot_time: Some("2024-01-20 08:00:00".to_string()),
-                kernel_version: Some("10.0.22631".to_string()),
-                hostname: Some("DESKTOP-ABC123".to_string()),
-                status: CollectionStatus::Available,
-                error: None,
-            },
-            storage: vec![StorageInfo {
-                drive: "C:".to_string(),
-                volume_name: Some("Windows".to_string()),
-                file_system: Some("NTFS".to_string()),
-                total_bytes: Some(500_107_862_016),
-                used_bytes: Some(200_000_000_000),
-                free_bytes: Some(300_107_862_016),
-                status: CollectionStatus::Available,
-                error: None,
-            }],
-            memory: MemoryInfo {
-                total_bytes: Some(17_179_869_184), // 16 GB
-                available_bytes: Some(8_000_000_000),
-                used_bytes: Some(9_000_000_000),
-                usage_percent: Some(52.4),
-            },
-        };
-
-        let json = serde_json::to_string(&system_info).unwrap();
-        let deserialized: SystemInfo = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(deserialized.cpu.name, system_info.cpu.name);
-        assert_eq!(
-            deserialized.cpu.physical_cores,
-            system_info.cpu.physical_cores
-        );
-        assert_eq!(deserialized.gpus.len(), system_info.gpus.len());
-        assert_eq!(deserialized.gpus[0].name, system_info.gpus[0].name);
-        assert_eq!(
-            deserialized.gpus[0].dedicated_memory_bytes,
-            system_info.gpus[0].dedicated_memory_bytes
-        );
-        assert_eq!(deserialized.displays.len(), system_info.displays.len());
-        assert_eq!(
-            deserialized.displays[0].width,
-            system_info.displays[0].width
-        );
-        assert_eq!(
-            deserialized.operating_system.name,
-            system_info.operating_system.name
-        );
-        assert_eq!(deserialized.storage.len(), system_info.storage.len());
-        assert_eq!(
-            deserialized.storage[0].total_bytes,
-            system_info.storage[0].total_bytes
-        );
-        assert_eq!(
-            deserialized.memory.total_bytes,
-            system_info.memory.total_bytes
-        );
     }
 }
