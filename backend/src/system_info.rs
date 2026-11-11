@@ -1034,15 +1034,21 @@ fn collect_windows_cpu() -> CpuInfo {
         }
     };
 
-    let services: IWbemServices = match locator.ConnectServer(
-        &BSTR::from(r"ROOT\CIMV2"),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        0,
-        &BSTR::from(""),
-        None::<&IWbemContext>,
-    ) {
+    let services: IWbemServices = match unsafe {
+        // ConnectServer is unsafe because it takes raw pointers and BSTR
+        // parameters. All arguments here are owned BSTR values with valid
+        // lifetimes for the duration of the call, and None for the context
+        // pointer means no additional context is needed.
+        locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            0,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        )
+    } {
         Ok(s) => s,
         Err(e) => {
             return CpuInfo {
@@ -1295,15 +1301,21 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
         }
     };
 
-    let services: IWbemServices = match locator.ConnectServer(
-        &BSTR::from(r"ROOT\CIMV2"),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        0,
-        &BSTR::from(""),
-        None::<&IWbemContext>,
-    ) {
+    let services: IWbemServices = match unsafe {
+        // ConnectServer is unsafe because it takes raw pointers and BSTR
+        // parameters. All arguments here are owned BSTR values with valid
+        // lifetimes for the duration of the call, and None for the context
+        // pointer means no additional context is needed.
+        locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            0,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        )
+    } {
         Ok(s) => s,
         Err(e) => {
             return vec![GpuInfo {
@@ -1672,15 +1684,21 @@ fn collect_windows_os() -> OsInfo {
         }
     };
 
-    let services: IWbemServices = match locator.ConnectServer(
-        &BSTR::from(r"ROOT\CIMV2"),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        0,
-        &BSTR::from(""),
-        None::<&IWbemContext>,
-    ) {
+    let services: IWbemServices = match unsafe {
+        // ConnectServer is unsafe because it takes raw pointers and BSTR
+        // parameters. All arguments here are owned BSTR values with valid
+        // lifetimes for the duration of the call, and None for the context
+        // pointer means no additional context is needed.
+        locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            0,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        )
+    } {
         Ok(s) => s,
         Err(e) => {
             return OsInfo {
@@ -1906,15 +1924,21 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
         }
     };
 
-    let services: IWbemServices = match locator.ConnectServer(
-        &BSTR::from(r"ROOT\CIMV2"),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        &BSTR::from(""),
-        0,
-        &BSTR::from(""),
-        None::<&IWbemContext>,
-    ) {
+    let services: IWbemServices = match unsafe {
+        // ConnectServer is unsafe because it takes raw pointers and BSTR
+        // parameters. All arguments here are owned BSTR values with valid
+        // lifetimes for the duration of the call, and None for the context
+        // pointer means no additional context is needed.
+        locator.ConnectServer(
+            &BSTR::from(r"ROOT\CIMV2"),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            &BSTR::from(""),
+            0,
+            &BSTR::from(""),
+            None::<&IWbemContext>,
+        )
+    } {
         Ok(s) => s,
         Err(e) => {
             return vec![StorageInfo {
