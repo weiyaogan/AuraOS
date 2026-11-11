@@ -37,7 +37,9 @@ export interface FolderSizeResult {
   size: number;
   complete: boolean;
   file_count: number;
+  directory_count: number;
   error_count: number;
+  skipped_count: number;
 }
 
 export interface ImportResult {
@@ -109,7 +111,9 @@ export interface FolderSizeEntry {
   size: number;
   complete: boolean;
   file_count: number;
+  directory_count: number;
   error_count: number;
+  skipped_count: number;
 }
 
 export async function importToWorkspace(paths: string[]): Promise<ImportResult> {

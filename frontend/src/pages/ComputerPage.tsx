@@ -563,9 +563,9 @@ function StorageSection({ storage }: { storage: StorageInfo[] }) {
       <div className="divide-y divide-[#d7dfd6]">
         {storage.map((drive, index) => {
           const statusColor = drive.status === 'available' ? '#496957' : drive.status === 'partial' ? '#f59e0b' : '#b45454';
-          const total = drive.totalBytes ?? 0;
-          const used = drive.usedBytes ?? 0;
-          const pct = total > 0 ? Math.round((used / total) * 100) : 0;
+          const total = drive.totalBytes;
+          const used = drive.usedBytes;
+          const pct = total !== null && used !== null && total > 0 ? Math.round((used / total) * 100) : null;
 
           return (
             <div key={`${drive.drive}-${index}`} className="px-5 py-4">
@@ -588,20 +588,20 @@ function StorageSection({ storage }: { storage: StorageInfo[] }) {
               <div className="px-5 py-2">
                 <div className="flex items-center justify-between text-[11px] mb-1">
                   <span className="text-[#7d8d82]">Used</span>
-                  <span className="text-[#7d8d82] font-mono">{formatBytes(drive.usedBytes)}</span>
+                  <span className="text-[#7d8d82] font-mono">{formatBytes(used)}</span>
                 </div>
                 <div className="h-1.5 bg-[#d7dfd6] rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all duration-500"
                     style={{
-                      width: total > 0 ? `${Math.min(pct, 100)}%` : '0%',
+                      width: pct !== null ? `${Math.min(pct, 100)}%` : '0%',
                       backgroundColor: statusColor,
                     }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] mt-1">
-                  <span className="text-[#7d8d82] font-mono">{formatBytes(drive.totalBytes)} total</span>
-                  <span className="text-[#7d8d82] font-mono">{pct}% used</span>
+                  <span className="text-[#7d8d82] font-mono">{formatBytes(total)} total</span>
+                  <span className="text-[#7d8d82] font-mono">{pct !== null ? `${pct}% used` : 'Not available'}</span>
                 </div>
               </div>
             </div>

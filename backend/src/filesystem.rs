@@ -67,7 +67,9 @@ pub struct FolderSizeResult {
     pub size: u64,
     pub complete: bool,
     pub file_count: usize,
+    pub directory_count: usize,
     pub error_count: usize,
+    pub skipped_count: usize,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -308,7 +310,7 @@ const MAX_FOLDER_SIZE_ENTRIES: usize = 1_000_000;
 
 // Safety limit: maximum recursion depth for the iterative stack.
 // Prevents stack overflow on extremely deep directory trees.
-const MAX_FOLDER_SIZE_DEPTH: usize = 10_000;
+const MAX_FOLDER_SIZE_DEPTH: u32 = 10_000;
 
 // Constants for workspace import limits
 const MAX_WORKSPACE_IMPORT_FILES: usize = 1000;
@@ -321,34 +323,38 @@ fn calculate_folder_size(path: &Path, home_canonical: &Path) -> Result<FolderSiz
     // This avoids recursion-stack overflow on very deep directory trees.
     //
     // Symlinks (and Windows junctions/reparse points) are NOT followed.
-    // Each symlink is counted as an error entry so the result is never
-    // mistaken for a complete measurement when symlinks are present.
-    // This is the safest default: it prevents the scanner from escaping
-    // the sandbox, avoids double-counting files reachable via multiple
-    // symlinks, and produces predictable, deterministic sizes.
+    // Symlinks are skipped silently — they are normal filesystem entries,
+    // not errors. Only genuine access failures (permission denied, etc.)
+    // mark the result as incomplete.
     //
     // The `visited` set tracks canonical paths already processed to
     // prevent cycles (e.g. hardlinked directories on some filesystems
     // or bind mounts) and double-counting.
-    let mut stack: Vec<PathBuf> = vec![path.to_path_buf()];
+    let mut stack: Vec<(PathBuf, u32)> = vec![(path.to_path_buf(), 0)];
     let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
     let mut total_size = 0u64;
     let mut total_files = 0usize;
+    let mut total_dirs = 0usize;
     let mut total_errors = 0usize;
+    let mut total_skipped = 0usize;
     let mut complete = true;
 
-    while let Some(current) = stack.pop() {
+    while let Some((current, depth)) = stack.pop() {
         // Depth guard: prevent runaway traversal on pathological trees.
-        if stack.len() > MAX_FOLDER_SIZE_DEPTH {
+        // Uses actual path depth (number of components) rather than stack
+        // size, so wide directory trees don't trigger a false positive.
+        if depth > MAX_FOLDER_SIZE_DEPTH {
+            total_errors += 1;
             complete = false;
             continue;
         }
 
         // Entry-count guard: prevent runaway scans on enormous directories.
         if total_files + total_errors > MAX_FOLDER_SIZE_ENTRIES {
+            total_errors += 1;
             complete = false;
-            continue;
+            break;
         }
 
         let canonical = match fs::canonicalize(&current) {
@@ -388,6 +394,8 @@ fn calculate_folder_size(path: &Path, home_canonical: &Path) -> Result<FolderSiz
             }
         };
 
+        total_dirs += 1;
+
         for entry in entries {
             let entry = match entry {
                 Ok(e) => e,
@@ -420,14 +428,16 @@ fn calculate_folder_size(path: &Path, home_canonical: &Path) -> Result<FolderSiz
 
             if metadata.file_type().is_symlink() {
                 // Do not follow symlinks / junctions / reparse points.
-                // Count as an error so the UI can show an incomplete state.
-                total_errors += 1;
-                complete = false;
+                // Symlinks are skipped silently — they are normal filesystem
+                // entries, not errors. Count them as skipped so the UI can
+                // distinguish "complete with skipped items" from "incomplete
+                // due to errors."
+                total_skipped += 1;
                 continue;
             }
 
             if metadata.is_dir() {
-                stack.push(entry_path);
+                stack.push((entry_path, depth + 1));
             } else if metadata.is_file() {
                 total_size = total_size.saturating_add(metadata.len());
                 total_files += 1;
@@ -440,7 +450,9 @@ fn calculate_folder_size(path: &Path, home_canonical: &Path) -> Result<FolderSiz
         size: total_size,
         complete,
         file_count: total_files,
+        directory_count: total_dirs,
         error_count: total_errors,
+        skipped_count: total_skipped,
     })
 }
 
@@ -628,7 +640,9 @@ pub struct FolderSizeEntry {
     pub size: u64,
     pub complete: bool,
     pub file_count: usize,
+    pub directory_count: usize,
     pub error_count: usize,
+    pub skipped_count: usize,
 }
 
 /// Batch folder-size command: calculates sizes for all immediate children
@@ -665,7 +679,9 @@ pub async fn fs_folder_sizes_batch(path: String) -> Result<Vec<FolderSizeEntry>,
                     size: 0,
                     complete: false,
                     file_count: 0,
+                    directory_count: 0,
                     error_count: 1,
+                    skipped_count: 0,
                 });
                 continue;
             }
@@ -689,7 +705,9 @@ pub async fn fs_folder_sizes_batch(path: String) -> Result<Vec<FolderSizeEntry>,
                     size: 0,
                     complete: false,
                     file_count: 0,
+                    directory_count: 0,
                     error_count: 1,
+                    skipped_count: 0,
                 });
                 continue;
             }
@@ -699,9 +717,11 @@ pub async fn fs_folder_sizes_batch(path: String) -> Result<Vec<FolderSizeEntry>,
             results.push(FolderSizeEntry {
                 path: path_str,
                 size: 0,
-                complete: false,
+                complete: true,
                 file_count: 0,
-                error_count: 1,
+                directory_count: 0,
+                error_count: 0,
+                skipped_count: 1,
             });
             continue;
         }
@@ -713,14 +733,18 @@ pub async fn fs_folder_sizes_batch(path: String) -> Result<Vec<FolderSizeEntry>,
                     size: result.size,
                     complete: result.complete,
                     file_count: result.file_count,
+                    directory_count: result.directory_count,
                     error_count: result.error_count,
+                    skipped_count: result.skipped_count,
                 }),
                 Err(_) => results.push(FolderSizeEntry {
                     path: path_str,
                     size: 0,
                     complete: false,
                     file_count: 0,
+                    directory_count: 0,
                     error_count: 1,
+                    skipped_count: 0,
                 }),
             }
         } else if metadata.is_file() {
@@ -729,7 +753,9 @@ pub async fn fs_folder_sizes_batch(path: String) -> Result<Vec<FolderSizeEntry>,
                 size: metadata.len(),
                 complete: true,
                 file_count: 1,
+                directory_count: 0,
                 error_count: 0,
+                skipped_count: 0,
             });
         }
         // Skip sockets, pipes, block devices, etc.
@@ -1738,10 +1764,11 @@ mod tests {
         assert!(result.is_ok());
         let result = result.unwrap();
         // target.txt is a regular file directly in the directory → counted (6 bytes)
-        // Both symlinks are NOT followed → counted as errors, complete=false
+        // Both symlinks are NOT followed → counted as skipped, complete=true
         assert!(result.size >= 6);
-        assert!(result.error_count >= 2); // both symlinks are errors
-        assert!(!result.complete); // symlinks mean incomplete
+        assert_eq!(result.error_count, 0); // no errors
+        assert_eq!(result.skipped_count, 2); // both symlinks skipped
+        assert!(result.complete); // symlinks skipped, not errors
     }
 
     #[test]
@@ -1918,9 +1945,10 @@ mod tests {
         // real.txt = "real content" (12 bytes), target.txt = "target content" (14 bytes)
         assert_eq!(result.size, 26); // 12 + 14
         assert_eq!(result.file_count, 2);
-        // All 3 symlinks are errors: link.txt, outside.txt, dangling.txt
-        assert_eq!(result.error_count, 3);
-        assert!(!result.complete);
+        // All 3 symlinks are skipped, not errors
+        assert_eq!(result.error_count, 0);
+        assert_eq!(result.skipped_count, 3); // link.txt, outside.txt, dangling.txt
+        assert!(result.complete); // symlinks skipped, not errors
     }
 
     #[cfg(unix)]
@@ -1947,11 +1975,12 @@ mod tests {
 
         assert!(result.is_ok());
         let result = result.unwrap();
-        // file.txt counted once, loop symlink is an error
+        // file.txt counted once, loop symlink is skipped
         assert_eq!(result.size, 7); // "content"
         assert_eq!(result.file_count, 1);
-        assert_eq!(result.error_count, 1); // the loop symlink
-        assert!(!result.complete);
+        assert_eq!(result.error_count, 0); // no errors
+        assert_eq!(result.skipped_count, 1); // the loop symlink
+        assert!(result.complete); // symlinks skipped, not errors
     }
 
     #[test]

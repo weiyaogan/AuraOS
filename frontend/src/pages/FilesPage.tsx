@@ -60,7 +60,7 @@ const FileCardGrid = React.memo(function FileCardGrid({ file, selected, onClick,
       : folderSize
         ? folderSize.complete
           ? formatFileSize(folderSize.size)
-          : `${formatFileSize(folderSize.size)} (incomplete)`
+          : `${formatFileSize(folderSize.size)} (partial)`
         : '—'
     : file.sizeFormatted;
 
@@ -136,7 +136,7 @@ const FileRow = React.memo(function FileRow({ file, selected, onClick, onSelect,
       : folderSize
         ? folderSize.complete
           ? formatFileSize(folderSize.size)
-          : `${formatFileSize(folderSize.size)} (incomplete)`
+          : `${formatFileSize(folderSize.size)} (partial)`
         : '—'
     : file.sizeFormatted;
 
