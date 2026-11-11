@@ -6,7 +6,7 @@ use sysinfo::Disks;
 use sysinfo::System;
 
 #[cfg(target_os = "windows")]
-use windows::core::BSTR;
+use windows::core::{BSTR, PCWSTR};
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::*;
 #[cfg(target_os = "windows")]
@@ -1004,8 +1004,8 @@ fn collect_windows_cpu() -> CpuInfo {
             None,
         )
     };
-    if hr.0 < 0 {
-        let code = hr.0 as u32;
+    if let Err(e) = hr {
+        let code = e.code().0 as u32;
         if code != RPC_E_TOO_LATE.0 as u32 {
             return CpuInfo {
                 status: CollectionStatus::Unavailable,
@@ -1106,7 +1106,7 @@ fn collect_windows_cpu() -> CpuInfo {
             // Name
             let mut name_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let name = variant_to_string(&name_var);
                 if !name.is_empty() && cpu_name.is_empty() {
                     cpu_name = name;
@@ -1117,7 +1117,7 @@ fn collect_windows_cpu() -> CpuInfo {
             let mut manuf_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("Manufacturer"), 0, &mut manuf_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let manufacturer = variant_to_string(&manuf_var);
                 if !manufacturer.is_empty() && cpu_manufacturer.is_empty() {
                     cpu_manufacturer = manufacturer;
@@ -1128,7 +1128,7 @@ fn collect_windows_cpu() -> CpuInfo {
             let mut cores_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("NumberOfCores"), 0, &mut cores_var, None, None) };
-            if hr.0 >= 0 && physical_cores.is_none() {
+            if hr.is_ok() && physical_cores.is_none() {
                 let cores = variant_to_u32(&cores_var);
                 if cores > 0 {
                     physical_cores = Some(cores);
@@ -1146,7 +1146,7 @@ fn collect_windows_cpu() -> CpuInfo {
                     None,
                 )
             };
-            if hr.0 >= 0 && logical_processors.is_none() {
+            if hr.is_ok() && logical_processors.is_none() {
                 let logical = variant_to_u32(&logical_var);
                 if logical > 0 {
                     logical_processors = Some(logical);
@@ -1164,7 +1164,7 @@ fn collect_windows_cpu() -> CpuInfo {
                     None,
                 )
             };
-            if hr.0 >= 0 && max_clock_speed_mhz.is_none() {
+            if hr.is_ok() && max_clock_speed_mhz.is_none() {
                 let freq = variant_to_u32(&max_freq_var);
                 if freq > 0 {
                     max_clock_speed_mhz = Some(freq as u64);
@@ -1182,7 +1182,7 @@ fn collect_windows_cpu() -> CpuInfo {
                     None,
                 )
             };
-            if hr.0 >= 0 && current_clock_speed_mhz.is_none() {
+            if hr.is_ok() && current_clock_speed_mhz.is_none() {
                 let freq = variant_to_u32(&curr_freq_var);
                 if freq > 0 {
                     current_clock_speed_mhz = Some(freq as u64);
@@ -1256,8 +1256,8 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
             None,
         )
     };
-    if hr.0 < 0 {
-        let code = hr.0 as u32;
+    if let Err(e) = hr {
+        let code = e.code().0 as u32;
         if code != RPC_E_TOO_LATE.0 as u32 {
             return vec![GpuInfo {
                 name: "Unknown".to_string(),
@@ -1370,7 +1370,7 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
         if let Some(object) = objects[0].as_mut() {
             let mut name_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
-            if hr.0 < 0 {
+            if hr.is_err() {
                 continue;
             }
             let name = variant_to_string(&name_var);
@@ -1388,7 +1388,7 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
                     None,
                 )
             };
-            let manufacturer = if hr.0 >= 0 {
+            let manufacturer = if hr.is_ok() {
                 let m = variant_to_string(&manufacturer_var);
                 if m.is_empty() {
                     None
@@ -1401,7 +1401,7 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
 
             let mut ram_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("AdapterRAM"), 0, &mut ram_var, None, None) };
-            let dedicated_memory_bytes = if hr.0 >= 0 {
+            let dedicated_memory_bytes = if hr.is_ok() {
                 let ram = variant_to_u64(&ram_var);
                 if ram > 0 {
                     Some(ram)
@@ -1422,7 +1422,7 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
                     None,
                 )
             };
-            let driver_version = if hr.0 >= 0 {
+            let driver_version = if hr.is_ok() {
                 let dv = variant_to_string(&driver_ver_var);
                 if dv.is_empty() {
                     None
@@ -1443,7 +1443,7 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
                     None,
                 )
             };
-            let driver_date = if hr.0 >= 0 {
+            let driver_date = if hr.is_ok() {
                 let dd = variant_to_string(&driver_date_var);
                 if dd.is_empty() {
                     None
@@ -1474,7 +1474,7 @@ fn collect_windows_gpus() -> Vec<GpuInfo> {
                     None,
                 )
             };
-            let resolution = if hr.0 >= 0 && hr2.0 >= 0 {
+            let resolution = if hr.is_ok() && hr2.is_ok() {
                 let w = variant_to_u32(&width_var);
                 let h = variant_to_u32(&height_var);
                 if w > 0 && h > 0 {
@@ -1565,7 +1565,7 @@ fn collect_windows_displays() -> Vec<DisplayInfo> {
                             None
                         },
                         Some(orientation_to_string(
-                            dev_mode.Anonymous1.Anonymous2.dmDisplayOrientation,
+                            dev_mode.Anonymous1.Anonymous2.dmDisplayOrientation.0,
                         )),
                     )
                 } else {
@@ -1643,8 +1643,8 @@ fn collect_windows_os() -> OsInfo {
             None,
         )
     };
-    if hr.0 < 0 {
-        let code = hr.0 as u32;
+    if let Err(e) = hr {
+        let code = e.code().0 as u32;
         if code != RPC_E_TOO_LATE.0 as u32 {
             return OsInfo {
                 status: CollectionStatus::Unavailable,
@@ -1744,7 +1744,7 @@ fn collect_windows_os() -> OsInfo {
             // Caption
             let mut caption_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("Caption"), 0, &mut caption_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let caption = variant_to_string(&caption_var);
                 if !caption.is_empty() {
                     name = Some(caption);
@@ -1754,7 +1754,7 @@ fn collect_windows_os() -> OsInfo {
             // Version
             let mut version_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("Version"), 0, &mut version_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let ver = variant_to_string(&version_var);
                 if !ver.is_empty() {
                     version = Some(ver);
@@ -1765,7 +1765,7 @@ fn collect_windows_os() -> OsInfo {
             let mut build_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("BuildNumber"), 0, &mut build_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let bld = variant_to_string(&build_var);
                 if !bld.is_empty() {
                     build = Some(bld);
@@ -1776,7 +1776,7 @@ fn collect_windows_os() -> OsInfo {
             let mut arch_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("OSArchitecture"), 0, &mut arch_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let arch = variant_to_string(&arch_var);
                 if !arch.is_empty() {
                     architecture = Some(arch);
@@ -1787,7 +1787,7 @@ fn collect_windows_os() -> OsInfo {
             let mut install_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("InstallDate"), 0, &mut install_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let id = variant_to_string(&install_var);
                 if !id.is_empty() {
                     install_date = Some(wmi_date_to_string(&id));
@@ -1798,7 +1798,7 @@ fn collect_windows_os() -> OsInfo {
             let mut boot_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("LastBootUpTime"), 0, &mut boot_var, None, None) };
-            if hr.0 >= 0 {
+            if hr.is_ok() {
                 let bt = variant_to_string(&boot_var);
                 if !bt.is_empty() {
                     last_boot_time = Some(wmi_date_to_string(&bt));
@@ -1867,8 +1867,8 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
             None,
         )
     };
-    if hr.0 < 0 {
-        let code = hr.0 as u32;
+    if let Err(e) = hr {
+        let code = e.code().0 as u32;
         if code != RPC_E_TOO_LATE.0 as u32 {
             return vec![StorageInfo {
                 drive: "Unknown".to_string(),
@@ -1984,7 +1984,7 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
             let mut device_id_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
-            let drive = if hr.0 >= 0 {
+            let drive = if hr.is_ok() {
                 let d = variant_to_string(&device_id_var);
                 if d.is_empty() {
                     "Unknown".to_string()
@@ -1999,7 +1999,7 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
             let mut volume_var: VARIANT = VARIANT::default();
             let hr =
                 unsafe { object.Get(&BSTR::from("VolumeName"), 0, &mut volume_var, None, None) };
-            let volume_name = if hr.0 >= 0 {
+            let volume_name = if hr.is_ok() {
                 let v = variant_to_string(&volume_var);
                 if v.is_empty() {
                     None
@@ -2013,7 +2013,7 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
             // FileSystem
             let mut fs_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("FileSystem"), 0, &mut fs_var, None, None) };
-            let file_system = if hr.0 >= 0 {
+            let file_system = if hr.is_ok() {
                 let f = variant_to_string(&fs_var);
                 if f.is_empty() {
                     None
@@ -2027,7 +2027,7 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
             // Size
             let mut size_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
-            let total_bytes = if hr.0 >= 0 {
+            let total_bytes = if hr.is_ok() {
                 let s = variant_to_u64(&size_var);
                 if s > 0 {
                     Some(s)
@@ -2041,7 +2041,7 @@ fn collect_windows_storage() -> Vec<StorageInfo> {
             // FreeSpace
             let mut free_var: VARIANT = VARIANT::default();
             let hr = unsafe { object.Get(&BSTR::from("FreeSpace"), 0, &mut free_var, None, None) };
-            let free_bytes = if hr.0 >= 0 {
+            let free_bytes = if hr.is_ok() {
                 let f = variant_to_u64(&free_var);
                 if f > 0 {
                     Some(f)
