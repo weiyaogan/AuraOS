@@ -1436,11 +1436,24 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_gpu_software_adapter_flag() {
-        // DXGI_ADAPTER_FLAG_SOFTWARE = 0x1
-        assert!(DXGI_ADAPTER_FLAG_SOFTWARE.0 == 0x1);
-        assert!(0x1u32 & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0);
-        assert!(0x0u32 & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) == 0);
-        assert!(0x3u32 & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0);
+        // DXGI_ADAPTER_FLAG_SOFTWARE = 0x2 (per Microsoft DXGI documentation)
+        // DXGI_ADAPTER_FLAG_REMOTE = 0x1
+        assert_eq!(DXGI_ADAPTER_FLAG_SOFTWARE.0, 0x2);
+        assert_eq!(
+            windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_REMOTE.0,
+            0x1
+        );
+
+        // Software flag is correctly identified
+        let software_flag = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
+        assert_ne!(software_flag, 0);
+
+        // Remote flag alone is NOT a software adapter
+        let remote_flag = windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_REMOTE.0 as u32;
+        assert_eq!(remote_flag & software_flag, 0);
+
+        // Combination containing software flag IS detected as software
+        assert_ne!(0x3u32 & software_flag, 0); // 0x3 = REMOTE | SOFTWARE
     }
 
     #[cfg(target_os = "windows")]
