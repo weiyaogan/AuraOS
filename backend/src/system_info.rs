@@ -8,8 +8,7 @@ use sysinfo::System;
 use windows::core::PCWSTR;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_DESC1,
-    DXGI_ADAPTER_FLAG_SOFTWARE,
+    CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
@@ -837,7 +836,7 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                             match adapter.GetDesc1() {
                                 Ok(desc) => {
                                     // Skip software adapters (e.g., Microsoft Basic Render Driver)
-                                    if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0 {
+                                    if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
                                         continue;
                                     }
 
