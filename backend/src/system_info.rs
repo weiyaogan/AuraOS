@@ -6,17 +6,13 @@ use sysinfo::Disks;
 use sysinfo::System;
 
 #[cfg(target_os = "windows")]
-use windows::core::{BSTR, PCWSTR};
+use windows::core::PCWSTR;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::*;
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Com::*;
+use windows::Win32::Graphics::Dxgi::*;
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Rpc::*;
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Variant::*;
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Wmi::*;
+use windows::Win32::Graphics::Gdi::*;
 
 // ============================================================================
 // Data Structures
@@ -123,212 +119,6 @@ pub struct MemoryInfo {
     pub available_bytes: Option<u64>,
     pub used_bytes: Option<u64>,
     pub usage_percent: Option<f64>,
-}
-
-// ============================================================================
-// COM Management (Windows only)
-// ============================================================================
-
-/// RAII wrapper for COM initialization on the current thread.
-///
-/// Only calls `CoUninitialize` if we were the ones who initialized COM.
-/// If `CoInitializeEx` returns `RPC_E_CHANGED_MODE`, COM was already
-/// initialized (possibly by another collector) and we must not uninitialize it.
-#[cfg(target_os = "windows")]
-struct ComContext {
-    initialized_by_us: bool,
-}
-
-#[cfg(target_os = "windows")]
-impl ComContext {
-    fn new() -> Result<Self, u32> {
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        if hr.0 < 0 {
-            let code = hr.0 as u32;
-            if code == RPC_E_CHANGED_MODE.0 as u32 {
-                // COM already initialized (possibly with different threading model).
-                // We can still use WMI but must not call CoUninitialize.
-                Ok(Self {
-                    initialized_by_us: false,
-                })
-            } else {
-                Err(code)
-            }
-        } else {
-            Ok(Self {
-                initialized_by_us: true,
-            })
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for ComContext {
-    fn drop(&mut self) {
-        if self.initialized_by_us {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-// ============================================================================
-// Variant Conversion Helpers (Windows only)
-// ============================================================================
-
-/// Convert a VARIANT to a String. Handles VT_BSTR, VT_EMPTY, VT_NULL.
-#[cfg(target_os = "windows")]
-fn variant_to_string(variant: &VARIANT) -> String {
-    use windows::Win32::System::Variant::*;
-    unsafe {
-        let vt = variant.Anonymous.Anonymous.vt;
-        if vt.0 == VT_BSTR.0 {
-            let bstr = &variant.Anonymous.Anonymous.Anonymous.bstrVal;
-            let ptr = bstr.as_ptr();
-            let len = bstr.len();
-            if ptr.is_null() || len == 0 {
-                return String::new();
-            }
-            let utf16 = std::slice::from_raw_parts(ptr, len);
-            String::from_utf16_lossy(utf16)
-        } else if vt.0 == VT_EMPTY.0 || vt.0 == VT_NULL.0 {
-            String::new()
-        } else {
-            String::new()
-        }
-    }
-}
-
-/// Extract a u32 from a VARIANT, trying all common numeric types.
-#[cfg(target_os = "windows")]
-fn variant_to_u32(variant: &VARIANT) -> u32 {
-    use windows::Win32::System::Variant::*;
-    unsafe {
-        let vt = variant.Anonymous.Anonymous.vt;
-        if vt.0 == VT_I4.0 {
-            variant.Anonymous.Anonymous.Anonymous.lVal as u32
-        } else if vt.0 == VT_UI4.0 {
-            variant.Anonymous.Anonymous.Anonymous.ulVal
-        } else if vt.0 == VT_I8.0 {
-            let val = variant.Anonymous.Anonymous.Anonymous.llVal;
-            if val < 0 {
-                return 0;
-            }
-            val as u32
-        } else if vt.0 == VT_UI8.0 {
-            variant.Anonymous.Anonymous.Anonymous.ullVal as u32
-        } else if vt.0 == VT_R4.0 {
-            variant.Anonymous.Anonymous.Anonymous.fltVal as u32
-        } else if vt.0 == VT_R8.0 {
-            variant.Anonymous.Anonymous.Anonymous.dblVal as u32
-        } else if vt.0 == VT_UI1.0 {
-            variant.Anonymous.Anonymous.Anonymous.bVal as u32
-        } else if vt.0 == VT_I2.0 {
-            variant.Anonymous.Anonymous.Anonymous.iVal as u32
-        } else if vt.0 == VT_UI2.0 {
-            variant.Anonymous.Anonymous.Anonymous.uiVal as u32
-        } else {
-            0
-        }
-    }
-}
-
-/// Extract a u64 from a VARIANT, trying all common numeric types.
-/// Negative i64 values are clamped to 0 to avoid huge unsigned conversions.
-#[cfg(target_os = "windows")]
-fn variant_to_u64(variant: &VARIANT) -> u64 {
-    use windows::Win32::System::Variant::*;
-    unsafe {
-        let vt = variant.Anonymous.Anonymous.vt;
-        if vt.0 == VT_I4.0 {
-            variant.Anonymous.Anonymous.Anonymous.lVal as u64
-        } else if vt.0 == VT_UI4.0 {
-            variant.Anonymous.Anonymous.Anonymous.ulVal as u64
-        } else if vt.0 == VT_I8.0 {
-            let val = variant.Anonymous.Anonymous.Anonymous.llVal;
-            if val < 0 {
-                return 0;
-            }
-            val as u64
-        } else if vt.0 == VT_UI8.0 {
-            variant.Anonymous.Anonymous.Anonymous.ullVal
-        } else if vt.0 == VT_R4.0 {
-            variant.Anonymous.Anonymous.Anonymous.fltVal as u64
-        } else if vt.0 == VT_R8.0 {
-            variant.Anonymous.Anonymous.Anonymous.dblVal as u64
-        } else if vt.0 == VT_UI1.0 {
-            variant.Anonymous.Anonymous.Anonymous.bVal as u64
-        } else if vt.0 == VT_I2.0 {
-            variant.Anonymous.Anonymous.Anonymous.iVal as u64
-        } else if vt.0 == VT_UI2.0 {
-            variant.Anonymous.Anonymous.Anonymous.uiVal as u64
-        } else {
-            0
-        }
-    }
-}
-
-/// Extract an i64 from a VARIANT, trying all common numeric types.
-#[cfg(target_os = "windows")]
-fn variant_to_i64(variant: &VARIANT) -> i64 {
-    use windows::Win32::System::Variant::*;
-    unsafe {
-        let vt = variant.Anonymous.Anonymous.vt;
-        if vt.0 == VT_I4.0 {
-            variant.Anonymous.Anonymous.Anonymous.lVal as i64
-        } else if vt.0 == VT_UI4.0 {
-            variant.Anonymous.Anonymous.Anonymous.ulVal as i64
-        } else if vt.0 == VT_I8.0 {
-            variant.Anonymous.Anonymous.Anonymous.llVal
-        } else if vt.0 == VT_UI8.0 {
-            variant.Anonymous.Anonymous.Anonymous.ullVal as i64
-        } else if vt.0 == VT_R4.0 {
-            variant.Anonymous.Anonymous.Anonymous.fltVal as i64
-        } else if vt.0 == VT_R8.0 {
-            variant.Anonymous.Anonymous.Anonymous.dblVal as i64
-        } else if vt.0 == VT_UI1.0 {
-            variant.Anonymous.Anonymous.Anonymous.bVal as i64
-        } else if vt.0 == VT_I2.0 {
-            variant.Anonymous.Anonymous.Anonymous.iVal as i64
-        } else if vt.0 == VT_UI2.0 {
-            variant.Anonymous.Anonymous.Anonymous.uiVal as i64
-        } else {
-            0
-        }
-    }
-}
-
-/// Extract a bool from a VARIANT (VT_BOOL).
-#[cfg(target_os = "windows")]
-fn variant_to_bool(variant: &VARIANT) -> bool {
-    use windows::Win32::System::Variant::*;
-    unsafe {
-        let vt = variant.Anonymous.Anonymous.vt;
-        if vt.0 == VT_BOOL.0 {
-            variant.Anonymous.Anonymous.Anonymous.boolVal.0 != 0
-        } else {
-            false
-        }
-    }
-}
-
-// ============================================================================
-// WMI Date/Time Helper (Windows only)
-// ============================================================================
-
-/// Convert a WMI datetime string (e.g. "20240115123000.000000-420")
-/// to a human-readable string (e.g. "2024-01-15 12:30:00").
-#[cfg(target_os = "windows")]
-fn wmi_date_to_string(wmi_date: &str) -> String {
-    if wmi_date.len() < 14 {
-        return wmi_date.to_string();
-    }
-    let year = &wmi_date[0..4];
-    let month = &wmi_date[4..6];
-    let day = &wmi_date[6..8];
-    let hour = &wmi_date[8..10];
-    let minute = &wmi_date[10..12];
-    let second = &wmi_date[12..14];
-    format!("{year}-{month}-{day} {hour}:{minute}:{second}")
 }
 
 // ============================================================================
@@ -949,22 +739,15 @@ fn get_disk_usage(mount_point: &str) -> Option<(u64, u64)> {
 
 #[cfg(target_os = "windows")]
 fn collect_system_info_windows() -> SystemInfo {
-    let cpu = collect_windows_cpu();
-    let gpus = collect_windows_gpus();
-    let displays = collect_windows_displays();
-    let operating_system = collect_windows_os();
-    let storage = collect_windows_storage();
-
     let mut system = System::new();
-    system.refresh_memory();
-    let memory = MemoryInfo {
-        total_bytes: Some(system.total_memory()),
-        available_bytes: Some(system.available_memory()),
-        used_bytes: Some(system.used_memory()),
-        usage_percent: Some(
-            usage_percent(system.used_memory(), system.total_memory()).unwrap_or_default(),
-        ),
-    };
+    system.refresh_all();
+
+    let cpu = collect_windows_cpu(&mut system);
+    let gpus = collect_windows_gpus(&mut system);
+    let displays = collect_windows_displays();
+    let operating_system = collect_windows_os(&mut system);
+    let storage = collect_windows_storage(&mut system);
+    let memory = collect_windows_memory(&mut system);
 
     SystemInfo {
         cpu,
@@ -976,257 +759,53 @@ fn collect_system_info_windows() -> SystemInfo {
     }
 }
 
+/// Memory info from sysinfo (same on all platforms).
+#[cfg(target_os = "windows")]
+fn collect_windows_memory(system: &mut System) -> MemoryInfo {
+    MemoryInfo {
+        total_bytes: Some(system.total_memory()),
+        available_bytes: Some(system.available_memory()),
+        used_bytes: Some(system.used_memory()),
+        usage_percent: Some(
+            usage_percent(system.used_memory(), system.total_memory()).unwrap_or_default(),
+        ),
+    }
+}
+
 // ----- CPU -----
 
 #[cfg(target_os = "windows")]
-fn collect_windows_cpu() -> CpuInfo {
-    let _com = match ComContext::new() {
-        Ok(c) => c,
-        Err(code) => {
-            return CpuInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeEx failed: 0x{:08X}", code)),
-                ..Default::default()
-            };
-        }
-    };
+fn collect_windows_cpu(system: &mut System) -> CpuInfo {
+    system.refresh_cpu();
+    let cpus = system.cpus();
+    let physical_cores = system.physical_core_count();
 
-    let hr = unsafe {
-        CoInitializeSecurity(
-            None,
-            -1,
-            None,
-            None,
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-            None,
-        )
-    };
-    if let Err(e) = hr {
-        let code = e.code().0 as u32;
-        if code != RPC_E_TOO_LATE.0 as u32 {
-            return CpuInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeSecurity failed: 0x{:08X}", code)),
-                ..Default::default()
-            };
-        }
-        // RPC_E_TOO_LATE means COM security was already initialized (e.g. by the Tauri
-        // runtime or another collector), which is fine - we can still use WMI.
-    }
+    let cpu = cpus.first();
+    let name = cpu.map(|c| c.brand().to_string()).filter(|n| !n.is_empty());
+    let manufacturer = cpu
+        .map(|c| c.vendor_id().to_string())
+        .filter(|m| !m.is_empty());
+    // sysinfo reports current frequency in MHz
+    let current_clock_speed_mhz = cpu.map(|c| c.frequency() as u64).filter(|&f| f > 0);
+    // sysinfo does not expose max clock speed on Windows
+    let max_clock_speed_mhz: Option<u64> = None;
 
-    let locator: IWbemLocator = match unsafe {
-        CoCreateInstance(
-            &WbemLocator,
-            None::<&windows::core::IUnknown>,
-            CLSCTX_INPROC_SERVER,
-        )
-    } {
-        Ok(l) => l,
-        Err(e) => {
-            return CpuInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoCreateInstance WbemLocator failed: {:?}", e)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let services: IWbemServices = match unsafe {
-        // ConnectServer is unsafe because it takes raw pointers and BSTR
-        // parameters. All arguments here are owned BSTR values with valid
-        // lifetimes for the duration of the call, and None for the context
-        // pointer means no additional context is needed.
-        locator.ConnectServer(
-            &BSTR::from(r"ROOT\CIMV2"),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            0,
-            &BSTR::from(""),
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            return CpuInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ConnectServer failed: {:?}", e)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let _ = unsafe {
-        CoSetProxyBlanket(
-            &services,
-            RPC_C_AUTHN_WINNT,
-            RPC_C_AUTHZ_NONE,
-            &BSTR::from(""),
-            RPC_C_AUTHN_LEVEL_CALL,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-        )
-    };
-
-    let query = BSTR::from(
-        "SELECT Name, Manufacturer, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, CurrentClockSpeed FROM Win32_Processor",
-    );
-    let enumerator: IEnumWbemClassObject = match unsafe {
-        services.ExecQuery(
-            &BSTR::from("WQL"),
-            &query,
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(e) => e,
-        Err(e) => {
-            return CpuInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ExecQuery failed: {:?}", e)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let mut cpu_name = String::new();
-    let mut cpu_manufacturer = String::new();
-    let mut physical_cores: Option<u32> = None;
-    let mut logical_processors: Option<u32> = None;
-    let mut max_clock_speed_mhz: Option<u64> = None;
-    let mut current_clock_speed_mhz: Option<u64> = None;
-
-    let mut returned: u32 = 0;
-    loop {
-        let mut objects: [Option<IWbemClassObject>; 1] = [None];
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-        if hr.0 < 0 || returned == 0 {
-            break;
-        }
-
-        if let Some(object) = objects[0].as_mut() {
-            // Name
-            let mut name_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
-            if hr.is_ok() {
-                let name = variant_to_string(&name_var);
-                if !name.is_empty() && cpu_name.is_empty() {
-                    cpu_name = name;
-                }
-            }
-
-            // Manufacturer
-            let mut manuf_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("Manufacturer"), 0, &mut manuf_var, None, None) };
-            if hr.is_ok() {
-                let manufacturer = variant_to_string(&manuf_var);
-                if !manufacturer.is_empty() && cpu_manufacturer.is_empty() {
-                    cpu_manufacturer = manufacturer;
-                }
-            }
-
-            // NumberOfCores
-            let mut cores_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("NumberOfCores"), 0, &mut cores_var, None, None) };
-            if hr.is_ok() && physical_cores.is_none() {
-                let cores = variant_to_u32(&cores_var);
-                if cores > 0 {
-                    physical_cores = Some(cores);
-                }
-            }
-
-            // NumberOfLogicalProcessors
-            let mut logical_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("NumberOfLogicalProcessors"),
-                    0,
-                    &mut logical_var,
-                    None,
-                    None,
-                )
-            };
-            if hr.is_ok() && logical_processors.is_none() {
-                let logical = variant_to_u32(&logical_var);
-                if logical > 0 {
-                    logical_processors = Some(logical);
-                }
-            }
-
-            // MaxClockSpeed
-            let mut max_freq_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("MaxClockSpeed"),
-                    0,
-                    &mut max_freq_var,
-                    None,
-                    None,
-                )
-            };
-            if hr.is_ok() && max_clock_speed_mhz.is_none() {
-                let freq = variant_to_u32(&max_freq_var);
-                if freq > 0 {
-                    max_clock_speed_mhz = Some(freq as u64);
-                }
-            }
-
-            // CurrentClockSpeed
-            let mut curr_freq_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("CurrentClockSpeed"),
-                    0,
-                    &mut curr_freq_var,
-                    None,
-                    None,
-                )
-            };
-            if hr.is_ok() && current_clock_speed_mhz.is_none() {
-                let freq = variant_to_u32(&curr_freq_var);
-                if freq > 0 {
-                    current_clock_speed_mhz = Some(freq as u64);
-                }
-            }
-        }
-    }
-
-    // Clean up COM objects before CoUninitialize
-    drop(enumerator);
-    drop(services);
-    drop(locator);
-
-    let has_name = !cpu_name.is_empty();
-    let status = if has_name {
-        CollectionStatus::Available
-    } else {
-        CollectionStatus::Unavailable
-    };
+    let has_name = name.is_some();
 
     CpuInfo {
-        name: if cpu_name.is_empty() {
-            None
-        } else {
-            Some(cpu_name)
-        },
-        manufacturer: if cpu_manufacturer.is_empty() {
-            None
-        } else {
-            Some(cpu_manufacturer)
-        },
-        physical_cores,
-        logical_processors,
+        name,
+        manufacturer,
+        physical_cores: physical_cores.map(|c| c as u32),
+        logical_processors: Some(cpus.len() as u32),
         max_clock_speed_mhz,
         current_clock_speed_mhz,
-        status,
+        status: if has_name {
+            CollectionStatus::Available
+        } else {
+            CollectionStatus::Unavailable
+        },
         error: if !has_name {
-            Some("No CPU information found via WMI".to_string())
+            Some("No CPU information found".to_string())
         } else {
             None
         },
@@ -1236,292 +815,67 @@ fn collect_windows_cpu() -> CpuInfo {
 // ----- GPU -----
 
 #[cfg(target_os = "windows")]
-fn collect_windows_gpus() -> Vec<GpuInfo> {
-    let _com = match ComContext::new() {
-        Ok(c) => c,
-        Err(code) => {
-            return vec![GpuInfo {
-                name: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeEx failed: 0x{:08X}", code)),
+fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
+    // Use DXGI via the windows crate to enumerate graphics adapters.
+    // sysinfo 0.30 does not expose GPU information, and WMI Win32_VideoController
+    // queries have proven unreliable on Windows 11. DXGI is a native Windows API
+    // that reliably enumerates display adapters.
+    unsafe {
+        match windows::Win32::Graphics::Dxgi::CreateDXGIFactory1() {
+            Ok(factory) => {
+                let mut adapters = Vec::new();
+                let mut index: u32 = 0;
+
+                loop {
+                    match factory.EnumAdapters(index) {
+                        Ok(adapter) => {
+                            index += 1;
+                            match adapter.GetDesc() {
+                                Ok(desc) => {
+                                    let name = wide_string_to_string(&desc.Description);
+                                    if name.is_empty() {
+                                        continue;
+                                    }
+
+                                    adapters.push(GpuInfo {
+                                        name,
+                                        // DXGI does not expose a separate manufacturer string
+                                        manufacturer: None,
+                                        dedicated_memory_bytes: if desc.DedicatedVideoMemory > 0 {
+                                            Some(desc.DedicatedVideoMemory)
+                                        } else {
+                                            None
+                                        },
+                                        // DXGI does not expose driver version/date
+                                        driver_version: None,
+                                        driver_date: None,
+                                        // DXGI does not expose per-adapter resolution
+                                        resolution: None,
+                                        status: CollectionStatus::Available,
+                                        error: None,
+                                    });
+                                }
+                                Err(_) => continue,
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                if adapters.is_empty() {
+                    vec![GpuInfo {
+                        name: "No GPU detected".to_string(),
+                        ..Default::default()
+                    }]
+                } else {
+                    adapters
+                }
+            }
+            Err(_) => vec![GpuInfo {
+                name: "No GPU detected".to_string(),
                 ..Default::default()
-            }];
+            }],
         }
-    };
-
-    let hr = unsafe {
-        CoInitializeSecurity(
-            None,
-            -1,
-            None,
-            None,
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-            None,
-        )
-    };
-    if let Err(e) = hr {
-        let code = e.code().0 as u32;
-        if code != RPC_E_TOO_LATE.0 as u32 {
-            return vec![GpuInfo {
-                name: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeSecurity failed: 0x{:08X}", code)),
-                manufacturer: None,
-                dedicated_memory_bytes: None,
-                driver_version: None,
-                driver_date: None,
-                resolution: None,
-            }];
-        }
-        // RPC_E_TOO_LATE means COM security was already initialized, which is fine.
-    }
-
-    let locator: IWbemLocator = match unsafe {
-        CoCreateInstance(
-            &WbemLocator,
-            None::<&windows::core::IUnknown>,
-            CLSCTX_INPROC_SERVER,
-        )
-    } {
-        Ok(l) => l,
-        Err(e) => {
-            return vec![GpuInfo {
-                name: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoCreateInstance WbemLocator failed: {:?}", e)),
-                manufacturer: None,
-                dedicated_memory_bytes: None,
-                driver_version: None,
-                driver_date: None,
-                resolution: None,
-            }];
-        }
-    };
-
-    let services: IWbemServices = match unsafe {
-        // ConnectServer is unsafe because it takes raw pointers and BSTR
-        // parameters. All arguments here are owned BSTR values with valid
-        // lifetimes for the duration of the call, and None for the context
-        // pointer means no additional context is needed.
-        locator.ConnectServer(
-            &BSTR::from(r"ROOT\CIMV2"),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            0,
-            &BSTR::from(""),
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            return vec![GpuInfo {
-                name: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ConnectServer failed: {:?}", e)),
-                manufacturer: None,
-                dedicated_memory_bytes: None,
-                driver_version: None,
-                driver_date: None,
-                resolution: None,
-            }];
-        }
-    };
-
-    let _ = unsafe {
-        CoSetProxyBlanket(
-            &services,
-            RPC_C_AUTHN_WINNT,
-            RPC_C_AUTHZ_NONE,
-            &BSTR::from(""),
-            RPC_C_AUTHN_LEVEL_CALL,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-        )
-    };
-
-    let query = BSTR::from(
-        "SELECT Name, AdapterCompatibility, AdapterRAM, DriverVersion, DriverDate, CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController",
-    );
-    let enumerator: IEnumWbemClassObject = match unsafe {
-        services.ExecQuery(
-            &BSTR::from("WQL"),
-            &query,
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(e) => e,
-        Err(e) => {
-            return vec![GpuInfo {
-                name: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ExecQuery failed: {:?}", e)),
-                manufacturer: None,
-                dedicated_memory_bytes: None,
-                driver_version: None,
-                driver_date: None,
-                resolution: None,
-            }];
-        }
-    };
-
-    let mut adapters = Vec::new();
-    let mut returned: u32 = 0;
-    loop {
-        let mut objects: [Option<IWbemClassObject>; 1] = [None];
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-        if hr.0 < 0 || returned == 0 {
-            break;
-        }
-
-        if let Some(object) = objects[0].as_mut() {
-            let mut name_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("Name"), 0, &mut name_var, None, None) };
-            if hr.is_err() {
-                continue;
-            }
-            let name = variant_to_string(&name_var);
-            if name.is_empty() {
-                continue;
-            }
-
-            let mut manufacturer_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("AdapterCompatibility"),
-                    0,
-                    &mut manufacturer_var,
-                    None,
-                    None,
-                )
-            };
-            let manufacturer = if hr.is_ok() {
-                let m = variant_to_string(&manufacturer_var);
-                if m.is_empty() {
-                    None
-                } else {
-                    Some(m)
-                }
-            } else {
-                None
-            };
-
-            let mut ram_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("AdapterRAM"), 0, &mut ram_var, None, None) };
-            let dedicated_memory_bytes = if hr.is_ok() {
-                let ram = variant_to_u64(&ram_var);
-                if ram > 0 {
-                    Some(ram)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            let mut driver_ver_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("DriverVersion"),
-                    0,
-                    &mut driver_ver_var,
-                    None,
-                    None,
-                )
-            };
-            let driver_version = if hr.is_ok() {
-                let dv = variant_to_string(&driver_ver_var);
-                if dv.is_empty() {
-                    None
-                } else {
-                    Some(dv)
-                }
-            } else {
-                None
-            };
-
-            let mut driver_date_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("DriverDate"),
-                    0,
-                    &mut driver_date_var,
-                    None,
-                    None,
-                )
-            };
-            let driver_date = if hr.is_ok() {
-                let dd = variant_to_string(&driver_date_var);
-                if dd.is_empty() {
-                    None
-                } else {
-                    Some(wmi_date_to_string(&dd))
-                }
-            } else {
-                None
-            };
-
-            let mut width_var: VARIANT = VARIANT::default();
-            let mut height_var: VARIANT = VARIANT::default();
-            let hr = unsafe {
-                object.Get(
-                    &BSTR::from("CurrentHorizontalResolution"),
-                    0,
-                    &mut width_var,
-                    None,
-                    None,
-                )
-            };
-            let hr2 = unsafe {
-                object.Get(
-                    &BSTR::from("CurrentVerticalResolution"),
-                    0,
-                    &mut height_var,
-                    None,
-                    None,
-                )
-            };
-            let resolution = if hr.is_ok() && hr2.is_ok() {
-                let w = variant_to_u32(&width_var);
-                let h = variant_to_u32(&height_var);
-                if w > 0 && h > 0 {
-                    Some(format!("{}x{}", w, h))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            adapters.push(GpuInfo {
-                name,
-                manufacturer,
-                dedicated_memory_bytes,
-                driver_version,
-                driver_date,
-                resolution,
-                status: CollectionStatus::Available,
-                error: None,
-            });
-        }
-    }
-
-    drop(enumerator);
-    drop(services);
-    drop(locator);
-
-    if adapters.is_empty() {
-        vec![GpuInfo {
-            name: "No GPU detected".to_string(),
-            ..Default::default()
-        }]
-    } else {
-        adapters
     }
 }
 
@@ -1630,222 +984,34 @@ fn wide_string_to_string(wide: &[u16]) -> String {
 // ----- Operating System -----
 
 #[cfg(target_os = "windows")]
-fn collect_windows_os() -> OsInfo {
-    let _com = match ComContext::new() {
-        Ok(c) => c,
-        Err(code) => {
-            return OsInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeEx failed: 0x{:08X}", code)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let hr = unsafe {
-        CoInitializeSecurity(
-            None,
-            -1,
-            None,
-            None,
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-            None,
-        )
-    };
-    if let Err(e) = hr {
-        let code = e.code().0 as u32;
-        if code != RPC_E_TOO_LATE.0 as u32 {
-            return OsInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeSecurity failed: 0x{:08X}", code)),
-                ..Default::default()
-            };
-        }
-        // RPC_E_TOO_LATE means COM security was already initialized, which is fine.
-    }
-
-    let locator: IWbemLocator = match unsafe {
-        CoCreateInstance(
-            &WbemLocator,
-            None::<&windows::core::IUnknown>,
-            CLSCTX_INPROC_SERVER,
-        )
-    } {
-        Ok(l) => l,
-        Err(e) => {
-            return OsInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoCreateInstance WbemLocator failed: {:?}", e)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let services: IWbemServices = match unsafe {
-        // ConnectServer is unsafe because it takes raw pointers and BSTR
-        // parameters. All arguments here are owned BSTR values with valid
-        // lifetimes for the duration of the call, and None for the context
-        // pointer means no additional context is needed.
-        locator.ConnectServer(
-            &BSTR::from(r"ROOT\CIMV2"),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            0,
-            &BSTR::from(""),
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            return OsInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ConnectServer failed: {:?}", e)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let _ = unsafe {
-        CoSetProxyBlanket(
-            &services,
-            RPC_C_AUTHN_WINNT,
-            RPC_C_AUTHZ_NONE,
-            &BSTR::from(""),
-            RPC_C_AUTHN_LEVEL_CALL,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-        )
-    };
-
-    let query = BSTR::from(
-        "SELECT Caption, Version, BuildNumber, OSArchitecture, InstallDate, LastBootUpTime FROM Win32_OperatingSystem",
-    );
-    let enumerator: IEnumWbemClassObject = match unsafe {
-        services.ExecQuery(
-            &BSTR::from("WQL"),
-            &query,
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(e) => e,
-        Err(e) => {
-            return OsInfo {
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ExecQuery failed: {:?}", e)),
-                ..Default::default()
-            };
-        }
-    };
-
-    let mut name = None;
-    let mut version = None;
-    let mut build = None;
-    let mut architecture = None;
-    let mut install_date = None;
-    let mut last_boot_time = None;
-
-    let mut returned: u32 = 0;
-    loop {
-        let mut objects: [Option<IWbemClassObject>; 1] = [None];
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-        if hr.0 < 0 || returned == 0 {
-            break;
-        }
-
-        if let Some(object) = objects[0].as_mut() {
-            // Caption
-            let mut caption_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("Caption"), 0, &mut caption_var, None, None) };
-            if hr.is_ok() {
-                let caption = variant_to_string(&caption_var);
-                if !caption.is_empty() {
-                    name = Some(caption);
-                }
-            }
-
-            // Version
-            let mut version_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("Version"), 0, &mut version_var, None, None) };
-            if hr.is_ok() {
-                let ver = variant_to_string(&version_var);
-                if !ver.is_empty() {
-                    version = Some(ver);
-                }
-            }
-
-            // BuildNumber
-            let mut build_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("BuildNumber"), 0, &mut build_var, None, None) };
-            if hr.is_ok() {
-                let bld = variant_to_string(&build_var);
-                if !bld.is_empty() {
-                    build = Some(bld);
-                }
-            }
-
-            // OSArchitecture
-            let mut arch_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("OSArchitecture"), 0, &mut arch_var, None, None) };
-            if hr.is_ok() {
-                let arch = variant_to_string(&arch_var);
-                if !arch.is_empty() {
-                    architecture = Some(arch);
-                }
-            }
-
-            // InstallDate
-            let mut install_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("InstallDate"), 0, &mut install_var, None, None) };
-            if hr.is_ok() {
-                let id = variant_to_string(&install_var);
-                if !id.is_empty() {
-                    install_date = Some(wmi_date_to_string(&id));
-                }
-            }
-
-            // LastBootUpTime
-            let mut boot_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("LastBootUpTime"), 0, &mut boot_var, None, None) };
-            if hr.is_ok() {
-                let bt = variant_to_string(&boot_var);
-                if !bt.is_empty() {
-                    last_boot_time = Some(wmi_date_to_string(&bt));
-                }
-            }
-        }
-    }
-
-    drop(enumerator);
-    drop(services);
-    drop(locator);
+fn collect_windows_os(_system: &mut System) -> OsInfo {
+    // sysinfo provides OS information from native Windows APIs (registry,
+    // GetVersionEx, etc.) without requiring WMI.
+    // Note: These are static methods in sysinfo 0.30, not instance methods.
+    let name = System::name();
+    let version = System::os_version();
+    let architecture = System::cpu_arch();
+    let kernel_version = System::kernel_version();
+    let hostname = System::host_name();
 
     let has_name = name.is_some();
+
     OsInfo {
         name: name.or_else(|| System::name()),
         version: version.or_else(|| System::os_version()),
-        build,
+        build: None,
         architecture,
-        install_date,
-        last_boot_time,
-        kernel_version: System::kernel_version(),
-        hostname: System::host_name(),
+        install_date: None,
+        last_boot_time: None,
+        kernel_version,
+        hostname,
         status: if has_name {
             CollectionStatus::Available
         } else {
             CollectionStatus::Unavailable
         },
         error: if !has_name {
-            Some("No OS information found via WMI".to_string())
+            Some("No OS information found".to_string())
         } else {
             None
         },
@@ -1855,249 +1021,49 @@ fn collect_windows_os() -> OsInfo {
 // ----- Storage -----
 
 #[cfg(target_os = "windows")]
-fn collect_windows_storage() -> Vec<StorageInfo> {
-    let _com = match ComContext::new() {
-        Ok(c) => c,
-        Err(code) => {
-            return vec![StorageInfo {
-                drive: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeEx failed: 0x{:08X}", code)),
-                volume_name: None,
-                file_system: None,
-                total_bytes: None,
-                used_bytes: None,
-                free_bytes: None,
-            }];
-        }
-    };
-
-    let hr = unsafe {
-        CoInitializeSecurity(
-            None,
-            -1,
-            None,
-            None,
-            RPC_C_AUTHN_LEVEL_DEFAULT,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-            None,
-        )
-    };
-    if let Err(e) = hr {
-        let code = e.code().0 as u32;
-        if code != RPC_E_TOO_LATE.0 as u32 {
-            return vec![StorageInfo {
-                drive: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoInitializeSecurity failed: 0x{:08X}", code)),
-                volume_name: None,
-                file_system: None,
-                total_bytes: None,
-                used_bytes: None,
-                free_bytes: None,
-            }];
-        }
-        // RPC_E_TOO_LATE means COM security was already initialized, which is fine.
-    }
-
-    let locator: IWbemLocator = match unsafe {
-        CoCreateInstance(
-            &WbemLocator,
-            None::<&windows::core::IUnknown>,
-            CLSCTX_INPROC_SERVER,
-        )
-    } {
-        Ok(l) => l,
-        Err(e) => {
-            return vec![StorageInfo {
-                drive: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("CoCreateInstance WbemLocator failed: {:?}", e)),
-                volume_name: None,
-                file_system: None,
-                total_bytes: None,
-                used_bytes: None,
-                free_bytes: None,
-            }];
-        }
-    };
-
-    let services: IWbemServices = match unsafe {
-        // ConnectServer is unsafe because it takes raw pointers and BSTR
-        // parameters. All arguments here are owned BSTR values with valid
-        // lifetimes for the duration of the call, and None for the context
-        // pointer means no additional context is needed.
-        locator.ConnectServer(
-            &BSTR::from(r"ROOT\CIMV2"),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            &BSTR::from(""),
-            0,
-            &BSTR::from(""),
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            return vec![StorageInfo {
-                drive: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ConnectServer failed: {:?}", e)),
-                volume_name: None,
-                file_system: None,
-                total_bytes: None,
-                used_bytes: None,
-                free_bytes: None,
-            }];
-        }
-    };
-
-    let _ = unsafe {
-        CoSetProxyBlanket(
-            &services,
-            RPC_C_AUTHN_WINNT,
-            RPC_C_AUTHZ_NONE,
-            &BSTR::from(""),
-            RPC_C_AUTHN_LEVEL_CALL,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-        )
-    };
-
-    // Query logical disks with DriveType = 3 (local fixed disk)
-    let query = BSTR::from(
-        "SELECT DeviceID, VolumeName, FileSystem, Size, FreeSpace FROM Win32_LogicalDisk WHERE DriveType = 3",
-    );
-    let enumerator: IEnumWbemClassObject = match unsafe {
-        services.ExecQuery(
-            &BSTR::from("WQL"),
-            &query,
-            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-            None::<&IWbemContext>,
-        )
-    } {
-        Ok(e) => e,
-        Err(e) => {
-            return vec![StorageInfo {
-                drive: "Unknown".to_string(),
-                status: CollectionStatus::Unavailable,
-                error: Some(format!("ExecQuery failed: {:?}", e)),
-                volume_name: None,
-                file_system: None,
-                total_bytes: None,
-                used_bytes: None,
-                free_bytes: None,
-            }];
-        }
-    };
-
+#[cfg(target_os = "windows")]
+fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
+    // sysinfo Disks API (same as Linux) enumerates volumes via native
+    // Windows APIs (GetLogicalDrives / GetDiskFreeSpaceEx), avoiding WMI
+    // entirely.
+    let mut disks = Disks::new();
+    disks.refresh_list();
     let mut drives = Vec::new();
-    let mut returned: u32 = 0;
-    loop {
-        let mut objects: [Option<IWbemClassObject>; 1] = [None];
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objects, &mut returned) };
-        if hr.0 < 0 || returned == 0 {
-            break;
+
+    for disk in disks.list() {
+        let total = disk.total_space();
+        if total == 0 {
+            continue;
         }
 
-        if let Some(object) = objects[0].as_mut() {
-            // DeviceID
-            let mut device_id_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("DeviceID"), 0, &mut device_id_var, None, None) };
-            let drive = if hr.is_ok() {
-                let d = variant_to_string(&device_id_var);
-                if d.is_empty() {
-                    "Unknown".to_string()
-                } else {
-                    d
-                }
+        let available = disk.available_space();
+        let used = total.saturating_sub(available);
+
+        let drive_name = disk
+            .name()
+            .to_string_lossy()
+            .to_string()
+            .trim_end_matches('\\')
+            .to_string();
+
+        drives.push(StorageInfo {
+            drive: if drive_name.is_empty() {
+                disk.mount_point()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("Unknown")
+                    .to_string()
             } else {
-                "Unknown".to_string()
-            };
-
-            // VolumeName
-            let mut volume_var: VARIANT = VARIANT::default();
-            let hr =
-                unsafe { object.Get(&BSTR::from("VolumeName"), 0, &mut volume_var, None, None) };
-            let volume_name = if hr.is_ok() {
-                let v = variant_to_string(&volume_var);
-                if v.is_empty() {
-                    None
-                } else {
-                    Some(v)
-                }
-            } else {
-                None
-            };
-
-            // FileSystem
-            let mut fs_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("FileSystem"), 0, &mut fs_var, None, None) };
-            let file_system = if hr.is_ok() {
-                let f = variant_to_string(&fs_var);
-                if f.is_empty() {
-                    None
-                } else {
-                    Some(f)
-                }
-            } else {
-                None
-            };
-
-            // Size
-            let mut size_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("Size"), 0, &mut size_var, None, None) };
-            let total_bytes = if hr.is_ok() {
-                let s = variant_to_u64(&size_var);
-                if s > 0 {
-                    Some(s)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            // FreeSpace
-            let mut free_var: VARIANT = VARIANT::default();
-            let hr = unsafe { object.Get(&BSTR::from("FreeSpace"), 0, &mut free_var, None, None) };
-            let free_bytes = if hr.is_ok() {
-                let f = variant_to_u64(&free_var);
-                if f > 0 {
-                    Some(f)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            // Calculate used = total - free
-            let used_bytes = match (total_bytes, free_bytes) {
-                (Some(t), Some(f)) if f <= t => Some(t - f),
-                _ => None,
-            };
-
-            drives.push(StorageInfo {
-                drive,
-                volume_name,
-                file_system,
-                total_bytes,
-                used_bytes,
-                free_bytes,
-                status: CollectionStatus::Available,
-                error: None,
-            });
-        }
+                drive_name
+            },
+            volume_name: None,
+            file_system: Some(disk.file_system().to_string_lossy().to_string()),
+            total_bytes: Some(total),
+            used_bytes: Some(used),
+            free_bytes: Some(available),
+            status: CollectionStatus::Available,
+            error: None,
+        });
     }
-
-    drop(enumerator);
-    drop(services);
-    drop(locator);
 
     if drives.is_empty() {
         vec![StorageInfo {
@@ -2123,21 +1089,6 @@ mod tests {
         assert_eq!(usage_percent(500, 1000), Some(50.0));
         assert_eq!(usage_percent(1000, 1000), Some(100.0));
         assert_eq!(usage_percent(0, 1000), Some(0.0));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn test_wmi_date_to_string() {
-        assert_eq!(
-            wmi_date_to_string("20240115123000.000000-420"),
-            "2024-01-15 12:30:00"
-        );
-        assert_eq!(
-            wmi_date_to_string("20241231235959.000000+000"),
-            "2024-12-31 23:59:59"
-        );
-        // Short string returned as-is
-        assert_eq!(wmi_date_to_string("short"), "short");
     }
 
     #[cfg(target_os = "windows")]
