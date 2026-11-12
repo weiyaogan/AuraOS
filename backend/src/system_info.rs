@@ -5,13 +5,29 @@ use sysinfo::Disks;
 use sysinfo::System;
 
 #[cfg(target_os = "windows")]
-use windows::core::PCWSTR;
+use std::ffi::OsString;
+#[cfg(target_os = "windows")]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(target_os = "windows")]
+use windows::core::{BSTR, PCWSTR};
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Registry::*;
+#[cfg(target_os = "windows")]
+use windows::Win32::Storage::FileSystem::*;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Com::*;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Variant::*;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Wmi::*;
 
 // ============================================================================
 // Data Structures
@@ -792,8 +808,8 @@ fn collect_windows_cpu(system: &mut System) -> CpuInfo {
         .filter(|m| !m.is_empty());
     // sysinfo reports current frequency in MHz
     let current_clock_speed_mhz = cpu.map(|c| c.frequency() as u64).filter(|&f| f > 0);
-    // sysinfo does not expose max clock speed on Windows
-    let max_clock_speed_mhz: Option<u64> = None;
+    // Get max clock speed from Windows registry
+    let max_clock_speed_mhz = get_windows_cpu_max_clock_speed();
 
     let has_name = name.is_some();
 
@@ -815,6 +831,48 @@ fn collect_windows_cpu(system: &mut System) -> CpuInfo {
             None
         },
     }
+}
+
+#[cfg(target_os = "windows")]
+fn get_windows_cpu_max_clock_speed() -> Option<u64> {
+    // Read max clock speed from registry: HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0
+    unsafe {
+        let sub_key = OsString::from("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0")
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
+
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub_key.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        ) == ERROR_SUCCESS
+        {
+            let value_name = OsString::from("~MHz").encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+            let mut value_type = REG_DWORD;
+            let mut value_data: u32 = 0;
+            let mut value_size = std::mem::size_of::<u32>() as u32;
+
+            let result = RegQueryValueExW(
+                hkey,
+                PCWSTR(value_name.as_ptr()),
+                None,
+                Some(&mut value_type),
+                Some(&mut value_data as *mut u32 as *mut u8),
+                Some(&mut value_size),
+            );
+
+            let _ = RegCloseKey(hkey);
+
+            if result == ERROR_SUCCESS && value_type == REG_DWORD && value_data > 0 {
+                return Some(value_data as u64);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "windows")]
@@ -852,6 +910,9 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                         _ => Some("Unknown".to_string()),
                                     };
 
+                                    // Get driver info from registry
+                                    let (driver_version, driver_date) = get_gpu_driver_info(desc.VendorId);
+
                                     adapters.push(GpuInfo {
                                         name,
                                         manufacturer,
@@ -866,8 +927,8 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                         } else {
                                             None
                                         },
-                                        driver_version: None,
-                                        driver_date: None,
+                                        driver_version,
+                                        driver_date,
                                         resolution: None,
                                         status: CollectionStatus::Available,
                                         error: None,
@@ -1009,6 +1070,172 @@ fn wide_string_to_string(wide: &[u16]) -> String {
     String::from_utf16_lossy(&wide[..len])
 }
 
+// GPU driver info via registry
+#[cfg(target_os = "windows")]
+fn get_gpu_driver_info(vendor_id: u32) -> (Option<String>, Option<String>) {
+    // Video adapter registry key: HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}
+    // Search for adapter matching vendor_id
+    unsafe {
+        let sub_key = OsString::from(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
+
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub_key.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return (None, None);
+        }
+
+        let (driver_version, driver_date) = enum_video_adapters(hkey, vendor_id);
+        let _ = RegCloseKey(hkey);
+        (driver_version, driver_date)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn enum_video_adapters(parent_key: HKEY, target_vendor_id: u32) -> (Option<String>, Option<String>) {
+    unsafe {
+        let mut driver_version = None;
+        let mut driver_date = None;
+
+        for i in 0..32 {
+            let mut sub_key_name = [0u16; 256];
+            let mut sub_key_name_len = sub_key_name.len() as u32;
+            let result = RegEnumKeyExW(
+                parent_key,
+                i,
+                Some(windows::core::PWSTR(sub_key_name.as_mut_ptr())),
+                &mut sub_key_name_len,
+                None,
+                None,
+                None,
+                None,
+            );
+
+            if result != ERROR_SUCCESS {
+                break;
+            }
+
+            let sub_key_str = String::from_utf16_lossy(&sub_key_name[..sub_key_name_len as usize]);
+            let sub_key_path = format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{}", sub_key_str);
+
+            let sub_key_wide: Vec<u16> = OsString::from(&sub_key_path).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+
+            let mut sub_key = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(sub_key_wide.as_ptr()),
+                Some(0),
+                KEY_READ,
+                &mut sub_key,
+            ) == ERROR_SUCCESS
+            {
+                // Check HardwareInformation or MatchingDeviceId for vendor ID
+                let mut vendor_match = false;
+
+                // Try HardwareInformation/qword
+                let hw_info_val = read_reg_qword(sub_key, "HardwareInformation");
+                if let Some(hw_info) = hw_info_val {
+                    let ven_id = (hw_info & 0xFFFF) as u32;
+                    if ven_id == target_vendor_id {
+                        vendor_match = true;
+                    }
+                }
+
+                // Fallback: check MatchingDeviceId
+                if !vendor_match {
+                    let matching_id = read_reg_string(sub_key, "MatchingDeviceId");
+                    if let Some(id) = matching_id {
+                        if id.contains(&format!("VEN_{:04X}", target_vendor_id)) {
+                            vendor_match = true;
+                        }
+                    }
+                }
+
+                if vendor_match {
+                    driver_version = read_reg_string(sub_key, "DriverVersion");
+                    driver_date = read_reg_string(sub_key, "DriverDate");
+                    if driver_date.is_some() {
+                        driver_date = driver_date.map(|d| {
+                            // DriverDate in registry is often YYYYMMDD
+                            if d.len() == 8 {
+                                format!("{}-{}-{}", &d[0..4], &d[4..6], &d[6..8])
+                            } else {
+                                d
+                            }
+                        });
+                    }
+                    let _ = RegCloseKey(sub_key);
+                    break;
+                }
+                let _ = RegCloseKey(sub_key);
+            }
+        }
+
+        (driver_version, driver_date)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_string(key: HKEY, value_name: &str) -> Option<String> {
+    unsafe {
+        let name_wide: Vec<u16> = OsString::from(value_name).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let mut value_type = REG_SZ;
+        let mut value_data = [0u16; 1024];
+        let mut value_size = (value_data.len() * 2) as u32;
+
+        let result = RegQueryValueExW(
+            key,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            Some(&mut value_type),
+            Some(value_data.as_mut_ptr() as *mut u8),
+            Some(&mut value_size),
+        );
+
+        if result == ERROR_SUCCESS && value_type == REG_SZ && value_size > 0 {
+            let len = (value_size / 2) as usize;
+            let s = String::from_utf16_lossy(&value_data[..len.min(value_data.len())]);
+            let s = s.trim_end_matches('\0');
+            if !s.is_empty() {
+                return Some(s.to_string());
+            }
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_qword(key: HKEY, value_name: &str) -> Option<u64> {
+    unsafe {
+        let name_wide: Vec<u16> = OsString::from(value_name).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let mut value_type = REG_QWORD;
+        let mut value_data: u64 = 0;
+        let mut value_size = std::mem::size_of::<u64>() as u32;
+
+        let result = RegQueryValueExW(
+            key,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            Some(&mut value_type),
+            Some(&mut value_data as *mut u64 as *mut u8),
+            Some(&mut value_size),
+        );
+
+        if result == ERROR_SUCCESS && value_type == REG_QWORD {
+            return Some(value_data);
+        }
+        None
+    }
+}
+
 // ----- Operating System -----
 
 #[cfg(target_os = "windows")]
@@ -1022,15 +1249,20 @@ fn collect_windows_os(_system: &mut System) -> OsInfo {
     let kernel_version = System::kernel_version();
     let hostname = System::host_name();
 
+    // Get additional info from registry and WMI
+    let build = get_windows_build_number();
+    let install_date = get_windows_install_date();
+    let last_boot_time = get_windows_last_boot_time();
+
     let has_name = name.is_some();
 
     OsInfo {
         name: name.or_else(|| System::name()),
         version: version.or_else(|| System::os_version()),
-        build: None,
+        build,
         architecture,
-        install_date: None,
-        last_boot_time: None,
+        install_date,
+        last_boot_time,
         kernel_version,
         hostname,
         status: if has_name {
@@ -1046,9 +1278,120 @@ fn collect_windows_os(_system: &mut System) -> OsInfo {
     }
 }
 
-// ----- Storage -----
+#[cfg(target_os = "windows")]
+fn get_windows_build_number() -> Option<String> {
+    unsafe {
+        let sub_key = OsString::from("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
+
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub_key.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        ) == ERROR_SUCCESS
+        {
+            let value_name = OsString::from("CurrentBuild")
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>();
+            let mut value_type = REG_SZ;
+            let mut value_data = [0u16; 64];
+            let mut value_size = (value_data.len() * 2) as u32;
+
+            let result = RegQueryValueExW(
+                hkey,
+                PCWSTR(value_name.as_ptr()),
+                None,
+                Some(&mut value_type),
+                Some(value_data.as_mut_ptr() as *mut u8),
+                Some(&mut value_size),
+            );
+
+            let _ = RegCloseKey(hkey);
+
+            if result == ERROR_SUCCESS && value_type == REG_SZ && value_size > 0 {
+                let len = (value_size / 2) as usize;
+                let build = String::from_utf16_lossy(&value_data[..len.min(value_data.len())]);
+                let build = build.trim_end_matches('\0');
+                if !build.is_empty() {
+                    return Some(build.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 
 #[cfg(target_os = "windows")]
+fn get_windows_install_date() -> Option<String> {
+    unsafe {
+        let sub_key = OsString::from("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
+
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub_key.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        ) == ERROR_SUCCESS
+        {
+            let value_name = OsString::from("InstallDate")
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>();
+            let mut value_type = REG_DWORD;
+            let mut value_data: u32 = 0;
+            let mut value_size = std::mem::size_of::<u32>() as u32;
+
+            let result = RegQueryValueExW(
+                hkey,
+                PCWSTR(value_name.as_ptr()),
+                None,
+                Some(&mut value_type),
+                Some(&mut value_data as *mut u32 as *mut u8),
+                Some(&mut value_size),
+            );
+
+            let _ = RegCloseKey(hkey);
+
+            if result == ERROR_SUCCESS && value_type == REG_DWORD && value_data > 0 {
+                // InstallDate is Unix timestamp
+                let datetime = chrono::DateTime::from_timestamp(value_data as i64, 0);
+                if let Some(dt) = datetime {
+                    return Some(dt.format("%Y-%m-%d %H:%M:%S").to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn get_windows_last_boot_time() -> Option<String> {
+    // Calculate boot time from system uptime using GetTickCount64
+    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use std::time::{SystemTime, UNIX_EPOCH, Duration};
+
+    unsafe {
+        let uptime_ms = GetTickCount64();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+        let boot_time = now.checked_sub(Duration::from_millis(uptime_ms))?;
+        let datetime = chrono::DateTime::<chrono::Utc>::from_timestamp(boot_time.as_secs() as i64, 0)?;
+        Some(datetime.format("%Y-%m-%d %H:%M:%S").to_string())
+    }
+}
+
+// ----- Storage -----
+
 #[cfg(target_os = "windows")]
 fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
     // sysinfo Disks API (same as Linux) enumerates volumes via native
@@ -1074,13 +1417,16 @@ fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
             .trim_end_matches('\\')
             .to_string();
 
+        // Get volume name using GetVolumeInformationW
+        let volume_name = get_volume_name(&drive_name);
+
         drives.push(StorageInfo {
             drive: if drive_name.is_empty() {
                 disk.mount_point().to_str().unwrap_or("Unknown").to_string()
             } else {
                 drive_name
             },
-            volume_name: None,
+            volume_name,
             file_system: Some(disk.file_system().to_string_lossy().to_string()),
             total_bytes: Some(total),
             used_bytes: Some(used),
@@ -1098,6 +1444,43 @@ fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
     } else {
         drives
     }
+}
+
+#[cfg(target_os = "windows")]
+fn get_volume_name(drive_path: &str) -> Option<String> {
+    // Ensure path ends with backslash for GetVolumeInformationW
+    let mut path = drive_path.to_string();
+    if !path.ends_with('\\') {
+        path.push('\\');
+    }
+
+    let path_wide: Vec<u16> = OsString::from(&path).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+
+    unsafe {
+        let mut volume_name_buf = [0u16; 256];
+        let mut fs_name_buf = [0u16; 256];
+        let mut serial_number = 0u32;
+        let mut max_component_len = 0u32;
+        let mut fs_flags = 0u32;
+
+        let result = GetVolumeInformationW(
+            PCWSTR(path_wide.as_ptr()),
+            Some(&mut volume_name_buf),
+            Some(&mut serial_number),
+            Some(&mut max_component_len),
+            Some(&mut fs_flags),
+            Some(&mut fs_name_buf),
+        );
+
+        if result.is_ok() {
+            let len = volume_name_buf.iter().position(|&c| c == 0).unwrap_or(volume_name_buf.len());
+            let name = String::from_utf16_lossy(&volume_name_buf[..len]);
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
 }
 
 // ============================================================================
