@@ -7,7 +7,7 @@ use sysinfo::System;
 #[cfg(target_os = "windows")]
 use windows::core::PCWSTR;
 #[cfg(target_os = "windows")]
-use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
 
@@ -818,9 +818,7 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
     // queries have proven unreliable on Windows 11. DXGI is a native Windows API
     // that reliably enumerates display adapters.
     unsafe {
-        match windows::Win32::Graphics::Dxgi::CreateDXGIFactory1::<
-            windows::Win32::Graphics::Dxgi::IDXGIFactory1,
-        >() {
+        match CreateDXGIFactory1::<IDXGIFactory1>() {
             Ok(factory) => {
                 let mut adapters = Vec::new();
                 let mut index: u32 = 0;
@@ -841,7 +839,7 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                         // DXGI does not expose a separate manufacturer string
                                         manufacturer: None,
                                         dedicated_memory_bytes: if desc.DedicatedVideoMemory > 0 {
-                                            Some(desc.DedicatedVideoMemory)
+                                            u64::try_from(desc.DedicatedVideoMemory).ok()
                                         } else {
                                             None
                                         },
@@ -1047,10 +1045,7 @@ fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
 
         drives.push(StorageInfo {
             drive: if drive_name.is_empty() {
-                disk.mount_point()
-                    .and_then(|p| p.to_str())
-                    .unwrap_or("Unknown")
-                    .to_string()
+                disk.mount_point().to_str().unwrap_or("Unknown").to_string()
             } else {
                 drive_name
             },
