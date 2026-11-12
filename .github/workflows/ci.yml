@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main, fix/windows-filesystem-path-prefixes]
+  pull_request:
+    branches: [main, fix/windows-filesystem-path-prefixes]
+
+jobs:
+  lint-and-test-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        working-directory: ../frontend
+        run: npm ci
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Compile check
+        run: cargo check --all-targets
+
+      - name: Run tests
+        run: cargo test -- --test-threads=1
+
+      - name: TypeScript check
+        working-directory: ../frontend
+        run: npx tsc --noEmit
+
+  lint-and-test-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        working-directory: ../frontend
+        run: npm ci
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Compile check (MSVC)
+        run: cargo check --all-targets
+
+      - name: Run tests
+        run: cargo test -- --test-threads=1
+
+      - name: TypeScript check
+        working-directory: ../frontend
+        run: npx tsc --noEmit
