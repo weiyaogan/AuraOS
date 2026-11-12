@@ -1300,11 +1300,18 @@ fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
     let canonical_path = fs::canonicalize(path)
         .map_err(|_| "The application shortcut is no longer available.".to_string())?;
 
-    let inside_start_menu = windows_application_directories().iter().any(|directory| {
-        match fs::canonicalize(directory) {
-            Ok(directory) => canonical_path.starts_with(directory),
-            Err(_) => false,
-        }
+    // Get canonical Start Menu directories for comparison
+    let start_menu_dirs: Vec<PathBuf> = windows_application_directories()
+        .iter()
+        .filter_map(|dir| fs::canonicalize(dir).ok())
+        .collect();
+
+    // Check if the canonical path is inside any Start Menu directory (case-insensitive on Windows)
+    let inside_start_menu = start_menu_dirs.iter().any(|directory| {
+        canonical_path
+            .components()
+            .zip(directory.components())
+            .all(|(a, b)| a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()))
     });
     let is_shortcut = canonical_path
         .extension()
@@ -1318,11 +1325,9 @@ fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
         );
     }
 
-    // ShellExecuteW is the direct Windows API for opening a shortcut, as if
-    // the user chose it from the Start Menu. No shell command string is built
-    // or executed here.
+    // Use the canonicalized path for execution to ensure we're executing the validated file
     let operation = BSTR::from("open");
-    let mut file_wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mut file_wide: Vec<u16> = canonical_path.as_os_str().encode_wide().collect();
     file_wide.push(0);
     let file = BSTR::from_wide(&file_wide);
 

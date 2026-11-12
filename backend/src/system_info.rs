@@ -9,12 +9,12 @@ use std::ffi::OsString;
 #[cfg(target_os = "windows")]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(target_os = "windows")]
-use windows::core::{BSTR, PCWSTR};
+use windows::core::PCWSTR;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
@@ -875,6 +875,44 @@ fn get_windows_cpu_max_clock_speed() -> Option<u64> {
     None
 }
 
+/// Enumerate DXGI outputs for an adapter and return a string of connected display resolutions.
+#[cfg(target_os = "windows")]
+fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Option<String> {
+    use windows::Win32::Graphics::Dxgi::{IDXGIOutput, DXGI_OUTPUT_DESC};
+
+    let mut resolutions = Vec::new();
+    let mut output_index: u32 = 0;
+
+    unsafe {
+        loop {
+            let output: Option<IDXGIOutput> = match adapter.EnumOutputs(output_index) {
+                Ok(o) => Some(o),
+                Err(_) => break, // DXGI_ERROR_NOT_FOUND when no more outputs
+            };
+
+            if let Some(output) = output {
+                output_index += 1;
+                if let Ok(desc) = output.GetDesc() {
+                    // Check if this output is attached to a desktop (active)
+                    if desc.AttachedToDesktop.as_bool() {
+                        let width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
+                        let height = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
+                        if width > 0 && height > 0 {
+                            resolutions.push(format!("{}×{}", width, height));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if resolutions.is_empty() {
+        None
+    } else {
+        Some(resolutions.join(", "))
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
     // Use DXGI via the windows crate to enumerate graphics adapters.
@@ -913,6 +951,9 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                     // Get driver info from registry
                                     let (driver_version, driver_date) = get_gpu_driver_info(desc.VendorId);
 
+                                    // Get connected display resolutions via DXGI output enumeration
+                                    let resolution = get_adapter_output_resolutions(&adapter);
+
                                     adapters.push(GpuInfo {
                                         name,
                                         manufacturer,
@@ -929,7 +970,7 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                         },
                                         driver_version,
                                         driver_date,
-                                        resolution: None,
+                                        resolution,
                                         status: CollectionStatus::Available,
                                         error: None,
                                     });
