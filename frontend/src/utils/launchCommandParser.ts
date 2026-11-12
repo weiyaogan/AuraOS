@@ -47,6 +47,8 @@ export function trimApplicationName(value: string): string {
  * Strips polite endings from the end of an application name.
  * Only removes polite words/phrases that appear at the end of the string.
  * Case-insensitive, handles punctuation and extra whitespace.
+ * Does not strip if it would remove a legitimate app name (like "Thank You").
+ * But DOES strip if the entire string is just a polite ending (e.g., "thanks!").
  */
 export function stripPoliteEndings(name: string): string {
   let result = name.trim();
@@ -64,7 +66,37 @@ export function stripPoliteEndings(name: string): string {
         'i'
       );
       if (regex.test(result)) {
-        result = result.replace(regex, '').trim();
+        const stripped = result.replace(regex, '').trim();
+        // If stripping results in empty, check if the ENTIRE string was just a polite ending.
+        // If so, allow the stripping (return empty to be filtered out).
+        // If the original had more content before the polite ending, preserve it.
+        if (stripped.length === 0) {
+          // Check if the entire string was just the polite ending (with optional punctuation)
+          const fullMatchRegex = new RegExp(
+            `^\\s*[,;:]?\\s*${ending.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[.,!?;:]*\\s*$`,
+            'i'
+          );
+          if (fullMatchRegex.test(result)) {
+            // Check if the string looks like a proper noun (multiple capital letters)
+            // "Thank You" has multiple capitals -> proper noun, don't strip
+            // "thank you" / "thanks!" -> all lowercase -> polite ending, strip it
+            const capitalCount = (result.match(/[A-Z]/g) || []).length;
+            const isProperNoun = capitalCount >= 2;
+            if (!isProperNoun) {
+              // The entire string was just this polite ending - allow stripping to empty
+              result = '';
+              changed = true;
+              break;
+            }
+            // Otherwise, the polite ending was at the end of a longer name (e.g., "Thank You")
+            // Don't strip it - preserve the legitimate app name
+            continue;
+          }
+          // Otherwise, the polite ending was at the end of a longer name (e.g., "Thank You")
+          // Don't strip it - preserve the legitimate app name
+          continue;
+        }
+        result = stripped;
         changed = true;
         break; // Restart the loop after a match
       }

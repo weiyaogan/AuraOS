@@ -250,6 +250,31 @@ describe('launchCommandParser', () => {
       assert.strictEqual(result, null);
     });
 
+    it('should preserve "Thank You" as legitimate application name (ambiguous case)', () => {
+      const result = parseLaunchCommand('open Thank You');
+      assert(result !== null);
+      // "Thank You" is a legitimate app name - should NOT be stripped to empty
+      assert.deepStrictEqual(result!.applicationNames, ['Thank You']);
+    });
+
+    it('should preserve "Thank You" with comma and thanks (app name + polite ending)', () => {
+      const result = parseLaunchCommand('open Thank You, thanks');
+      assert(result !== null);
+      assert.deepStrictEqual(result!.applicationNames, ['Thank You']);
+    });
+
+    it('should preserve "Please Login" as legitimate application name', () => {
+      const result = parseLaunchCommand('open Please Login');
+      assert(result !== null);
+      assert.deepStrictEqual(result!.applicationNames, ['Please Login']);
+    });
+
+    it('should preserve "Thank You App" as legitimate application name', () => {
+      const result = parseLaunchCommand('open Thank You App');
+      assert(result !== null);
+      assert.deepStrictEqual(result!.applicationNames, ['Thank You App']);
+    });
+
     it('should reject application names that become empty after stripping', () => {
       const result = parseLaunchCommand('open please');
       assert.strictEqual(result, null);

@@ -550,6 +550,14 @@ const EXPLAIN_MORE_PATTERNS = [
   /^what do u mean\?$/,
   /^explain that$/,
   /^explain that\?$/,
+  /^what does that mean$/,
+  /^what does that mean\?$/,
+  /^clarify$/,
+  /^clarify that$/,
+  /^i don\'t get it$/,
+  /^i don\'t get it\?$/,
+  /^i don\'t understand$/,
+  /^i don\'t understand\?$/,
 ];
 
 /**
@@ -560,8 +568,12 @@ const EXPLAIN_WHY_PATTERNS = [
   /^why\?$/,
   /^why is that$/,
   /^why is that\?$/,
-  /^why do you say that$/,
+  /^why did you say that$/,
   /^why do you say that\?$/,
+  /^why is that the case$/,
+  /^why is that the case\?$/,
+  /^how come$/,
+  /^how come\?$/,
 ];
 
 /**
@@ -574,6 +586,14 @@ const EXPLAIN_HOW_PATTERNS = [
   /^how do you know\?$/,
   /^how do you know that$/,
   /^how do you know that\?$/,
+  /^how does that work$/,
+  /^how does that work\?$/,
+  /^how does it work$/,
+  /^how does it work\?$/,
+  /^how do i do that$/,
+  /^how do i do that\?$/,
+  /^how to do that$/,
+  /^how to do that\?$/,
 ];
 
 /**
@@ -581,6 +601,8 @@ const EXPLAIN_HOW_PATTERNS = [
  */
 const WHICH_ONES_PATTERNS = [
   /^which ones$/,
+  /^which one$/,
+  /^which one\?$/,
 ];
 
 /**
@@ -589,6 +611,14 @@ const WHICH_ONES_PATTERNS = [
 const WHAT_ABOUT_PATTERNS = [
   /^what about files$/,
   /^what about applications$/,
+  /^what about apps$/,
+  /^what about folders$/,
+  /^what about settings$/,
+  /^what about storage$/,
+  /^what about memory$/,
+  /^what about cpu$/,
+  /^what about gpu$/,
+  /^what about memory$/,
 ];
 
 /**
@@ -598,6 +628,9 @@ const EXAMPLE_PATTERNS = [
   /^can you give an example$/,
   /^give me an example$/,
   /^example$/,
+  /^for example$/,
+  /^like what$/,
+  /^such as$/,
 ];
 
 /**
@@ -606,6 +639,13 @@ const EXAMPLE_PATTERNS = [
 const CONTINUE_PATTERNS = [
   /^continue$/,
   /^go on$/,
+  /^keep going$/,
+  /^keep going$/,
+  /^more$/,
+  /^and then$/,
+  /^then what$/,
+  /^what next$/,
+  /^what next\?$/,
 ];
 
 /**
@@ -614,6 +654,12 @@ const CONTINUE_PATTERNS = [
 const GIVE_DETAILS_PATTERNS = [
   /^give me details$/,
   /^give more details$/,
+  /^details please$/,
+  /^details\?$/,
+  /^more details$/,
+  /^more detail$/,
+  /^in detail$/,
+  /^in detail\?$/,
 ];
 
 /**
