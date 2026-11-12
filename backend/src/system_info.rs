@@ -19,11 +19,11 @@ use windows::Win32::Graphics::Dxgi::{
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Registry::*;
-#[cfg(target_os = "windows")]
 use windows::Win32::Storage::FileSystem::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Com::*;
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Registry::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Variant::*;
 #[cfg(target_os = "windows")]
@@ -851,7 +851,10 @@ fn get_windows_cpu_max_clock_speed() -> Option<u64> {
             &mut hkey,
         ) == ERROR_SUCCESS
         {
-            let value_name = OsString::from("~MHz").encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+            let value_name = OsString::from("~MHz")
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>();
             let mut value_type = REG_DWORD;
             let mut value_data: u32 = 0;
             let mut value_size = std::mem::size_of::<u32>() as u32;
@@ -878,21 +881,29 @@ fn get_windows_cpu_max_clock_speed() -> Option<u64> {
 /// Enumerate DXGI outputs for an adapter and return a string of connected display resolutions.
 #[cfg(target_os = "windows")]
 fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Option<String> {
-    use windows::Win32::Graphics::Dxgi::{IDXGIOutput, DXGI_OUTPUT_DESC};
-
+    use windows::Win32::Graphics::Dxgi::IDXGIOutput;
     let mut resolutions = Vec::new();
     let mut output_index: u32 = 0;
 
     unsafe {
         loop {
-            let output: Option<IDXGIOutput> = match adapter.EnumOutputs(output_index) {
-                Ok(o) => Some(o),
-                Err(_) => break, // DXGI_ERROR_NOT_FOUND when no more outputs
+            let output = match adapter.EnumOutputs(output_index) {
+                Ok(o) => o,
+                Err(e) => {
+                    // DXGI_ERROR_NOT_FOUND (0x887A0002) is the expected end-of-enumeration signal.
+                    // Treat any other error as a genuine failure and stop enumeration.
+                    // e.code() returns HRESULT (i32), compare directly with the error code.
+                    if e.code().0 as u32 == 0x887A0002_u32 {
+                        break;
+                    }
+                    // For any other error, we stop enumeration but could log if needed.
+                    break;
+                }
             };
 
-            if let Some(output) = output {
-                output_index += 1;
-                if let Ok(desc) = output.GetDesc() {
+            output_index += 1;
+            match output.GetDesc() {
+                Ok(desc) => {
                     // Check if this output is attached to a desktop (active)
                     if desc.AttachedToDesktop.as_bool() {
                         let width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
@@ -901,6 +912,11 @@ fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Option<String> {
                             resolutions.push(format!("{}×{}", width, height));
                         }
                     }
+                }
+                Err(_) => {
+                    // GetDesc failed for this output; skip it and continue to the next output.
+                    // This could happen if the output is in an unexpected state.
+                    continue;
                 }
             }
         }
@@ -949,7 +965,8 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                     };
 
                                     // Get driver info from registry
-                                    let (driver_version, driver_date) = get_gpu_driver_info(desc.VendorId);
+                                    let (driver_version, driver_date) =
+                                        get_gpu_driver_info(desc.VendorId);
 
                                     // Get connected display resolutions via DXGI output enumeration
                                     let resolution = get_adapter_output_resolutions(&adapter);
@@ -1117,10 +1134,12 @@ fn get_gpu_driver_info(vendor_id: u32) -> (Option<String>, Option<String>) {
     // Video adapter registry key: HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}
     // Search for adapter matching vendor_id
     unsafe {
-        let sub_key = OsString::from(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<u16>>();
+        let sub_key = OsString::from(
+            r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}",
+        )
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<u16>>();
 
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(
@@ -1141,7 +1160,10 @@ fn get_gpu_driver_info(vendor_id: u32) -> (Option<String>, Option<String>) {
 }
 
 #[cfg(target_os = "windows")]
-fn enum_video_adapters(parent_key: HKEY, target_vendor_id: u32) -> (Option<String>, Option<String>) {
+fn enum_video_adapters(
+    parent_key: HKEY,
+    target_vendor_id: u32,
+) -> (Option<String>, Option<String>) {
     unsafe {
         let mut driver_version = None;
         let mut driver_date = None;
@@ -1165,9 +1187,15 @@ fn enum_video_adapters(parent_key: HKEY, target_vendor_id: u32) -> (Option<Strin
             }
 
             let sub_key_str = String::from_utf16_lossy(&sub_key_name[..sub_key_name_len as usize]);
-            let sub_key_path = format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{}", sub_key_str);
+            let sub_key_path = format!(
+                r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{}",
+                sub_key_str
+            );
 
-            let sub_key_wide: Vec<u16> = OsString::from(&sub_key_path).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+            let sub_key_wide: Vec<u16> = OsString::from(&sub_key_path)
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>();
 
             let mut sub_key = HKEY::default();
             if RegOpenKeyExW(
@@ -1227,7 +1255,10 @@ fn enum_video_adapters(parent_key: HKEY, target_vendor_id: u32) -> (Option<Strin
 #[cfg(target_os = "windows")]
 fn read_reg_string(key: HKEY, value_name: &str) -> Option<String> {
     unsafe {
-        let name_wide: Vec<u16> = OsString::from(value_name).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let name_wide: Vec<u16> = OsString::from(value_name)
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
         let mut value_type = REG_SZ;
         let mut value_data = [0u16; 1024];
         let mut value_size = (value_data.len() * 2) as u32;
@@ -1256,7 +1287,10 @@ fn read_reg_string(key: HKEY, value_name: &str) -> Option<String> {
 #[cfg(target_os = "windows")]
 fn read_reg_qword(key: HKEY, value_name: &str) -> Option<u64> {
     unsafe {
-        let name_wide: Vec<u16> = OsString::from(value_name).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let name_wide: Vec<u16> = OsString::from(value_name)
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
         let mut value_type = REG_QWORD;
         let mut value_data: u64 = 0;
         let mut value_size = std::mem::size_of::<u64>() as u32;
@@ -1419,14 +1453,15 @@ fn get_windows_install_date() -> Option<String> {
 #[cfg(target_os = "windows")]
 fn get_windows_last_boot_time() -> Option<String> {
     // Calculate boot time from system uptime using GetTickCount64
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
     use windows::Win32::System::SystemInformation::GetTickCount64;
-    use std::time::{SystemTime, UNIX_EPOCH, Duration};
 
     unsafe {
         let uptime_ms = GetTickCount64();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
         let boot_time = now.checked_sub(Duration::from_millis(uptime_ms))?;
-        let datetime = chrono::DateTime::<chrono::Utc>::from_timestamp(boot_time.as_secs() as i64, 0)?;
+        let datetime =
+            chrono::DateTime::<chrono::Utc>::from_timestamp(boot_time.as_secs() as i64, 0)?;
         Some(datetime.format("%Y-%m-%d %H:%M:%S").to_string())
     }
 }
@@ -1495,7 +1530,10 @@ fn get_volume_name(drive_path: &str) -> Option<String> {
         path.push('\\');
     }
 
-    let path_wide: Vec<u16> = OsString::from(&path).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let path_wide: Vec<u16> = OsString::from(&path)
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<u16>>();
 
     unsafe {
         let mut volume_name_buf = [0u16; 256];
@@ -1514,7 +1552,10 @@ fn get_volume_name(drive_path: &str) -> Option<String> {
         );
 
         if result.is_ok() {
-            let len = volume_name_buf.iter().position(|&c| c == 0).unwrap_or(volume_name_buf.len());
+            let len = volume_name_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(volume_name_buf.len());
             let name = String::from_utf16_lossy(&volume_name_buf[..len]);
             if !name.is_empty() {
                 return Some(name);

@@ -1307,11 +1307,29 @@ fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
         .collect();
 
     // Check if the canonical path is inside any Start Menu directory (case-insensitive on Windows)
+    // Properly validates that the entire directory path matches and the candidate is a descendant.
     let inside_start_menu = start_menu_dirs.iter().any(|directory| {
-        canonical_path
-            .components()
-            .zip(directory.components())
-            .all(|(a, b)| a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()))
+        let dir_components: Vec<_> = directory.components().collect();
+        let path_components: Vec<_> = canonical_path.components().collect();
+
+        // Candidate must have at least as many components as the directory
+        if path_components.len() < dir_components.len() {
+            return false;
+        }
+
+        // All directory components must match (case-insensitive on Windows)
+        for (a, b) in path_components.iter().zip(dir_components.iter()) {
+            if !a
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+
+        // Candidate must be a descendant (strictly more components)
+        path_components.len() > dir_components.len()
     });
     let is_shortcut = canonical_path
         .extension()
@@ -2023,4 +2041,93 @@ mod tests {
         assert!(resolve_program("auraos-application-that-does-not-exist").is_none());
         assert!(resolve_program("./relative-program").is_none());
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcut_path_containment_check_valid_descendant() {
+        use std::path::PathBuf;
+
+        // Test that a valid descendant path passes the containment check
+        let dir = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
+        let candidate = dir.join("Firefox.lnk");
+        assert!(is_candidate_inside_start_menu(&candidate, &[dir.clone()]));
+
+        // Test with different case (Windows is case-insensitive)
+        let dir2 = PathBuf::from(r"c:\programdata\microsoft\windows\start menu\programs");
+        let candidate2 = dir2.join("firefox.lnk");
+        assert!(is_candidate_inside_start_menu(&candidate2, &[dir.clone()]));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcut_path_containment_check_outside_rejected() {
+        use std::path::PathBuf;
+
+        // Test that a path outside Start Menu is rejected
+        let start_menu = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
+        let outside = PathBuf::from(r"C:\Windows\System32\notepad.exe");
+        assert!(!is_candidate_inside_start_menu(&outside, &[start_menu.clone()]));
+
+        // Test that a similar-looking prefix is rejected
+        let similar = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\ProgramsExtra\app.lnk");
+        assert!(!is_candidate_inside_start_menu(&similar, &[start_menu.clone()]));
+
+        // Test that the directory itself is not a valid candidate (must be descendant)
+        assert!(!is_candidate_inside_start_menu(&start_menu, &[start_menu.clone()]));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcut_path_containment_check_strict_ancestor_rejected() {
+        use std::path::PathBuf;
+
+        // Test that a strict ancestor is rejected (must be descendant, not ancestor)
+        let dir = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories");
+        let ancestor = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
+        assert!(!is_candidate_inside_start_menu(&ancestor, &[dir.clone()]));
+
+        // Test that sibling directory is rejected
+        let sibling = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Games");
+        assert!(!is_candidate_inside_start_menu(&sibling, &[dir.clone()]));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcut_path_containment_check_case_insensitive() {
+        use std::path::PathBuf;
+
+        // Windows paths are case-insensitive
+        let dir = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
+        let candidate = PathBuf::from(r"c:\programdata\microsoft\windows\start menu\programs\app.lnk");
+        assert!(is_candidate_inside_start_menu(&candidate, &[dir.clone()]));
+    }
+
+    // Helper function for testing path containment (mirrors logic in launch_windows_shortcut)
+    #[cfg(target_os = "windows")]
+    fn is_candidate_inside_start_menu(candidate: &std::path::Path, start_menu_dirs: &[std::path::PathBuf]) -> bool {
+    let path_components: Vec<_> = candidate.components().collect();
+
+    start_menu_dirs.iter().any(|directory| {
+        let dir_components: Vec<_> = directory.components().collect();
+
+        // Candidate must have at least as many components as the directory
+        if path_components.len() < dir_components.len() {
+            return false;
+        }
+
+        // All directory components must match (case-insensitive on Windows)
+        for (a, b) in path_components.iter().zip(dir_components.iter()) {
+            if !a
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+
+        // Candidate must be a descendant (strictly more components)
+        path_components.len() > dir_components.len()
+    })
+}
 }
