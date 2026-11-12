@@ -7,19 +7,26 @@ on:
     branches: ['**']
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint-and-test-linux:
+  test-linux:
+    name: Linux (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
-    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Install Linux system dependencies for Tauri 2
         run: |
@@ -29,16 +36,14 @@ jobs:
             libwebkit2gtk-4.0-dev \
             libappindicator3-dev \
             librsvg2-dev \
-            curl \
-            wget \
-            file \
             libssl-dev \
-            libelf-dev \
-            libdw-dev \
             cmake \
+            pkg-config \
             gcc \
             g++ \
-            pkg-config
+            curl \
+            wget \
+            file
 
       - name: Cache Rust compilation artifacts
         uses: actions/cache@v4
@@ -51,25 +56,25 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rust-
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-
-      - name: Cache Node modules
-        uses: actions/cache@v4
-        with:
-          path: |
-            frontend/node_modules
-            ~/.cache
-          key: ${{ runner.os }}-node-${{ hashFiles('frontend/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
 
       - name: Rust format check
         run: cargo fmt --check
 
       - name: Rust compile check
         run: cargo check --all-targets
+
+      - name: Build Tauri application (native, headless)
+        run: cargo build
 
       - name: Run Rust tests
         run: cargo test -- --test-threads=1
@@ -86,22 +91,28 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-  lint-and-test-windows:
+  test-windows:
+    name: Windows (windows-latest)
     runs-on: windows-latest
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
-    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain (MSVC)
+      - name: Install Rust toolchain (native MSVC)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Cache Rust compilation artifacts
         uses: actions/cache@v4
@@ -114,21 +125,18 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rust-
 
-      - name: Cache Node modules
-        uses: actions/cache@v4
-        with:
-          path: |
-            frontend/node_modules
-            ~/.cache
-          key: ${{ runner.os }}-node-${{ hashFiles('frontend/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
 
       - name: Rust format check
         run: cargo fmt --check
 
       - name: Rust compile check (MSVC)
         run: cargo check --all-targets
+
+      - name: Build Tauri application (native MSVC, headless)
+        run: cargo build
 
       - name: Run Rust tests
         run: cargo test -- --test-threads=1
