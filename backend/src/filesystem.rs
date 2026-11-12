@@ -141,11 +141,16 @@ fn validate_blocked_dirs(
 fn is_rejected_path(path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
-        // Drive-relative paths like C:relative (disk prefix but not absolute)
-        if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
-            if matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
-                return true;
-            }
+        // On Windows, any path component prefix (disk, UNC, verbatim,
+        // device namespace, etc.) indicates an absolute path that must
+        // be rejected outright. These paths cannot be meaningfully
+        // resolved relative to the user's home directory and would
+        // bypass home-directory containment checks.
+        if matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        ) {
+            return true;
         }
         // Rooted paths without drive prefix like /etc/passwd
         if let Some(first) = path.components().next() {
@@ -157,9 +162,9 @@ fn is_rejected_path(path: &Path) -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // On Linux, absolute paths within home are allowed here;
-        // they will be validated by canonicalization + `starts_with(home_canonical)`
-        // in `validate_and_resolve_path` and `resolve_path_within_base`.
+        // On Linux, absolute paths pass through here and are validated
+        // by canonicalization + `starts_with(home_canonical)` in
+        // `validate_and_resolve_path` and `resolve_path_within_base`.
         // Absolute paths outside home will be rejected by that check.
         let _ = path;
         false
@@ -1257,8 +1262,23 @@ mod tests {
         assert!(result.unwrap_err().contains("traversal"));
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn test_validate_and_resolve_path_absolute_rejected() {
+        // On Windows, /etc/passwd is a rooted path without drive prefix,
+        // rejected by is_rejected_path before canonicalization.
+        let result = validate_and_resolve_path("/etc/passwd");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_validate_and_resolve_path_absolute_rejected() {
+        // On Linux, absolute paths pass is_rejected_path and are validated
+        // by canonicalization + starts_with(home_canonical).
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
         assert!(result
@@ -1269,29 +1289,28 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn test_validate_and_resolve_path_windows_drive_absolute_rejected() {
-        // Drive-prefixed absolute path like C:\Windows\System32 — rejected because
-        // it resolves outside home, not because it's absolute
+        // Drive-prefixed absolute path like C:\Windows\System32 — rejected by is_rejected_path
         let result = validate_and_resolve_path(r"C:\Windows\System32");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
-            .contains("Access denied: path resolves outside home directory"));
+            .contains("Absolute paths are not allowed"));
 
-        // Drive-relative path like C:relative-path — still rejected by is_rejected_path
+        // Drive-relative path like C:relative-path — rejected by is_rejected_path
         let result = validate_and_resolve_path(r"C:relative-path");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
             .contains("Absolute paths are not allowed"));
 
-        // UNC path like \\server\share — rejected because it can't be canonicalized
+        // UNC path like \\server\share — rejected by is_rejected_path
         let result = validate_and_resolve_path(r"\\server\share");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
-            .contains("Path does not exist or cannot be accessed"));
+            .contains("Absolute paths are not allowed"));
 
-        // Rooted path without drive prefix like /etc/passwd — still rejected
+        // Rooted path without drive prefix like /etc/passwd — rejected by is_rejected_path
         let result = validate_and_resolve_path("/etc/passwd");
         assert!(result.is_err());
         assert!(result
@@ -1325,6 +1344,134 @@ mod tests {
 
         // Rooted path without drive prefix
         let result = validate_path_for_exists("/etc/passwd");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_unc_path_rejected() {
+        // UNC paths must be rejected by is_rejected_path before any canonicalization attempt.
+        let result = validate_and_resolve_path(r"\\server\share");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+
+        // UNC paths with server-only prefix must also be rejected.
+        let result = validate_and_resolve_path(r"\\server\");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_path_for_exists_unc_path_rejected() {
+        // UNC paths must be rejected by is_rejected_path before any existence check.
+        let result = validate_path_for_exists(r"\\server\share");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_drive_relative_rejected() {
+        // Drive-relative paths (disk prefix without backslash after colon) must be rejected.
+        let result = validate_and_resolve_path(r"C:relative-path");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+
+        // Drive-relative paths with a directory component must be rejected.
+        let result = validate_and_resolve_path(r"C:Users\Documents");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_path_for_exists_drive_relative_rejected() {
+        // Drive-relative paths must be rejected by validate_path_for_exists too.
+        let result = validate_path_for_exists(r"C:relative-path");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+
+        let result = validate_path_for_exists(r"C:Users\Documents");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_verbatim_disk_path_rejected() {
+        // Verbatim disk paths like \\?\C:\Windows\System32 must be rejected
+        // before any canonicalization attempt.
+        let result = validate_and_resolve_path(r"\\?\C:\Windows\System32");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_path_for_exists_verbatim_disk_path_rejected() {
+        let result = validate_path_for_exists(r"\\?\C:\Windows\System32");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_verbatim_unc_path_rejected() {
+        // Verbatim UNC paths like \\?\UNC\server\share must be rejected.
+        let result = validate_and_resolve_path(r"\\?\UNC\server\share");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_path_for_exists_verbatim_unc_path_rejected() {
+        let result = validate_path_for_exists(r"\\?\UNC\server\share");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_and_resolve_path_device_namespace_path_rejected() {
+        // Device namespace paths like \\.\COM1 must be rejected.
+        let result = validate_and_resolve_path(r"\\.\COM1");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("Absolute paths are not allowed"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_validate_path_for_exists_device_namespace_path_rejected() {
+        let result = validate_path_for_exists(r"\\.\COM1");
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
