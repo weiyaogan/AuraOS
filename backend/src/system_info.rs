@@ -1,14 +1,11 @@
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "windows"))]
 use std::process::Command;
-#[cfg(target_os = "linux")]
 use sysinfo::Disks;
 use sysinfo::System;
 
 #[cfg(target_os = "windows")]
 use windows::core::PCWSTR;
-#[cfg(target_os = "windows")]
-use windows::Win32::Foundation::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dxgi::*;
 #[cfg(target_os = "windows")]
@@ -821,7 +818,9 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
     // queries have proven unreliable on Windows 11. DXGI is a native Windows API
     // that reliably enumerates display adapters.
     unsafe {
-        match windows::Win32::Graphics::Dxgi::CreateDXGIFactory1() {
+        match windows::Win32::Graphics::Dxgi::CreateDXGIFactory1::<
+            windows::Win32::Graphics::Dxgi::IDXGIFactory1,
+        >() {
             Ok(factory) => {
                 let mut adapters = Vec::new();
                 let mut index: u32 = 0;
