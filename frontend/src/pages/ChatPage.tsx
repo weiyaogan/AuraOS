@@ -21,6 +21,7 @@ import {
   createContext,
   processWithContext,
 } from '../services/conversationContext';
+import { parseLaunchCommand } from '../utils/launchCommandParser';
 
 type MessageTone = 'loading' | 'success' | 'info' | 'error';
 
@@ -102,71 +103,14 @@ function invokeWithTimeout<T>(
   });
 }
 
-const LAUNCH_COMMAND_PATTERN = /^\s*([a-z][a-z]*)\b([\s\S]*)$/i;
-
-const LAUNCH_COMMAND_ALIASES: Record<string, string> = {
-  open: 'open',
-  launch: 'launch',
-  start: 'start',
-  run: 'run',
-  execute: 'execute',
-  opn: 'open',
-  launc: 'launch',
-  strt: 'start',
-  runn: 'run',
-  exect: 'execute',
-};
-
-interface ParsedLaunchCommand {
-  command: string;
-  applicationNames: string[];
-}
-
-function trimApplicationName(value: string): string {
-  return value
-    .replace(/^[\s"'“”‘’.,!?;:()[\]{}]+/, '')
-    .replace(/[\s"'“”‘’.,!?;:()[\]{}]+$/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function parseLaunchCommand(input: string): ParsedLaunchCommand | null {
-  const match = input.match(LAUNCH_COMMAND_PATTERN);
-  if (!match) return null;
-
-  const command = LAUNCH_COMMAND_ALIASES[match[1].toLowerCase()];
-  if (!command) return null;
-
-  const rest = (match[2] ?? '').trim();
-  const rawNames = rest
-    .split(/\s*(?:,|&|\band\b)\s*/i)
-    .map((name) => trimApplicationName(name))
-    .filter((name) => name.length > 0);
-
-  const applicationNames: string[] = [];
-  for (const rawName of rawNames) {
-    const words = rawName.split(/\s+/).filter((word) => word.length > 0);
-    const dedupedWords: string[] = [];
-    for (const word of words) {
-      const previous = dedupedWords[dedupedWords.length - 1];
-      if (previous && previous.toLowerCase() === word.toLowerCase()) continue;
-      dedupedWords.push(word);
-    }
-    const applicationName = dedupedWords.join(' ');
-    if (
-      applicationName &&
-      !applicationNames.some(
-        (name) => name.toLowerCase() === applicationName.toLowerCase(),
-      )
-    ) {
-      applicationNames.push(applicationName);
-    }
-  }
-
-  if (applicationNames.length === 0) return null;
-
-  return { command, applicationNames };
-}
+const initialMessages: Message[] = [
+  {
+    id: '1',
+    role: 'assistant',
+    content: "Hello! I'm your AuraOS assistant. How can I help you today?",
+    timestamp: new Date(Date.now() - 300000),
+  },
+];
 
 export function ChatPage() {
   const [messages, setMessages] = useState<Message[]>(initialMessages);
@@ -516,16 +460,6 @@ export function ChatPage() {
       </div>
   );
 }
-
-const initialMessages: Message[] = [
-  {
-    id: '1',
-    role: 'assistant',
-    content: "Hello! I'm your AuraOS assistant. How can I help you today?",
-    timestamp: new Date(Date.now() - 300000),
-  },
-];
-
 function MessageBubble({
   message,
   launchPending,

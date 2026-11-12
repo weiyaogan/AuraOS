@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test src/services/workspaceImport.test.mjs src/services/tasks.test.mjs",
+    "test": "node --test src/services/workspaceImport.test.mjs src/services/tasks.test.mjs src/utils/launchCommandParser.test.ts",
     "tauri": "node scripts/tauri.mjs"
   },
   "dependencies": {
