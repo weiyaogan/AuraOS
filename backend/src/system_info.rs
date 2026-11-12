@@ -7,7 +7,10 @@ use sysinfo::System;
 #[cfg(target_os = "windows")]
 use windows::core::PCWSTR;
 #[cfg(target_os = "windows")]
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_DESC1,
+    DXGI_ADAPTER_FLAG_SOFTWARE,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
 
@@ -63,7 +66,9 @@ pub struct CpuInfo {
 pub struct GpuInfo {
     pub name: String,
     pub manufacturer: Option<String>,
+    pub vendor_id: Option<u32>,
     pub dedicated_memory_bytes: Option<u64>,
+    pub shared_system_memory_bytes: Option<u64>,
     pub driver_version: Option<String>,
     pub driver_date: Option<String>,
     pub resolution: Option<String>,
@@ -332,7 +337,9 @@ fn parse_lspci_line(line: &str) -> Option<GpuInfo> {
         Some(GpuInfo {
             name,
             manufacturer: Some(manufacturer),
+            vendor_id: None,
             dedicated_memory_bytes: None,
+            shared_system_memory_bytes: None,
             driver_version: None,
             driver_date: None,
             resolution: None,
@@ -355,7 +362,9 @@ fn parse_lspci_line(line: &str) -> Option<GpuInfo> {
         Some(GpuInfo {
             name,
             manufacturer: None,
+            vendor_id: None,
             dedicated_memory_bytes: None,
+            shared_system_memory_bytes: None,
             driver_version: None,
             driver_date: None,
             resolution: None,
@@ -809,8 +818,6 @@ fn collect_windows_cpu(system: &mut System) -> CpuInfo {
     }
 }
 
-// ----- GPU -----
-
 #[cfg(target_os = "windows")]
 fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
     // Use DXGI via the windows crate to enumerate graphics adapters.
@@ -824,29 +831,44 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                 let mut index: u32 = 0;
 
                 loop {
-                    match factory.EnumAdapters(index) {
+                    match factory.EnumAdapters1(index) {
                         Ok(adapter) => {
                             index += 1;
-                            match adapter.GetDesc() {
+                            match adapter.GetDesc1() {
                                 Ok(desc) => {
+                                    // Skip software adapters (e.g., Microsoft Basic Render Driver)
+                                    if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0 {
+                                        continue;
+                                    }
+
                                     let name = wide_string_to_string(&desc.Description);
                                     if name.is_empty() {
                                         continue;
                                     }
 
+                                    let manufacturer = match desc.VendorId {
+                                        0x8086 => Some("Intel".to_string()),
+                                        0x10DE => Some("NVIDIA".to_string()),
+                                        0x1002 => Some("AMD".to_string()),
+                                        _ => Some("Unknown".to_string()),
+                                    };
+
                                     adapters.push(GpuInfo {
                                         name,
-                                        // DXGI does not expose a separate manufacturer string
-                                        manufacturer: None,
+                                        manufacturer,
+                                        vendor_id: Some(desc.VendorId),
                                         dedicated_memory_bytes: if desc.DedicatedVideoMemory > 0 {
                                             u64::try_from(desc.DedicatedVideoMemory).ok()
                                         } else {
                                             None
                                         },
-                                        // DXGI does not expose driver version/date
+                                        shared_system_memory_bytes: if desc.SharedSystemMemory > 0 {
+                                            u64::try_from(desc.SharedSystemMemory).ok()
+                                        } else {
+                                            None
+                                        },
                                         driver_version: None,
                                         driver_date: None,
-                                        // DXGI does not expose per-adapter resolution
                                         resolution: None,
                                         status: CollectionStatus::Available,
                                         error: None,
@@ -969,6 +991,16 @@ fn orientation_to_string(orientation: u32) -> String {
         2 => "180 degrees".to_string(),
         3 => "270 degrees".to_string(),
         _ => format!("Unknown ({})", orientation),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn gpu_manufacturer_from_vendor_id(vendor_id: u32) -> Option<String> {
+    match vendor_id {
+        0x8086 => Some("Intel".to_string()),
+        0x10DE => Some("NVIDIA".to_string()),
+        0x1002 => Some("AMD".to_string()),
+        _ => Some("Unknown".to_string()),
     }
 }
 
@@ -1218,7 +1250,9 @@ mod tests {
             gpus: vec![GpuInfo {
                 name: "NVIDIA RTX 3080".to_string(),
                 manufacturer: Some("NVIDIA".to_string()),
+                vendor_id: Some(0x10DE),
                 dedicated_memory_bytes: Some(10_737_418_240), // 10 GB
+                shared_system_memory_bytes: None,
                 driver_version: Some("525.85.05".to_string()),
                 driver_date: Some("2024-01-15 12:30:00".to_string()),
                 resolution: Some("3840x2160".to_string()),
@@ -1353,5 +1387,110 @@ mod tests {
         let huge: u64 = parse_size_to_bytes("99999999999999999999TB");
         assert!(huge > 0);
         assert!(huge <= u64::MAX);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_manufacturer_from_vendor_id_intel() {
+        assert_eq!(
+            gpu_manufacturer_from_vendor_id(0x8086),
+            Some("Intel".to_string())
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_manufacturer_from_vendor_id_nvidia() {
+        assert_eq!(
+            gpu_manufacturer_from_vendor_id(0x10DE),
+            Some("NVIDIA".to_string())
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_manufacturer_from_vendor_id_amd() {
+        assert_eq!(
+            gpu_manufacturer_from_vendor_id(0x1002),
+            Some("AMD".to_string())
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_manufacturer_from_vendor_id_unknown() {
+        assert_eq!(
+            gpu_manufacturer_from_vendor_id(0xDEAD),
+            Some("Unknown".to_string())
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_manufacturer_from_vendor_id_zero() {
+        assert_eq!(
+            gpu_manufacturer_from_vendor_id(0x0000),
+            Some("Unknown".to_string())
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_software_adapter_flag() {
+        // DXGI_ADAPTER_FLAG_SOFTWARE = 0x1
+        assert!(DXGI_ADAPTER_FLAG_SOFTWARE.0 == 0x1);
+        assert!(0x1u32 & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0);
+        assert!(0x0u32 & DXGI_ADAPTER_FLAG_SOFTWARE.0 == 0);
+        assert!(0x3u32 & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_memory_conversion_zero() {
+        assert_eq!(u64::try_from(0u64).ok(), Some(0));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_memory_conversion_large() {
+        assert_eq!(u64::try_from(8_589_934_592u64).ok(), Some(8_589_934_592u64));
+        // 8 GiB
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_gpu_info_serialization_roundtrip() {
+        let gpu = GpuInfo {
+            name: "Test GPU".to_string(),
+            manufacturer: Some("Intel".to_string()),
+            vendor_id: Some(0x8086),
+            dedicated_memory_bytes: Some(8_589_934_592u64),
+            shared_system_memory_bytes: Some(17_179_869_184u64),
+            driver_version: Some("31.0.101.4931".to_string()),
+            driver_date: Some("2024-01-15".to_string()),
+            resolution: Some("3840x2160".to_string()),
+            status: CollectionStatus::Available,
+            error: None,
+        };
+
+        let json = serde_json::to_string(&gpu).unwrap();
+        let deserialized: GpuInfo = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(deserialized.name, gpu.name);
+        assert_eq!(deserialized.manufacturer, gpu.manufacturer);
+        assert_eq!(deserialized.vendor_id, gpu.vendor_id);
+        assert_eq!(
+            deserialized.dedicated_memory_bytes,
+            gpu.dedicated_memory_bytes
+        );
+        assert_eq!(
+            deserialized.shared_system_memory_bytes,
+            gpu.shared_system_memory_bytes
+        );
+        assert_eq!(deserialized.driver_version, gpu.driver_version);
+        assert_eq!(deserialized.driver_date, gpu.driver_date);
+        assert_eq!(deserialized.resolution, gpu.resolution);
+        assert_eq!(deserialized.status, gpu.status);
+        assert_eq!(deserialized.error, gpu.error);
     }
 }

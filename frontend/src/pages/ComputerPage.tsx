@@ -36,7 +36,9 @@ interface CpuInfo {
 interface GpuInfo {
   name: string;
   manufacturer: string | null;
+  vendorId: number | null;
   dedicatedMemoryBytes: number | null;
+  sharedSystemMemoryBytes: number | null;
   driverVersion: string | null;
   driverDate: string | null;
   resolution: string | null;
@@ -423,6 +425,10 @@ function GpuSection({ gpus }: { gpus: GpuInfo[] }) {
               <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
                 <span className="text-[13px] font-medium text-[#2e4037]">Dedicated Memory</span>
                 <span className="text-[13px] text-[#7d8d82] font-mono">{formatBytes(gpu.dedicatedMemoryBytes)}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
+                <span className="text-[13px] font-medium text-[#2e4037]">Shared Memory</span>
+                <span className="text-[13px] text-[#7d8d82] font-mono">{formatBytes(gpu.sharedSystemMemoryBytes)}</span>
               </div>
               <div className="flex items-center justify-between px-5 py-4 border-t border-[#d7dfd6]/50">
                 <span className="text-[13px] font-medium text-[#2e4037]">Driver Version</span>
