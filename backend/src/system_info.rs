@@ -1438,9 +1438,9 @@ mod tests {
     fn test_gpu_software_adapter_flag() {
         // DXGI_ADAPTER_FLAG_SOFTWARE = 0x1
         assert!(DXGI_ADAPTER_FLAG_SOFTWARE.0 == 0x1);
-        assert!(0x1u32 & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0);
-        assert!(0x0u32 & DXGI_ADAPTER_FLAG_SOFTWARE.0 == 0);
-        assert!(0x3u32 & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0);
+        assert!(0x1u32 & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0);
+        assert!(0x0u32 & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) == 0);
+        assert!(0x3u32 & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0);
     }
 
     #[cfg(target_os = "windows")]
