@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 #[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use sysinfo::Disks;
@@ -880,7 +881,7 @@ fn get_windows_cpu_max_clock_speed() -> Option<u64> {
 
 /// Enumerate DXGI outputs for an adapter and return a string of connected display resolutions.
 #[cfg(target_os = "windows")]
-fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Option<String> {
+fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Result<Option<String>, DxgiEnumerationError> {
     use windows::Win32::Graphics::Dxgi::IDXGIOutput;
     let mut resolutions = Vec::new();
     let mut output_index: u32 = 0;
@@ -892,12 +893,12 @@ fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Option<String> {
                 Err(e) => {
                     // DXGI_ERROR_NOT_FOUND (0x887A0002) is the expected end-of-enumeration signal.
                     // Treat any other error as a genuine failure and stop enumeration.
-                    // e.code() returns HRESULT (i32), compare directly with the error code.
+                    // e.code() returns HRESULT (i32), compare the unsigned value.
                     if e.code().0 as u32 == 0x887A0002_u32 {
                         break;
                     }
-                    // For any other error, we stop enumeration but could log if needed.
-                    break;
+                    // Unexpected enumeration failure - return error
+                    return Err(DxgiEnumerationError::EnumerationFailed(e.code().0 as u32));
                 }
             };
 
@@ -913,20 +914,29 @@ fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Option<String> {
                         }
                     }
                 }
-                Err(_) => {
-                    // GetDesc failed for this output; skip it and continue to the next output.
-                    // This could happen if the output is in an unexpected state.
-                    continue;
+                Err(e) => {
+                    // GetDesc failed for this output; return error with output index
+                    return Err(DxgiEnumerationError::DescriptorFailed(output_index, e.code().0 as u32));
                 }
             }
         }
     }
 
     if resolutions.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some(resolutions.join(", "))
+        Ok(Some(resolutions.join(", ")))
     }
+}
+
+/// Error type for DXGI enumeration failures.
+#[cfg(target_os = "windows")]
+#[derive(Debug, thiserror::Error)]
+pub enum DxgiEnumerationError {
+    #[error("DXGI enumeration failed with HRESULT 0x{0:X}")]
+    EnumerationFailed(u32),
+    #[error("Failed to get descriptor for output index {0}: HRESULT 0x{1:X}")]
+    DescriptorFailed(u32, u32),
 }
 
 #[cfg(target_os = "windows")]
@@ -969,7 +979,12 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                         get_gpu_driver_info(desc.VendorId);
 
                                     // Get connected display resolutions via DXGI output enumeration
-                                    let resolution = get_adapter_output_resolutions(&adapter);
+                                    let resolution = get_adapter_output_resolutions(&adapter)
+                                        .unwrap_or_else(|e| {
+                                            // Log the error but don't fail GPU detection
+                                            eprintln!("[system_info] DXGI enumeration error for GPU {}: {}", name, e);
+                                            None
+                                        });
 
                                     adapters.push(GpuInfo {
                                         name,

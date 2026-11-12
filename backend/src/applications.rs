@@ -1285,6 +1285,37 @@ fn scan_shortcut_directory(
     Ok(())
 }
 
+/// Check if a candidate path is a strict descendant of any of the given directories.
+/// Uses case-insensitive component-wise comparison appropriate for Windows.
+/// Returns true only if the candidate is a strict descendant (has more components than the directory).
+#[cfg(target_os = "windows")]
+fn is_path_within_directory(candidate: &Path, directories: &[PathBuf]) -> bool {
+    let path_components: Vec<_> = candidate.components().collect();
+
+    directories.iter().any(|directory| {
+        let dir_components: Vec<_> = directory.components().collect();
+
+        // Candidate must have at least as many components as the directory
+        if path_components.len() < dir_components.len() {
+            return false;
+        }
+
+        // All directory components must match (case-insensitive on Windows)
+        for (a, b) in path_components.iter().zip(dir_components.iter()) {
+            if !a
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+
+        // Candidate must be a descendant (strictly more components)
+        path_components.len() > dir_components.len()
+    })
+}
+
 #[cfg(target_os = "windows")]
 fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -1308,29 +1339,7 @@ fn launch_windows_shortcut(path: &Path) -> Result<(), String> {
 
     // Check if the canonical path is inside any Start Menu directory (case-insensitive on Windows)
     // Properly validates that the entire directory path matches and the candidate is a descendant.
-    let inside_start_menu = start_menu_dirs.iter().any(|directory| {
-        let dir_components: Vec<_> = directory.components().collect();
-        let path_components: Vec<_> = canonical_path.components().collect();
-
-        // Candidate must have at least as many components as the directory
-        if path_components.len() < dir_components.len() {
-            return false;
-        }
-
-        // All directory components must match (case-insensitive on Windows)
-        for (a, b) in path_components.iter().zip(dir_components.iter()) {
-            if !a
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
-            {
-                return false;
-            }
-        }
-
-        // Candidate must be a descendant (strictly more components)
-        path_components.len() > dir_components.len()
-    });
+    let inside_start_menu = is_path_within_directory(&canonical_path, &start_menu_dirs);
     let is_shortcut = canonical_path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -2114,35 +2123,12 @@ mod tests {
         assert!(is_candidate_inside_start_menu(&candidate, &[dir.clone()]));
     }
 
-    // Helper function for testing path containment (mirrors logic in launch_windows_shortcut)
+    // Test helper that uses the shared production function
     #[cfg(target_os = "windows")]
     fn is_candidate_inside_start_menu(
         candidate: &std::path::Path,
         start_menu_dirs: &[std::path::PathBuf],
     ) -> bool {
-        let path_components: Vec<_> = candidate.components().collect();
-
-        start_menu_dirs.iter().any(|directory| {
-            let dir_components: Vec<_> = directory.components().collect();
-
-            // Candidate must have at least as many components as the directory
-            if path_components.len() < dir_components.len() {
-                return false;
-            }
-
-            // All directory components must match (case-insensitive on Windows)
-            for (a, b) in path_components.iter().zip(dir_components.iter()) {
-                if !a
-                    .as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
-                {
-                    return false;
-                }
-            }
-
-            // Candidate must be a descendant (strictly more components)
-            path_components.len() > dir_components.len()
-        })
+        is_path_within_directory(candidate, start_menu_dirs)
     }
 }
