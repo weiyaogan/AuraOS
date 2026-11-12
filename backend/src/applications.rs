@@ -2066,14 +2066,24 @@ mod tests {
         // Test that a path outside Start Menu is rejected
         let start_menu = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
         let outside = PathBuf::from(r"C:\Windows\System32\notepad.exe");
-        assert!(!is_candidate_inside_start_menu(&outside, &[start_menu.clone()]));
+        assert!(!is_candidate_inside_start_menu(
+            &outside,
+            &[start_menu.clone()]
+        ));
 
         // Test that a similar-looking prefix is rejected
-        let similar = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\ProgramsExtra\app.lnk");
-        assert!(!is_candidate_inside_start_menu(&similar, &[start_menu.clone()]));
+        let similar =
+            PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\ProgramsExtra\app.lnk");
+        assert!(!is_candidate_inside_start_menu(
+            &similar,
+            &[start_menu.clone()]
+        ));
 
         // Test that the directory itself is not a valid candidate (must be descendant)
-        assert!(!is_candidate_inside_start_menu(&start_menu, &[start_menu.clone()]));
+        assert!(!is_candidate_inside_start_menu(
+            &start_menu,
+            &[start_menu.clone()]
+        ));
     }
 
     #[cfg(target_os = "windows")]
@@ -2082,7 +2092,8 @@ mod tests {
         use std::path::PathBuf;
 
         // Test that a strict ancestor is rejected (must be descendant, not ancestor)
-        let dir = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories");
+        let dir =
+            PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories");
         let ancestor = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
         assert!(!is_candidate_inside_start_menu(&ancestor, &[dir.clone()]));
 
@@ -2098,36 +2109,40 @@ mod tests {
 
         // Windows paths are case-insensitive
         let dir = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
-        let candidate = PathBuf::from(r"c:\programdata\microsoft\windows\start menu\programs\app.lnk");
+        let candidate =
+            PathBuf::from(r"c:\programdata\microsoft\windows\start menu\programs\app.lnk");
         assert!(is_candidate_inside_start_menu(&candidate, &[dir.clone()]));
     }
 
     // Helper function for testing path containment (mirrors logic in launch_windows_shortcut)
     #[cfg(target_os = "windows")]
-    fn is_candidate_inside_start_menu(candidate: &std::path::Path, start_menu_dirs: &[std::path::PathBuf]) -> bool {
-    let path_components: Vec<_> = candidate.components().collect();
+    fn is_candidate_inside_start_menu(
+        candidate: &std::path::Path,
+        start_menu_dirs: &[std::path::PathBuf],
+    ) -> bool {
+        let path_components: Vec<_> = candidate.components().collect();
 
-    start_menu_dirs.iter().any(|directory| {
-        let dir_components: Vec<_> = directory.components().collect();
+        start_menu_dirs.iter().any(|directory| {
+            let dir_components: Vec<_> = directory.components().collect();
 
-        // Candidate must have at least as many components as the directory
-        if path_components.len() < dir_components.len() {
-            return false;
-        }
-
-        // All directory components must match (case-insensitive on Windows)
-        for (a, b) in path_components.iter().zip(dir_components.iter()) {
-            if !a
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
-            {
+            // Candidate must have at least as many components as the directory
+            if path_components.len() < dir_components.len() {
                 return false;
             }
-        }
 
-        // Candidate must be a descendant (strictly more components)
-        path_components.len() > dir_components.len()
-    })
-}
+            // All directory components must match (case-insensitive on Windows)
+            for (a, b) in path_components.iter().zip(dir_components.iter()) {
+                if !a
+                    .as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+                {
+                    return false;
+                }
+            }
+
+            // Candidate must be a descendant (strictly more components)
+            path_components.len() > dir_components.len()
+        })
+    }
 }
