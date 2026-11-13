@@ -368,6 +368,33 @@ export function recordWorkspaceAction(
 }
 
 /**
+ * Helper: Record a file operation activity (move/rename)
+ */
+export function recordFileOperation(
+  operation: 'move' | 'rename',
+  source: string,
+  destination: string,
+  success: boolean,
+  error?: string
+): ActivityRecord {
+  const record = startActivity({
+    title: success ? `${operation.charAt(0).toUpperCase() + operation.slice(1)}d file` : `Failed to ${operation} file`,
+    description: `From: ${source} → To: ${destination}`,
+    status: 'completed',
+    source: 'file_operation',
+    sourceDetails: { operation, source, destination },
+  });
+  
+  if (success) {
+    completeActivity(record.id, `${operation.charAt(0).toUpperCase() + operation.slice(1)}d: ${source} → ${destination}`);
+  } else {
+    failActivity(record.id, error ?? `${operation} failed`);
+  }
+  
+  return getActivity(record.id)!;
+}
+
+/**
  * Helper: Record an agent task activity
  */
 export function recordAgentTask(

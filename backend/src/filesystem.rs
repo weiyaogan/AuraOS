@@ -3371,3 +3371,312 @@ mod tests {
 
         Ok(())
     }
+
+// ============================================================================
+// General File Move & Rename Operations
+// ============================================================================
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FileMoveResult {
+    Success {
+        source: String,
+        destination: String,
+    },
+    Failed {
+        source: String,
+        destination: String,
+        error: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileRenameResult {
+    pub source: String,
+    pub destination: String,
+    pub success: bool,
+    pub error: Option<String>,
+}
+
+fn resolve_path_for_move(requested: &str) -> Result<(PathBuf, PathBuf), String> {
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let requested = requested.trim();
+    if requested.is_empty() || requested == "." {
+        return Err("Invalid path: empty".to_string());
+    }
+
+    let requested_path = Path::new(requested);
+    if is_rejected_path(requested_path) {
+        return Err(
+            "Absolute paths are not allowed. Use paths relative to home directory.".to_string(),
+        );
+    }
+
+    for component in requested_path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err("Path traversal (..) is not allowed".to_string());
+        }
+    }
+
+    let original = home.join(requested_path);
+    let canonical = fs::canonicalize(&original)
+        .map_err(|e| format!("Path does not exist or cannot be accessed: {}", e))?;
+
+    if !canonical.starts_with(&home_canonical) {
+        return Err("Access denied: path resolves outside home directory".to_string());
+    }
+
+    validate_blocked_dirs(&original, &canonical, &home_canonical)?;
+
+    Ok((original, canonical))
+}
+
+fn resolve_destination_dir(requested: &str) -> Result<(PathBuf, PathBuf), String> {
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let requested = requested.trim();
+    if requested.is_empty() || requested == "." {
+        return Err("Invalid destination: empty".to_string());
+    }
+
+    let requested_path = Path::new(requested);
+    if is_rejected_path(requested_path) {
+        return Err(
+            "Absolute paths are not allowed. Use paths relative to home directory.".to_string(),
+        );
+    }
+
+    for component in requested_path.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err("Path traversal (..) is not allowed".to_string());
+        }
+    }
+
+    let original = home.join(requested_path);
+    let canonical = fs::canonicalize(&original)
+        .map_err(|e| format!("Destination does not exist or cannot be accessed: {}", e))?;
+
+    if !canonical.starts_with(&home_canonical) {
+        return Err("Access denied: destination resolves outside home directory".to_string());
+    }
+
+    validate_blocked_dirs(&original, &canonical, &home_canonical)?;
+
+    if !canonical.is_dir() {
+        return Err("Destination is not a directory".to_string());
+    }
+
+    Ok((original, canonical))
+}
+
+fn validate_filename_for_rename(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Filename cannot be empty".to_string());
+    }
+    if name.len() > MAX_FILENAME_LENGTH {
+        return Err(format!(
+            "Filename too long (max {} characters)",
+            MAX_FILENAME_LENGTH
+        ));
+    }
+    for pattern in FORBIDDEN_FILENAME_PATTERNS {
+        if name == *pattern {
+            return Err(format!("Invalid filename: '{}'", name));
+        }
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err("Filename cannot contain path separators".to_string());
+    }
+    if name.contains('\0') {
+        return Err("Filename cannot contain null bytes".to_string());
+    }
+    // Windows reserved names
+    #[cfg(target_os = "windows")]
+    {
+        let upper = name.to_uppercase();
+        let reserved = [
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ];
+        for r in reserved {
+            if upper == r || upper.starts_with(&format!("{}.", r)) {
+                return Err(format!("Filename '{}' is reserved on Windows", name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Safely moves a file or directory, handling cross-volume moves on Windows.
+/// Returns the final destination path on success.
+async fn safe_move(source: &Path, destination: &Path) -> Result<PathBuf, String> {
+    // Check if destination already exists
+    if destination.exists() {
+        return Err(format!(
+            "Destination already exists: {}",
+            destination.display()
+        ));
+    }
+
+    // Check if source exists
+    if !source.exists() {
+        return Err(format!("Source does not exist: {}", source.display()));
+    }
+
+    // Get source metadata to check type
+    let source_meta = fs::symlink_metadata(source)
+        .map_err(|e| format!("Failed to read source metadata: {}", e))?;
+
+    // Check if destination is on the same volume (for optimization)
+    #[cfg(target_os = "windows")]
+    {
+        // Compare drive letters for same-volume check (stable approach)
+        let source_path = source.to_string_lossy();
+        let dest_parent = destination.parent().unwrap_or(source);
+        let dest_path = dest_parent.to_string_lossy();
+        
+        if source_path.len() >= 2 && dest_path.len() >= 2 {
+            let source_drive = source_path.chars().next().unwrap_or(' ').to_ascii_uppercase();
+            let dest_drive = dest_path.chars().next().unwrap_or(' ').to_ascii_uppercase();
+            if source_drive == dest_drive {
+                // Same volume - use rename (atomic)
+                fs::rename(source, destination)
+                    .map_err(|e| format!("Failed to move: {}", e))?;
+                return Ok(destination.to_path_buf());
+            }
+        }
+    }
+
+    // Cross-volume or non-Windows: use copy + remove
+    if source_meta.is_dir() {
+        // Recursive copy for directories
+        copy_dir_recursive(source, destination)?;
+        // Remove source after successful copy
+        fs::remove_dir_all(source)
+            .map_err(|e| format!("Failed to remove source directory after copy: {}", e))?;
+    } else {
+        // Copy file
+        fs::copy(source, destination)
+            .map_err(|e| format!("Failed to copy file: {}", e))?;
+        // Remove source after successful copy
+        fs::remove_file(source)
+            .map_err(|e| format!("Failed to remove source file after copy: {}", e))?;
+    }
+
+    Ok(destination.to_path_buf())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    if !dst.exists() {
+        fs::create_dir_all(dst)
+            .map_err(|e| format!("Failed to create destination directory: {}", e))?;
+    }
+
+    let entries = fs::read_dir(src)
+        .map_err(|e| format!("Failed to read source directory: {}", e))?;
+
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
+        let name = entry.file_name();
+        let src_child = entry.path();
+        let dst_child = dst.join(name);
+
+        let meta = fs::symlink_metadata(&src_child)
+            .map_err(|e| format!("Failed to read metadata: {}", e))?;
+
+        if meta.file_type().is_symlink() {
+            // Copy symlink
+            let target = fs::read_link(&src_child)
+                .map_err(|e| format!("Failed to read symlink: {}", e))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink as unix_symlink;
+                unix_symlink(&target, &dst_child)
+                    .map_err(|e| format!("Failed to create symlink: {}", e))?;
+            }
+            #[cfg(windows)]
+            {
+                if fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false) {
+                    std::os::windows::fs::symlink_dir(&target, &dst_child)
+                        .map_err(|e| format!("Failed to create symlink: {}", e))?;
+                } else {
+                    std::os::windows::fs::symlink_file(&target, &dst_child)
+                        .map_err(|e| format!("Failed to create symlink: {}", e))?;
+                }
+            }
+        } else if meta.is_dir() {
+            copy_dir_recursive(&src_child, &dst_child)?;
+        } else if meta.is_file() {
+            fs::copy(&src_child, &dst_child)
+                .map_err(|e| format!("Failed to copy file: {}", e))?;
+        }
+        // Skip other file types
+    }
+    Ok(())
+}
+
+#[command]
+pub async fn fs_move_file(source: String, destination: String) -> Result<FileMoveResult, String> {
+    let (source_original, source_canonical) = resolve_path_for_move(&source)?;
+    let (dest_original, dest_canonical) = resolve_destination_dir(&destination)?;
+
+    // Build the full destination path with the source filename
+    let filename = source_canonical
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid source filename".to_string())?;
+
+    // Validate the filename for the destination
+    validate_filename_for_rename(filename)?;
+
+    let final_destination = dest_canonical.join(filename);
+
+    // Check for moving into itself or descendant
+    if final_destination.starts_with(&source_canonical) {
+        return Err("Cannot move a directory into itself or its descendant".to_string());
+    }
+
+    // Perform the move
+    let result_path = safe_move(&source_canonical, &final_destination).await?;
+
+    Ok(FileMoveResult::Success {
+        source: source_original.to_string_lossy().to_string(),
+        destination: result_path.to_string_lossy().to_string(),
+    })
+}
+
+#[command]
+pub async fn fs_rename_file(path: String, new_name: String) -> Result<FileRenameResult, String> {
+    let (original, canonical) = resolve_path_for_move(&path)?;
+
+    // Validate new filename
+    validate_filename_for_rename(&new_name)?;
+
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| "Invalid path: missing parent directory".to_string())?;
+
+    let new_path = parent.join(&new_name);
+
+    // Check if destination already exists
+    if new_path.exists() {
+        return Err(format!("A file or directory named '{}' already exists", new_name));
+    }
+
+    // Perform the rename (same directory, so always same volume)
+    fs::rename(&canonical, &new_path)
+        .map_err(|e| format!("Failed to rename: {}", e))?;
+
+    Ok(FileRenameResult {
+        source: original.to_string_lossy().to_string(),
+        destination: new_path.to_string_lossy().to_string(),
+        success: true,
+        error: None,
+    })
+}

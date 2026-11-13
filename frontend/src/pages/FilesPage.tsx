@@ -1,11 +1,12 @@
 import { PageTransition } from '../components/PageTransition';
-import { FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, Grid, List, Upload, Download, Trash2, Copy, Plus, Filter, Loader2, AlertCircle, RefreshCw, HardDrive, X } from 'lucide-react';
+import { FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, Grid, List, Upload, Download, Trash2, Copy, Plus, Filter, Loader2, AlertCircle, RefreshCw, HardDrive, X, Move, Edit2 } from 'lucide-react';
 import React, { useState, useMemo, useEffect, useCallback, useRef, DragEvent, KeyboardEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
-import { readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, getFolderSizesBatch, importToWorkspace, deleteWorkspaceItem } from '../services/files';
+import { readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, getFolderSizesBatch, importToWorkspace, deleteWorkspaceItem, moveFile, renameFile } from '../services/files';
 import { WorkspaceItem, WORKSPACE_DRAG_MIME, toWorkspaceItem, normalizeImportPaths, resolveDragPaths, parseWorkspaceDragPayload, isDuplicateDrop, describeImportResult } from '../services/workspaceImport';
+import { recordFileOperation } from '../services/activityHistory';
 
 interface FileItem {
   id: string;
@@ -48,9 +49,11 @@ interface FileCardGridProps {
   onDragStart?: (e: DragEvent) => void;
   onDragEnd?: () => void;
   onKeyDown?: (e: KeyboardEvent) => void;
+  onRename?: () => void;
+  onMove?: () => void;
 }
 
-const FileCardGrid = React.memo(function FileCardGrid({ file, selected, onClick, onSelect, folderSize, onDragStart, onDragEnd, onKeyDown }: FileCardGridProps) {
+const FileCardGrid = React.memo(function FileCardGrid({ file, selected, onClick, onSelect, folderSize, onDragStart, onDragEnd, onKeyDown, onRename, onMove }: FileCardGridProps & { onRename?: () => void; onMove?: () => void }) {
   const Icon = file.type === 'folder' ? FolderOpen : File;
   const isFolder = file.type === 'folder';
 
@@ -110,6 +113,22 @@ const FileCardGrid = React.memo(function FileCardGrid({ file, selected, onClick,
           </Tooltip>
         </div>
       )}
+      <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+        {onRename && (
+          <Tooltip content="Rename" position="bottom">
+            <button onClick={(e) => { e.stopPropagation(); onRename(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Rename">
+              <Edit2 className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+        )}
+        {onMove && (
+          <Tooltip content="Move" position="bottom">
+            <button onClick={(e) => { e.stopPropagation(); onMove(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Move">
+              <Move className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
     </div>
   );
 });
@@ -123,9 +142,11 @@ interface FileRowProps {
   onDragStart?: (e: DragEvent) => void;
   onDragEnd?: () => void;
   onKeyDown?: (e: KeyboardEvent) => void;
+  onRename?: () => void;
+  onMove?: () => void;
 }
 
-const FileRow = React.memo(function FileRow({ file, selected, onClick, onSelect, folderSize, onDragStart, onDragEnd, onKeyDown }: FileRowProps) {
+const FileRow = React.memo(function FileRow({ file, selected, onClick, onSelect, folderSize, onDragStart, onDragEnd, onKeyDown, onRename, onMove }: FileRowProps) {
   const Icon = file.type === 'folder' ? FolderOpen : File;
   const isFolder = file.type === 'folder';
   const ext = file.extension?.toUpperCase() || '';
@@ -179,11 +200,27 @@ const FileRow = React.memo(function FileRow({ file, selected, onClick, onSelect,
       <td className="px-3 py-3 text-right text-[#7d8d82] text-sm font-mono w-32">{displaySize}</td>
       <td className="px-3 py-3 text-[#7d8d82] text-sm w-40">{file.modified}</td>
       <td className="p-3 text-right">
-        <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
-          <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label={selected ? 'Deselect' : 'Select'}>
-            <CheckIcon className="w-4 h-4" />
-          </button>
-        </Tooltip>
+        <div className="flex items-center justify-end gap-1">
+          <Tooltip content={selected ? 'Deselect' : 'Select'} position="top">
+            <button onClick={(e) => { e.stopPropagation(); onSelect(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label={selected ? 'Deselect' : 'Select'}>
+              <CheckIcon className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          {onRename && (
+            <Tooltip content="Rename" position="top">
+              <button onClick={(e) => { e.stopPropagation(); onRename(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Rename">
+                <Edit2 className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          )}
+          {onMove && (
+            <Tooltip content="Move" position="top">
+              <button onClick={(e) => { e.stopPropagation(); onMove(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Move">
+                <Move className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          )}
+        </div>
       </td>
     </tr>
   );
@@ -361,9 +398,11 @@ interface WorkspaceItemCardProps {
   onSelect: () => void;
   onRemove: (e: React.MouseEvent) => void;
   onKeyDown?: (e: KeyboardEvent) => void;
+  onRename?: () => void;
+  onMove?: () => void;
 }
 
-const WorkspaceItemCard = React.memo(function WorkspaceItemCard({ item, selected, onClick, onSelect, onRemove, onKeyDown }: WorkspaceItemCardProps) {
+const WorkspaceItemCard = React.memo(function WorkspaceItemCard({ item, selected, onClick, onSelect, onRemove, onKeyDown, onRename, onMove }: WorkspaceItemCardProps) {
   const Icon = item.type === 'folder' ? FolderOpen : File;
   const isFolder = item.type === 'folder';
 
@@ -402,6 +441,20 @@ const WorkspaceItemCard = React.memo(function WorkspaceItemCard({ item, selected
             </button>
           </Tooltip>
         )}
+        {onRename && (
+          <Tooltip content="Rename" position="top">
+            <button onClick={(e) => { e.stopPropagation(); onRename(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Rename">
+              <Edit2 className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+        )}
+        {onMove && (
+          <Tooltip content="Move" position="top">
+            <button onClick={(e) => { e.stopPropagation(); onMove(); }} className="p-1.5 rounded bg-white border border-[#d7dfd6] text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Move">
+              <Move className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content="Remove from workspace" position="top">
           <button
             onClick={onRemove}
@@ -425,7 +478,18 @@ interface WorkspaceItemRowProps {
   onKeyDown?: (e: KeyboardEvent) => void;
 }
 
-const WorkspaceItemRow = React.memo(function WorkspaceItemRow({ item, selected, onClick, onSelect, onRemove, onKeyDown }: WorkspaceItemRowProps) {
+interface WorkspaceItemRowProps {
+  item: WorkspaceItem;
+  selected: boolean;
+  onClick: () => void;
+  onSelect: () => void;
+  onRemove: (e: React.MouseEvent) => void;
+  onKeyDown?: (e: KeyboardEvent) => void;
+  onRename?: () => void;
+  onMove?: () => void;
+}
+
+const WorkspaceItemRow = React.memo(function WorkspaceItemRow({ item, selected, onClick, onSelect, onRemove, onKeyDown, onRename, onMove }: WorkspaceItemRowProps) {
   const Icon = item.type === 'folder' ? FolderOpen : File;
   const isFolder = item.type === 'folder';
   const ext = item.extension?.toUpperCase() || '';
@@ -466,6 +530,20 @@ const WorkspaceItemRow = React.memo(function WorkspaceItemRow({ item, selected, 
               <CheckIcon className="w-4 h-4" />
             </button>
           </Tooltip>
+          {onRename && (
+            <Tooltip content="Rename" position="top">
+              <button onClick={(e) => { e.stopPropagation(); onRename(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Rename">
+                <Edit2 className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          )}
+          {onMove && (
+            <Tooltip content="Move" position="top">
+              <button onClick={(e) => { e.stopPropagation(); onMove(); }} className="p-1.5 rounded text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#d7dfd6] transition-colors" aria-label="Move">
+                <Move className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          )}
           <Tooltip content="Remove from workspace" position="top">
             <button
               onClick={onRemove}
@@ -519,6 +597,130 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
 
   // Dedup window for batch folder-size requests (ms)
   const BATCH_DEDUPE_WINDOW_MS = 1000;
+
+  // Rename modal state
+  const [renameState, setRenameState] = useState<{
+    isOpen: boolean;
+    file: FileItem | WorkspaceItem | null;
+    newName: string;
+    error: string | null;
+    isProcessing: boolean;
+  }>({ isOpen: false, file: null, newName: '', error: null, isProcessing: false });
+
+  // Move modal state
+  const [moveState, setMoveState] = useState<{
+    isOpen: boolean;
+    files: (FileItem | WorkspaceItem)[];
+    destinationPath: string;
+    error: string | null;
+    isProcessing: boolean;
+  }>({ isOpen: false, files: [], destinationPath: '', error: null, isProcessing: false });
+
+  const openRenameModal = (file: FileItem | WorkspaceItem) => {
+    setRenameState({
+      isOpen: true,
+      file,
+      newName: file.name,
+      error: null,
+      isProcessing: false,
+    });
+  };
+
+  const closeRenameModal = () => {
+    setRenameState({ isOpen: false, file: null, newName: '', error: null, isProcessing: false });
+  };
+
+  const handleRenameSubmit = async () => {
+    if (!renameState.file || renameState.isProcessing) return;
+    if (!renameState.newName.trim() || renameState.newName === renameState.file.name) {
+      closeRenameModal();
+      return;
+    }
+
+    setRenameState(prev => ({ ...prev, isProcessing: true, error: null }));
+
+    try {
+      const result = await renameFile(renameState.file.path, renameState.newName.trim());
+      if (result.success) {
+        recordFileOperation('rename', result.source, result.destination, true);
+        // Refresh the appropriate view
+        if (renameState.file && 'type' in renameState.file && renameState.file.path.startsWith('.auraos/workspace/')) {
+          loadWorkspaceItems();
+        } else {
+          loadDirectory(currentPath);
+        }
+        closeRenameModal();
+      } else {
+        setRenameState(prev => ({ ...prev, isProcessing: false, error: result.error ?? 'Rename failed' }));
+        recordFileOperation('rename', renameState.file.path, renameState.newName, false, result.error);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to rename file';
+      setRenameState(prev => ({ ...prev, isProcessing: false, error: message }));
+      recordFileOperation('rename', renameState.file?.path ?? '', renameState.newName, false, message);
+    }
+  };
+
+  const openMoveModal = (files: (FileItem | WorkspaceItem)[]) => {
+    if (files.length === 0) return;
+    setMoveState({
+      isOpen: true,
+      files,
+      destinationPath: '',
+      error: null,
+      isProcessing: false,
+    });
+  };
+
+  const closeMoveModal = () => {
+    setMoveState({ isOpen: false, files: [], destinationPath: '', error: null, isProcessing: false });
+  };
+
+  const handleMoveSubmit = async () => {
+    if (moveState.files.length === 0 || moveState.isProcessing) return;
+    if (!moveState.destinationPath.trim()) {
+      setMoveState(prev => ({ ...prev, error: 'Please enter a destination path' }));
+      return;
+    }
+
+    setMoveState(prev => ({ ...prev, isProcessing: true, error: null }));
+
+    try {
+      const results = await Promise.all(
+        moveState.files.map(file => moveFile(file.path, moveState.destinationPath.trim()))
+      );
+
+      const allSuccess = results.every(r => r.status === 'success');
+      const firstError = results.find(r => r.status === 'failed')?.error;
+
+      if (allSuccess) {
+        for (const result of results) {
+          if (result.status === 'success') {
+            recordFileOperation('move', result.source, result.destination, true);
+          }
+        }
+        // Refresh both views since files could be from either
+        loadWorkspaceItems();
+        loadDirectory(currentPath);
+        setSelectedFiles(new Set());
+        setSelectedWorkspaceItems(new Set());
+        closeMoveModal();
+      } else {
+        setMoveState(prev => ({ ...prev, isProcessing: false, error: firstError ?? 'Move failed' }));
+        for (const result of results) {
+          if (result.status === 'failed') {
+            recordFileOperation('move', result.source, result.destination, false, result.error);
+          }
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to move files';
+      setMoveState(prev => ({ ...prev, isProcessing: false, error: message }));
+      for (const file of moveState.files) {
+        recordFileOperation('move', file.path, moveState.destinationPath, false, message);
+      }
+    }
+  };
 
   const loadDirectory = useCallback(async (pathSegments: string[], offsetParam = 0) => {
     setIsLoading(true);
@@ -1068,7 +1270,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const isWorkspaceActive = activeSection === 'workspace';
 
   return (
-    <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
+    <>
+      <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
         {/* Header */}
         <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
@@ -1280,6 +1483,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                           onDragStart={(e) => handleMyFilesDragStart(e, file.path)}
                           onDragEnd={handleMyFilesDragEnd}
                           onKeyDown={(e) => handleFileKeyDown(e, file, false)}
+                          onRename={() => openRenameModal(file)}
+                          onMove={() => openMoveModal([file])}
                         />
                       ))}
                     </div>
@@ -1318,6 +1523,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                               onDragStart={(e) => handleMyFilesDragStart(e, file.path)}
                               onDragEnd={handleMyFilesDragEnd}
                               onKeyDown={(e) => handleFileKeyDown(e, file, false)}
+                              onRename={() => openRenameModal(file)}
+                              onMove={() => openMoveModal([file])}
                             />
                           ))}
                         </tbody>
@@ -1380,6 +1587,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                           onSelect={() => toggleWorkspaceSelect(item.id)}
                           onRemove={(e) => { e.stopPropagation(); void removeWorkspaceItem(item.id); }}
                           onKeyDown={(e) => handleFileKeyDown(e, item, true)}
+                          onRename={() => openRenameModal(item)}
+                          onMove={() => openMoveModal([item])}
                         />
                       ))}
                     </div>
@@ -1416,6 +1625,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                               onSelect={() => toggleWorkspaceSelect(item.id)}
                               onRemove={(e) => { e.stopPropagation(); void removeWorkspaceItem(item.id); }}
                               onKeyDown={(e) => handleFileKeyDown(e, item, true)}
+                              onRename={() => openRenameModal(item)}
+                              onMove={() => openMoveModal([item])}
                             />
                           ))}
                         </tbody>
@@ -1493,5 +1704,124 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
         )}
       </div>
     </PageTransition>
+
+    {/* Rename Modal */}
+    {renameState.isOpen && renameState.file && (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
+        onClick={closeRenameModal}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rename-modal-title"
+      >
+        <div
+          className="bg-white rounded-2xl shadow-xl w-full max-w-md mx-4 p-6"
+          onClick={e => e.stopPropagation()}
+        >
+          <h2 id="rename-modal-title" className="text-lg font-semibold text-[#2e4037] mb-4">Rename</h2>
+          <p className="text-sm text-[#7d8d82] mb-4">Enter a new name for <strong className="text-[#2e4037]">{renameState.file.name}</strong></p>
+          
+          <input
+            type="text"
+            value={renameState.newName}
+            onChange={e => setRenameState(prev => ({ ...prev, newName: e.target.value, error: null }))}
+            onKeyDown={e => { if (e.key === 'Enter') handleRenameSubmit(); if (e.key === 'Escape') closeRenameModal(); }}
+            autoFocus
+            className="w-full px-3 py-2 border border-[#d7dfd6] rounded-lg text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20 mb-3"
+            placeholder="New filename"
+          />
+          
+          {renameState.error && (
+            <p className="text-sm text-[#b45454] mb-3" role="alert">{renameState.error}</p>
+          )}
+          
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={closeRenameModal}
+              disabled={renameState.isProcessing}
+              className="px-4 py-2 text-sm font-medium text-[#7d8d82] border border-[#d7dfd6] rounded-lg hover:bg-[#f5f6f2] transition-colors disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleRenameSubmit}
+              disabled={renameState.isProcessing || !renameState.newName.trim() || renameState.newName === renameState.file.name}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {renameState.isProcessing ? (
+                <>
+                  <Loader2 className="w-4 h-4 inline mr-1 animate-spin" />
+                  Renaming...
+                </>
+              ) : (
+                'Rename'
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* Move Modal */}
+    {moveState.isOpen && moveState.files.length > 0 && (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
+        onClick={closeMoveModal}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="move-modal-title"
+      >
+        <div
+          className="bg-white rounded-2xl shadow-xl w-full max-w-md mx-4 p-6"
+          onClick={e => e.stopPropagation()}
+        >
+          <h2 id="move-modal-title" className="text-lg font-semibold text-[#2e4037] mb-4">Move {moveState.files.length} item{moveState.files.length !== 1 ? 's' : ''}</h2>
+          <p className="text-sm text-[#7d8d82] mb-4">Enter the destination folder path (relative to home directory)</p>
+          
+          <input
+            type="text"
+            value={moveState.destinationPath}
+            onChange={e => setMoveState(prev => ({ ...prev, destinationPath: e.target.value, error: null }))}
+            onKeyDown={e => { if (e.key === 'Enter') handleMoveSubmit(); if (e.key === 'Escape') closeMoveModal(); }}
+            autoFocus
+            className="w-full px-3 py-2 border border-[#d7dfd6] rounded-lg text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20 mb-3"
+            placeholder="e.g. Documents, Pictures, .auraos/workspace"
+          />
+          
+          <p className="text-[11px] text-[#829087] mb-3">
+            Examples: <code className="bg-[#f5f6f2] px-1.5 py-0.5 rounded text-[#496957]">Documents</code>, <code className="bg-[#f5f6f2] px-1.5 py-0.5 rounded text-[#496957]">Pictures/My Photos</code>, <code className="bg-[#f5f6f2] px-1.5 py-0.5 rounded text-[#496957]">.auraos/workspace</code>
+          </p>
+          
+          {moveState.error && (
+            <p className="text-sm text-[#b45454] mb-3" role="alert">{moveState.error}</p>
+          )}
+          
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={closeMoveModal}
+              disabled={moveState.isProcessing}
+              className="px-4 py-2 text-sm font-medium text-[#7d8d82] border border-[#d7dfd6] rounded-lg hover:bg-[#f5f6f2] transition-colors disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleMoveSubmit}
+              disabled={moveState.isProcessing || !moveState.destinationPath.trim()}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {moveState.isProcessing ? (
+                <>
+                  <Loader2 className="w-4 h-4 inline mr-1 animate-spin" />
+                  Moving...
+                </>
+              ) : (
+                'Move'
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }

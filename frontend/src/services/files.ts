@@ -244,3 +244,37 @@ export async function cancelFileOperationPlan(planId: string): Promise<void> {
     throw handleInvokeError(error, 'Failed to cancel file operation plan');
   }
 }
+
+// ============================================================================
+// General File Move & Rename Operations
+// ============================================================================
+
+export interface FileMoveResult {
+  status: 'success' | 'failed';
+  source: string;
+  destination: string;
+  error?: string;
+}
+
+export interface FileRenameResult {
+  source: string;
+  destination: string;
+  success: boolean;
+  error?: string;
+}
+
+export async function moveFile(source: string, destination: string): Promise<FileMoveResult> {
+  try {
+    return await invoke<FileMoveResult>('fs_move_file', { source, destination });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to move file from ${source} to ${destination}`);
+  }
+}
+
+export async function renameFile(path: string, newName: string): Promise<FileRenameResult> {
+  try {
+    return await invoke<FileRenameResult>('fs_rename_file', { path, new_name: newName });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to rename ${path} to ${newName}`);
+  }
+}
