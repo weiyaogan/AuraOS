@@ -929,14 +929,21 @@ fn copy_to_workspace_recursive(
     src: &Path,
     dst: &Path,
     home_canonical: &Path,
+    workspace_canonical: Option<&Path>,
     visited: &mut std::collections::HashSet<PathBuf>,
     current_depth: usize,
 ) -> Result<u64, String> {
     // Check depth limit
-    if current_depth > MAX_WORKSPACE_IMPORT_DEPTH {
+    let max_depth = if workspace_canonical.is_some() {
+        MAX_WORKSPACE_IMPORT_DEPTH
+    } else {
+        MAX_FOLDER_SIZE_DEPTH as usize
+    };
+    
+    if current_depth > max_depth {
         return Err(format!(
-            "Import depth exceeds maximum allowed ({})",
-            MAX_WORKSPACE_IMPORT_DEPTH
+            "Depth exceeds maximum allowed ({})",
+            max_depth
         ));
     }
 
@@ -957,6 +964,13 @@ fn copy_to_workspace_recursive(
     // Check blocked directories
     if has_blocked_component(&canonical, home_canonical) {
         return Err("Access denied: source path contains restricted directory".to_string());
+    }
+
+    // Check if source is inside the workspace (would create recursion) - only for workspace copy
+    if let Some(ws_canonical) = workspace_canonical {
+        if canonical.starts_with(ws_canonical) {
+            return Err("Cannot copy workspace into itself".to_string());
+        }
     }
 
     let metadata =
@@ -1032,16 +1046,17 @@ fn copy_to_workspace_recursive(
                 &src_child,
                 &dst_child,
                 home_canonical,
+                workspace_canonical,
                 visited,
                 current_depth + 1,
             )?);
         }
         Ok(total_copied)
     } else if metadata.is_file() {
-        // Copy file
-        if dst.exists() {
-            fs::remove_file(dst)
-                .map_err(|e| format!("Failed to remove existing destination: {}", e))?;
+        // Copy file - fail if destination already exists (no overwrite) for workspace copy
+        // For folder size calculation, we just need the size
+        if workspace_canonical.is_some() && dst.exists() {
+            return Err(format!("Destination already exists: {}", dst.display()));
         }
         fs::copy(src, dst).map_err(|e| format!("Failed to copy file: {}", e))?;
         Ok(metadata.len())
@@ -1193,7 +1208,7 @@ fn import_paths_to_workspace_internal(
         // top-level selections are never silently skipped.
         let mut visited = std::collections::HashSet::new();
 
-        match copy_to_workspace_recursive(&canonical, &final_dst, &home_canonical, &mut visited, 0)
+        match copy_to_workspace_recursive(&canonical, &final_dst, &home_canonical, None, &mut visited, 0)
         {
             Ok(size) => {
                 // Check file size limit
@@ -3715,5 +3730,147 @@ pub async fn fs_rename_file(path: String, new_name: String) -> Result<FileRename
         destination: new_path.to_string_lossy().to_string(),
         success: true,
         error: None,
+    })
+}
+
+// ============================================================================
+// Copy to Workspace
+// ============================================================================
+
+#[derive(Serialize, Debug, Clone)]
+pub struct CopyToWorkspaceResult {
+    pub copied_count: usize,
+    pub total_size: u64,
+    pub errors: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct CopyToWorkspaceRequest {
+    pub paths: Vec<String>,
+}
+
+#[command]
+pub async fn fs_copy_to_workspace(request: CopyToWorkspaceRequest) -> Result<CopyToWorkspaceResult, String> {
+    let home = get_home_root()?;
+    let workspace_root = get_workspace_root()?;
+
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let workspace_canonical = fs::canonicalize(&workspace_root)
+        .map_err(|e| format!("Failed to canonicalize workspace directory: {}", e))?;
+
+    let mut copied_count = 0usize;
+    let mut total_size = 0u64;
+    let mut errors = Vec::new();
+
+    // Check total file count limit before starting
+    if request.paths.len() > MAX_WORKSPACE_IMPORT_FILES {
+        return Err(format!(
+            "Too many items to copy (max {})",
+            MAX_WORKSPACE_IMPORT_FILES
+        ));
+    }
+
+    for path in request.paths {
+        let requested = path.trim();
+        if requested.is_empty() || requested == "." {
+            errors.push("Invalid path: empty".to_string());
+            continue;
+        }
+
+        let (original, canonical) = match resolve_path_within_base(&home, requested) {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(format!("{}: {}", requested, e));
+                continue;
+            }
+        };
+
+        if !canonical.exists() {
+            errors.push(format!("{}: does not exist", requested));
+            continue;
+        }
+
+        // Prevent copying workspace into itself or its descendants
+        if canonical.starts_with(&workspace_root) {
+            errors.push(format!("{}: cannot copy workspace into itself", requested));
+            continue;
+        }
+
+        // Check if source is a parent of workspace (would create recursion)
+        if canonical.is_dir() && workspace_root.starts_with(&canonical) {
+            errors.push(format!(
+                "{}: cannot copy a parent folder of the workspace",
+                requested
+            ));
+            continue;
+        }
+
+        let name = match original.file_name().and_then(|s| s.to_str()) {
+            Some(name) => name,
+            None => {
+                errors.push(format!("{}: invalid filename", requested));
+                continue;
+            }
+        };
+
+        // Validate the filename
+        if let Err(e) = validate_filename(name) {
+            errors.push(format!("{}: {}", requested, e));
+            continue;
+        }
+
+        let final_dst = workspace_root.join(name);
+
+        // Check if destination already exists (no overwrite)
+        if final_dst.exists() {
+            errors.push(format!(
+                "{}: a file or folder named '{}' already exists in Workspace",
+                requested, name
+            ));
+            continue;
+        }
+
+        // Symlink-loop detection is scoped to one source tree
+        let mut visited = std::collections::HashSet::new();
+
+        match copy_to_workspace_recursive(&canonical, &workspace_root.join(name), &home_canonical, Some(&fs::canonicalize(&workspace_root).unwrap()), &mut visited, 0) {
+            Ok(size) => {
+                // Check file size limit
+                if size > MAX_WORKSPACE_FILE_SIZE {
+                    errors.push(format!(
+                        "{}: file too large (max {} MB)",
+                        requested,
+                        MAX_WORKSPACE_FILE_SIZE / (1024 * 1024)
+                    ));
+                    // Clean up the copy so a failed copy leaves nothing behind
+                    let _ = fs::remove_dir_all(&workspace_root.join(name));
+                    let _ = fs::remove_file(&workspace_root.join(name));
+                } else {
+                    copied_count += 1;
+                    total_size = total_size.saturating_add(size);
+
+                    // Check total size limit
+                    if total_size > MAX_WORKSPACE_IMPORT_TOTAL_SIZE {
+                        errors.push("Total copy size exceeds limit".to_string());
+                    }
+                }
+            }
+            Err(e) => {
+                // A failed copy must not leave a partially copied folder or
+                // file visible in the Workspace.
+                let dst_path = workspace_root.join(name);
+                let _ = fs::remove_dir_all(&dst_path);
+                let _ = fs::remove_file(&dst_path);
+                errors.push(format!("{}: {}", requested, e));
+            }
+        }
+    }
+
+    Ok(CopyToWorkspaceResult {
+        copied_count,
+        total_size,
+        errors,
     })
 }

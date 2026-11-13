@@ -278,3 +278,21 @@ export async function renameFile(path: string, newName: string): Promise<FileRen
     throw handleInvokeError(error, `Failed to rename ${path} to ${newName}`);
   }
 }
+
+// ============================================================================
+// Copy to Workspace
+// ============================================================================
+
+export interface CopyToWorkspaceResult {
+  copied_count: number;
+  total_size: number;
+  errors: string[];
+}
+
+export async function copyToWorkspace(paths: string[]): Promise<CopyToWorkspaceResult> {
+  try {
+    return await invoke<CopyToWorkspaceResult>('fs_copy_to_workspace', { paths });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to copy to workspace`);
+  }
+}
