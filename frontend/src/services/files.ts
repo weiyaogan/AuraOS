@@ -166,3 +166,81 @@ export function getFileExtension(filename: string): string | null {
   if (lastDot <= 0 || lastDot === filename.length - 1) return null;
   return filename.slice(lastDot + 1).toLowerCase();
 }
+
+// ============================================================================
+// File Operation Planning & Execution Types
+// ============================================================================
+
+export type FileCategory = 'pdf' | 'image';
+
+export interface FileOperationRule {
+  category: FileCategory;
+  destination: 'documents' | 'pictures';
+}
+
+export interface CreateFileOperationPlanRequest {
+  type: 'organize_files';
+  source: 'downloads';
+  rules: FileOperationRule[];
+  unmatchedPolicy: 'leave_untouched';
+}
+
+export interface PlannedFileOperation {
+  operation_id: string;
+  operation_type: 'move' | 'rename';
+  source: string;
+  destination: string;
+  file_name: string;
+}
+
+export interface FileOperationPlan {
+  plan_id: string;
+  operations: PlannedFileOperation[];
+  untouched_files: string[];
+  warnings: string[];
+}
+
+export interface FileOperationResult {
+  operation_id: string;
+  status: 'success' | 'failed' | 'skipped';
+  source: string;
+  destination: string;
+  error?: string;
+  reason?: string;
+}
+
+export interface FileOperationExecutionResult {
+  plan_id: string;
+  results: FileOperationResult[];
+  successful_count: number;
+  failed_count: number;
+  skipped_count: number;
+}
+
+// ============================================================================
+// File Operation Service Functions
+// ============================================================================
+
+export async function createFileOperationPlan(request: CreateFileOperationPlanRequest): Promise<FileOperationPlan> {
+  try {
+    return await invoke<FileOperationPlan>('fs_create_file_operation_plan', { request });
+  } catch (error) {
+    throw handleInvokeError(error, 'Failed to create file operation plan');
+  }
+}
+
+export async function executeFileOperationPlan(planId: string): Promise<FileOperationExecutionResult> {
+  try {
+    return await invoke<FileOperationExecutionResult>('fs_execute_file_operation_plan', { plan_id: planId });
+  } catch (error) {
+    throw handleInvokeError(error, 'Failed to execute file operation plan');
+  }
+}
+
+export async function cancelFileOperationPlan(planId: string): Promise<void> {
+  try {
+    await invoke<void>('fs_cancel_file_operation_plan', { plan_id: planId });
+  } catch (error) {
+    throw handleInvokeError(error, 'Failed to cancel file operation plan');
+  }
+}

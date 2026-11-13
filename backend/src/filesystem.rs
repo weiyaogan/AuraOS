@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tauri::command;
+use uuid::Uuid;
 
 const MAX_DIR_ENTRIES: usize = 2000;
 
@@ -71,6 +74,120 @@ pub struct FolderSizeResult {
     pub error_count: usize,
     pub skipped_count: usize,
 }
+
+// ============================================================================
+// File Operation Planning & Execution
+// ============================================================================
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileOperationType {
+    Move,
+    Rename,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PlannedFileOperation {
+    pub operation_id: String,
+    pub operation_type: FileOperationType,
+    pub source: String,
+    pub destination: String,
+    pub file_name: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileOperationPlan {
+    pub plan_id: String,
+    pub operations: Vec<PlannedFileOperation>,
+    pub untouched_files: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FileOperationResult {
+    Success {
+        operation_id: String,
+        source: String,
+        destination: String,
+    },
+    Failed {
+        operation_id: String,
+        source: String,
+        destination: String,
+        error: String,
+    },
+    Skipped {
+        operation_id: String,
+        source: String,
+        destination: String,
+        reason: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileOperationPlanRequest {
+    pub source: String,
+    pub rules: Vec<FileOperationRule>,
+    pub unmatched_policy: UnmatchedPolicy,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "lowercase")]
+pub enum FileCategory {
+    Pdf,
+    Image,
+}
+
+impl std::fmt::Display for FileCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileCategory::Pdf => write!(f, "pdf"),
+            FileCategory::Image => write!(f, "image"),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileOperationRule {
+    pub category: FileCategory,
+    pub destination: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmatchedPolicy {
+    LeaveUntouched,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileOperationPlanResponse {
+    pub plan_id: String,
+    pub operations: Vec<PlannedFileOperation>,
+    pub untouched_files: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileOperationExecutionResult {
+    pub plan_id: String,
+    pub results: Vec<FileOperationResult>,
+    pub successful_count: usize,
+    pub failed_count: usize,
+    pub skipped_count: usize,
+}
+
+// Pending plan storage
+struct PendingPlan {
+    plan: FileOperationPlan,
+    created_at: std::time::Instant,
+}
+
+lazy_static::lazy_static! {
+    static ref PENDING_PLANS: Arc<Mutex<HashMap<String, PendingPlan>>> = Arc::new(Mutex::new(HashMap::new()));
+}
+
+const PLAN_TTL_SECS: u64 = 300; // 5 minutes
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct ReadDirParams {
@@ -3021,3 +3138,236 @@ mod tests {
         assert_eq!(second.as_deref(), Some("second"));
     }
 }
+
+    #[command]
+    pub async fn fs_create_file_operation_plan(request: FileOperationPlanRequest) -> Result<FileOperationPlanResponse, String> {
+        let home = get_home_root()?;
+        let home_canonical = fs::canonicalize(&home)
+            .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+        // Resolve source directory
+        let source_dir = match request.source.to_lowercase().as_str() {
+            "downloads" => {
+                dirs::download_dir()
+                    .ok_or_else(|| "Could not find Downloads directory".to_string())?
+            },
+            _ => return Err(format!("Unsupported source directory: {}", request.source)),
+        };
+
+        let source_canonical = fs::canonicalize(&source_dir)
+            .map_err(|e| format!("Failed to canonicalize source directory: {}", e))?;
+
+        if !source_canonical.starts_with(&home_canonical) {
+            return Err("Source directory is outside home directory".to_string());
+        }
+
+        // Resolve destination directories
+        let mut dest_dirs = HashMap::new();
+        for rule in &request.rules {
+            let dest_name = match rule.destination.to_lowercase().as_str() {
+                "documents" => "Documents",
+                "pictures" => "Pictures",
+                _ => return Err(format!("Unsupported destination: {}", rule.destination)),
+            };
+            let dest_dir = home.join(dest_name);
+            let dest_canonical = fs::canonicalize(&dest_dir)
+                .map_err(|e| format!("Failed to canonicalize destination '{}': {}", dest_name, e))?;
+            
+            if !dest_canonical.starts_with(&home_canonical) {
+                return Err(format!("Destination directory '{}' is outside home directory", rule.destination));
+            }
+            dest_dirs.insert(rule.destination.clone(), dest_canonical);
+        }
+
+        // Read source directory
+        let entries = fs::read_dir(&source_canonical)
+            .map_err(|e| format!("Failed to read source directory: {}", e))?;
+
+        let mut operations = Vec::new();
+        let mut untouched_files = Vec::new();
+        let mut warnings = Vec::new();
+
+        // File category extensions
+        let category_extensions: HashMap<String, Vec<&'static str>> = [
+            ("pdf".to_string(), vec!["pdf"]),
+            ("image".to_string(), vec!["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff"]),
+        ].into_iter().collect();
+
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            
+            // Skip . and ..
+            if name_str == "." || name_str == ".." {
+                continue;
+            }
+
+            let entry_path = entry.path();
+            let metadata = match fs::symlink_metadata(&entry_path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+
+            if !metadata.is_file() {
+                continue;
+            }
+
+            // Determine file category by extension
+            let extension = entry.path().extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .unwrap_or_default();
+
+            let mut matched_rule = None;
+            for rule in &request.rules {
+                if let Some(extensions) = category_extensions.get(&rule.category.to_string().to_lowercase()) {
+                    if extensions.iter().any(|ext| ext.eq_ignore_ascii_case(&extension)) {
+                        matched_rule = Some(rule);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(rule) = matched_rule {
+                let dest_dir = dest_dirs.get(&rule.destination).unwrap();
+                let dest_path = dest_dir.join(entry.file_name());
+                
+                let operation_id = Uuid::new_v4().to_string();
+                
+                // Check for existing destination
+                if dest_path.exists() {
+                    warnings.push(format!("File '{}' already exists in destination '{}', will be skipped", 
+                        entry.file_name().to_string_lossy(), rule.destination));
+                    continue;
+                }
+
+                operations.push(PlannedFileOperation {
+                    operation_id: Uuid::new_v4().to_string(),
+                    operation_type: FileOperationType::Move,
+                    source: entry_path.to_string_lossy().to_string(),
+                    destination: dest_path.to_string_lossy().to_string(),
+                    file_name: entry.file_name().to_string_lossy().to_string(),
+                });
+            } else {
+                untouched_files.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+
+        let plan_id = Uuid::new_v4().to_string();
+        let plan = FileOperationPlan {
+            plan_id: plan_id.clone(),
+            operations,
+            untouched_files,
+            warnings,
+        };
+
+        // Store pending plan with TTL
+        {
+            let mut plans = PENDING_PLANS.lock().unwrap();
+            plans.insert(plan_id.clone(), PendingPlan {
+                plan: plan.clone(),
+                created_at: std::time::Instant::now(),
+            });
+        }
+
+        Ok(FileOperationPlanResponse {
+            plan_id,
+            operations: plan.operations,
+            untouched_files: plan.untouched_files,
+            warnings: plan.warnings,
+        })
+    }
+
+    #[command]
+    pub async fn fs_execute_file_operation_plan(plan_id: String) -> Result<FileOperationExecutionResult, String> {
+        let plan = {
+            let mut plans = PENDING_PLANS.lock().unwrap();
+            plans.remove(&plan_id)
+                .ok_or_else(|| "Plan not found or already used".to_string())?
+        };
+
+        // Check TTL
+        if plan.created_at.elapsed().as_secs() > PLAN_TTL_SECS {
+            return Err("Plan has expired".to_string());
+        }
+
+        let plan = plan.plan;
+        let mut results = Vec::new();
+        let mut successful_count = 0;
+        let mut failed_count = 0;
+        let mut skipped_count = 0;
+
+        for operation in plan.operations {
+            let result = execute_file_operation(&operation).await;
+            match result {
+                Ok(_) => {
+                    successful_count += 1;
+                    results.push(FileOperationResult::Success {
+                        operation_id: operation.operation_id,
+                        source: operation.source.clone(),
+                        destination: operation.destination.clone(),
+                    });
+                }
+                Err(e) => {
+                    failed_count += 1;
+                    results.push(FileOperationResult::Failed {
+                        operation_id: operation.operation_id,
+                        source: operation.source.clone(),
+                        destination: operation.destination.clone(),
+                        error: e,
+                    });
+                }
+            }
+        }
+
+        Ok(FileOperationExecutionResult {
+            plan_id,
+            results,
+            successful_count,
+            failed_count,
+            skipped_count: skipped_count,
+        })
+    }
+
+    #[command]
+    pub async fn fs_cancel_file_operation_plan(plan_id: String) -> Result<(), String> {
+        let mut plans = PENDING_PLANS.lock().unwrap();
+        if plans.remove(&plan_id).is_none() {
+            return Err("Plan not found".to_string());
+        }
+        Ok(())
+    }
+
+    async fn execute_file_operation(operation: &PlannedFileOperation) -> Result<(), String> {
+        let source = Path::new(&operation.source);
+        let destination = Path::new(&operation.destination);
+
+        // Revalidate source
+        if !source.exists() {
+            return Err(format!("Source file no longer exists: {}", operation.source));
+        }
+
+        // Check source is a file
+        let metadata = fs::symlink_metadata(source)
+            .map_err(|e| format!("Failed to read source metadata: {}", e))?;
+        if !metadata.is_file() {
+            return Err(format!("Source is not a file: {}", operation.source));
+        }
+
+        // Revalidate destination directory
+        let dest_dir = destination.parent().ok_or("Invalid destination path")?;
+        if !dest_dir.exists() {
+            return Err(format!("Destination directory no longer exists: {}", dest_dir.display()));
+        }
+
+        // Check if destination already exists
+        if destination.exists() {
+            return Err(format!("Destination already exists: {}", operation.destination));
+        }
+
+        // Perform the move
+        fs::rename(source, destination)
+            .map_err(|e| format!("Failed to move file: {}", e))?;
+
+        Ok(())
+    }

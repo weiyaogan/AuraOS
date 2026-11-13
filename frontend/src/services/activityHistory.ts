@@ -44,7 +44,7 @@ const MAX_ACTIVITIES = 1000;
 /**
  * Generate a unique activity ID
  */
-function generateId(): string {
+export function generateId(): string {
   return `activity-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
 
@@ -70,7 +70,7 @@ export function loadActivities(): ActivityRecord[] {
 /**
  * Save activities to localStorage
  */
-function saveActivities(activities: ActivityRecord[]): void {
+export function saveActivities(activities: ActivityRecord[]): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(activities));
   } catch (error) {

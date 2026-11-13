@@ -11,6 +11,11 @@ import {
   Paperclip,
   Play,
   Send,
+  X,
+  Check,
+  FolderOpen,
+  FileText,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -22,6 +27,14 @@ import {
   processWithContext,
 } from '../services/conversationContext';
 import { parseLaunchCommand } from '../utils/launchCommandParser';
+import { parseFileCommand } from '../utils/fileCommandParser';
+import {
+  createFileOperationPlan,
+  executeFileOperationPlan,
+  cancelFileOperationPlan,
+  FileOperationPlan,
+  PlannedFileOperation,
+} from '../services/files';
 
 type MessageTone = 'loading' | 'success' | 'info' | 'error';
 
@@ -118,6 +131,15 @@ export function ChatPage() {
   const [isComposing, setIsComposing] = useState(false);
   const [launchPending, setLaunchPending] = useState(false);
   const [conversationContext, setConversationContext] = useState<ConversationContext>(() => createContext());
+  
+  // File operation plan state
+  const [pendingFilePlan, setPendingFilePlan] = useState<{
+    plan: FileOperationPlan;
+    messageId: string;
+    isExecuting: boolean;
+    originalRules: Array<{ category: 'pdf' | 'image'; destination: 'documents' | 'pictures' }>;
+  } | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const launchInProgressRef = useRef(false);
@@ -297,15 +319,175 @@ export function ChatPage() {
     });
   };
 
+  // ============================================================================
+  // File Operation Handling
+  // ============================================================================
+
+  const handleFileCommand = async (command: {
+    type: 'organize_files';
+    source: 'downloads';
+    rules: Array<{ category: 'pdf' | 'image'; destination: 'documents' | 'pictures' }>;
+    unmatchedPolicy: 'leave_untouched';
+  }) => {
+    const assistantId = nextMessageId();
+    
+    // Show loading message while creating plan
+    const loadingMessage: Message = {
+      id: assistantId,
+      role: 'assistant',
+      content: 'Analyzing your Downloads folder and creating organization plan...',
+      timestamp: new Date(),
+      tone: 'loading',
+    };
+    setMessages((previous) => [...previous, loadingMessage]);
+
+    try {
+      const plan = await createFileOperationPlan({
+        type: 'organize_files',
+        source: 'downloads',
+        rules: command.rules,
+        unmatchedPolicy: command.unmatchedPolicy,
+      });
+
+      // Update message with plan preview
+      updateMessage(assistantId, {
+        content: '',
+        tone: 'info',
+      });
+
+      // Store pending plan for approval
+      setPendingFilePlan({ plan, messageId: assistantId, isExecuting: false, originalRules: command.rules });
+    } catch (error) {
+      updateMessage(assistantId, {
+        content: error instanceof Error 
+          ? `Failed to create file organization plan: ${error.message}`
+          : 'Failed to create file organization plan. Please try again.',
+        tone: 'error',
+      });
+    }
+  };
+
+  const approveFilePlan = async () => {
+    if (!pendingFilePlan) return;
+    
+    const { plan, messageId } = pendingFilePlan;
+    
+    // Update state to executing
+    setPendingFilePlan(prev => prev ? { ...prev, isExecuting: true } : null);
+    updateMessage(messageId, {
+      content: 'Executing file organization plan...',
+      tone: 'loading',
+    });
+
+    try {
+      const result = await executeFileOperationPlan(plan.plan_id);
+      
+      // Clear pending plan
+      setPendingFilePlan(null);
+      
+      // Show results
+      const { successful_count, failed_count, skipped_count } = result;
+      let message = '';
+      let tone: MessageTone = 'success';
+      
+      if (failed_count === 0 && skipped_count === 0) {
+        message = `Organization completed. ${successful_count} file${successful_count !== 1 ? 's' : ''} moved successfully. ${plan.untouched_files.length} file${plan.untouched_files.length !== 1 ? 's' : ''} left untouched.`;
+      } else if (failed_count > 0 && successful_count === 0) {
+        message = `Organization failed. ${failed_count} operation${failed_count !== 1 ? 's' : ''} failed. No files were moved.`;
+        tone = 'error';
+      } else {
+        message = `Organization partially completed. ${successful_count} file${successful_count !== 1 ? 's' : ''} moved successfully. ${failed_count} operation${failed_count !== 1 ? 's' : ''} failed. ${plan.untouched_files.length} file${plan.untouched_files.length !== 1 ? 's' : ''} left untouched.`;
+        tone = 'info';
+      }
+      
+      updateMessage(messageId, {
+        content: message,
+        tone,
+      });
+      
+      // Record in activity history
+      try {
+        const { loadActivities, saveActivities, generateId } = await import('../services/activityHistory');
+        type ActivityStatus = import('../services/activityHistory').ActivityStatus;
+        const activities = loadActivities();
+        const now = Date.now();
+        
+        const status: ActivityStatus = failed_count === 0 ? 'completed' : 'failed';
+        
+        const activity = {
+          id: generateId(),
+          timestamp: now,
+          completedAt: now,
+          title: 'File Organization',
+          description: `Organized Downloads folder: ${pendingFilePlan.originalRules.map(r => `${r.category} → ${r.destination}`).join(', ')}`,
+          status,
+          source: 'file_operation' as const,
+          sourceDetails: {
+            source: 'downloads',
+            rules: pendingFilePlan.originalRules,
+            planId: plan.plan_id,
+            successfulCount: successful_count,
+            failedCount: failed_count,
+            skippedCount: skipped_count,
+            untouchedFiles: plan.untouched_files,
+          },
+          result: message,
+          error: failed_count > 0 ? `${failed_count} operations failed` : undefined,
+          durationMs: 0,
+        };
+        
+        activities.unshift(activity);
+        if (activities.length > 1000) {
+          activities.length = 1000;
+        }
+        saveActivities(activities);
+      } catch (e) {
+        console.warn('Failed to record activity:', e);
+      }
+    } catch (error) {
+      // Clear pending plan on error
+      setPendingFilePlan(null);
+      
+      updateMessage(messageId, {
+        content: error instanceof Error 
+          ? `Failed to execute file organization: ${error.message}`
+          : 'Failed to execute file organization. Please try again.',
+        tone: 'error',
+      });
+    }
+  };
+
+  const cancelFilePlan = async () => {
+    if (!pendingFilePlan) return;
+    
+    const { plan, messageId } = pendingFilePlan;
+    
+    try {
+      await cancelFileOperationPlan(plan.plan_id);
+    } catch (error) {
+      console.warn('Failed to cancel plan on backend:', error);
+    }
+    
+    setPendingFilePlan(null);
+    updateMessage(messageId, {
+      content: 'File organization cancelled.',
+      tone: 'info',
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim() || isComposing) return;
 
     const content = inputValue;
     const launchCommand = parseLaunchCommand(content);
+    const fileCommand = parseFileCommand(content);
 
     // Ignore rapid repeat commands while a launch request is still running.
     if (launchCommand && launchInProgressRef.current) return;
+
+    // If there's a pending file plan, don't allow new commands until it's resolved
+    if (pendingFilePlan) return;
 
     // Process with conversation context
     const deterministicResponse = getDeterministicResponse(content);
@@ -323,6 +505,12 @@ export function ChatPage() {
     };
     setMessages((previous) => [...previous, userMessage]);
     setInputValue('');
+
+    // Handle file commands first (before context follow-ups)
+    if (fileCommand.success) {
+      await handleFileCommand(fileCommand.command);
+      return;
+    }
 
     if (result.handled && result.response) {
       // Add assistant response to UI
@@ -408,6 +596,9 @@ export function ChatPage() {
               launchPending={launchPending}
               onChooseApplication={chooseApplication}
               onCancelCandidates={cancelCandidateLaunch}
+              pendingFilePlan={pendingFilePlan}
+              onApproveFilePlan={approveFilePlan}
+              onCancelFilePlan={cancelFilePlan}
             />
           ))}
           <div ref={messagesEndRef} />
@@ -465,15 +656,24 @@ function MessageBubble({
   launchPending,
   onChooseApplication,
   onCancelCandidates,
+  pendingFilePlan,
+  onApproveFilePlan,
+  onCancelFilePlan,
 }: {
   message: Message;
   launchPending: boolean;
   onChooseApplication: (messageId: string, application: ApplicationChoice) => void;
   onCancelCandidates?: (messageId: string) => void;
+  pendingFilePlan: { plan: FileOperationPlan; messageId: string; isExecuting: boolean } | null;
+  onApproveFilePlan: () => void;
+  onCancelFilePlan: () => void;
 }) {
   const isUser = message.role === 'user';
   const tone = message.tone;
   const hasStatus = !isUser && tone !== undefined;
+
+  // Check if this message is the one with the pending file plan
+  const isPendingFilePlan = pendingFilePlan && pendingFilePlan.messageId === message.id;
 
   const bubbleClassName = isUser
     ? 'bg-[#496957] text-white rounded-tr-sm'
@@ -532,6 +732,109 @@ function MessageBubble({
               >
                 No, cancel
               </button>
+            </div>
+          )}
+
+          {/* File Operation Plan Approval UI */}
+          {isPendingFilePlan && !isUser && (
+            <div className="mt-3 border-t border-[#d7dfd6] pt-3 animate-fade-in">
+              <div className="flex items-center gap-2 mb-3">
+                <FolderOpen className="w-4 h-4 text-[#496957] flex-shrink-0" aria-hidden="true" />
+                <span className="text-sm font-semibold text-[#2e4037]">Proposed file changes</span>
+              </div>
+              
+              {pendingFilePlan.plan.operations.length > 0 && (
+                <div className="space-y-2 mb-3">
+                  <p className="text-[10px] uppercase tracking-wide text-[#7d8d82] mb-2">
+                    Move ({pendingFilePlan.plan.operations.length})
+                  </p>
+                  <div className="max-h-48 overflow-y-auto space-y-1.5">
+                    {pendingFilePlan.plan.operations.map((operation: PlannedFileOperation) => (
+                      <div key={operation.operation_id} className="flex items-center gap-2 text-sm text-[#2e4037] bg-[#f5f6f2] rounded-lg p-2">
+                        {operation.file_name.toLowerCase().endsWith('.pdf') ? (
+                          <FileText className="w-4 h-4 text-[#496957] flex-shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ImageIcon className="w-4 h-4 text-[#496957] flex-shrink-0" aria-hidden="true" />
+                        )}
+                        <div className="flex-1 min-w-0 flex flex-col">
+                          <span className="truncate font-medium">{operation.file_name}</span>
+                          <span className="text-[10px] text-[#7d8d82] flex items-center gap-1">
+                            <span className="bg-[#e8ebe5] px-1.5 py-0.5 rounded text-xs">
+                              {operation.source.split(/[\\/]/).pop() || 'Downloads'}
+                            </span>
+                            <span className="text-[#496957]">→</span>
+                            <span className="bg-[#e8ebe5] px-1.5 py-0.5 rounded text-xs">
+                              {operation.destination.split(/[\\/]/).pop() || operation.file_name}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              
+              {pendingFilePlan.plan.untouched_files.length > 0 && (
+                <div className="mb-3">
+                  <p className="text-[10px] uppercase tracking-wide text-[#7d8d82] mb-2">
+                    Leave untouched ({pendingFilePlan.plan.untouched_files.length})
+                  </p>
+                  <div className="max-h-32 overflow-y-auto space-y-1">
+                    {pendingFilePlan.plan.untouched_files.slice(0, 10).map((file, index) => (
+                      <div key={index} className="flex items-center gap-2 text-sm text-[#7d8d82] bg-[#f5f6f2] rounded-lg p-2">
+                        <span className="w-4 h-4 flex-shrink-0" aria-hidden="true">📄</span>
+                        <span className="truncate">{file}</span>
+                      </div>
+                    ))}
+                    {pendingFilePlan.plan.untouched_files.length > 10 && (
+                      <div className="text-[10px] text-[#7d8d82] italic">
+                        ... and {pendingFilePlan.plan.untouched_files.length - 10} more
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              
+              {pendingFilePlan.plan.warnings.length > 0 && (
+                <div className="mb-3 p-2 bg-[#fff8e8] border border-[#e8d5a8] rounded-lg">
+                  <p className="text-[10px] uppercase tracking-wide text-[#8a7a4a] mb-1">Warnings</p>
+                  <ul className="text-sm text-[#8a7a4a] space-y-1 ml-4 list-disc">
+                    {pendingFilePlan.plan.warnings.map((warning, index) => (
+                      <li key={index}>{warning}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#d7dfd6]">
+                <button
+                  type="button"
+                  onClick={onCancelFilePlan}
+                  disabled={pendingFilePlan.isExecuting}
+                  className="px-3 py-1.5 text-sm font-medium text-[#7d8d82] border border-[#d7dfd6] rounded-lg hover:bg-[#f5f6f2] hover:border-[#b45454]/50 hover:text-[#b45454] transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b45454]/60"
+                >
+                  <X className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={onApproveFilePlan}
+                  disabled={pendingFilePlan.isExecuting}
+                  className="px-3 py-1.5 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60"
+                >
+                  {pendingFilePlan.isExecuting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 inline mr-1 animate-spin" aria-hidden="true" />
+                      Organizing...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />
+                      Approve & Organize
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           )}
         </div>
