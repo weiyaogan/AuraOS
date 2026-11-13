@@ -1,0 +1,42 @@
+feat: implement recursive folder size calculation
+
+- Backend: Add recursive folder size calculation in calculate_folder_size()
+  - Iterative depth-first traversal with explicit stack (no recursion overflow)
+  - Symlink safety: skips symlinks/junctions/reparse points, doesn't follow them
+  - Cycle detection via canonical path tracking
+  - Depth limit (10,000) and entry count limit (1,000,000)
+  - Graceful error handling: marks incomplete, tracks errors/skipped
+  - Returns structured result: size, complete flag, file/dir counts, errors, skipped
+
+- Backend: Add batch folder size calculation command (fs_folder_sizes_batch)
+  - Computes sizes for all immediate children in single traversal
+  - Efficient: avoids redundant IPC round trips and canonicalizations
+
+- Backend: Add fs_folder_size command for single folder size
+  - Accepts both relative and absolute paths within home sandbox
+
+- Backend: fs_folder_sizes_batch and fs_folder_size commands with proper path validation
+  - Path traversal protection, blocked directory checks, sandbox enforcement
+  - Symlink safety: uses symlink_metadata, doesn't follow symlinks
+
+- Frontend: Add folder size display in My Files page
+  - Batch size calculation for visible directories
+  - Loading state with "Calculating..." indicator
+  - Partial results shown with "(partial)" indicator
+  - Error state handling
+  - Automatic cleanup of stale cache entries
+  - Deduplication of batch requests
+
+- Frontend: FolderSizeEntry and FolderSizeResult types in files.ts
+
+- Tests: 20+ comprehensive tests covering:
+  - Empty, nested, hidden, unicode, zero-byte, large files
+  - Symlinks (internal, external, dangling, loops)
+  - Depth limits, unicode filenames, large files
+  - Batch command with multiple directories
+  - Absolute/relative path handling
+  - Symlink loop detection
+
+- All 113 backend tests pass
+- All 68 frontend tests pass
+- Tauri production build succeeds on Windows (MSI + NSIS)

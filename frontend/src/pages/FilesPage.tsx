@@ -1,11 +1,26 @@
 import { PageTransition } from '../components/PageTransition';
-import { FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, Grid, List, Upload, Download, Trash2, Copy, Plus, Filter, Loader2, AlertCircle, RefreshCw, HardDrive, X, Move, Edit2 } from 'lucide-react';
+import { 
+  FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, 
+  Grid, List, Upload, Download, Trash2, Copy, Plus, Filter, Loader2, 
+  AlertCircle, RefreshCw, HardDrive, X, Move, Edit2, Users, Home 
+} from 'lucide-react';
 import React, { useState, useMemo, useEffect, useCallback, useRef, DragEvent, KeyboardEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
-import { readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, getFolderSizesBatch, importToWorkspace, deleteWorkspaceItem, moveFile, renameFile } from '../services/files';
-import { WorkspaceItem, WORKSPACE_DRAG_MIME, toWorkspaceItem, normalizeImportPaths, resolveDragPaths, parseWorkspaceDragPayload, isDuplicateDrop, describeImportResult } from '../services/workspaceImport';
+import { 
+  readDir, FileEntry, ReadDirParams, ReadDirResult, formatFileSize, formatModified, 
+  getFolderSizesBatch, moveFile, renameFile 
+} from '../services/files';
+import { 
+  WorkspaceItem, WORKSPACE_DRAG_MIME, toWorkspaceItem, normalizeImportPaths, 
+  resolveDragPaths, parseWorkspaceDragPayload, isDuplicateDrop, describeImportResult 
+} from '../services/workspaceImport';
+import { 
+  listWorkspaces, createGroupWorkspace, readWorkspaceDir, 
+  importToWorkspace, deleteWorkspaceItem,
+  Workspace
+} from '../services/workspace';
 import { recordFileOperation } from '../services/activityHistory';
 
 interface FileItem {
@@ -574,11 +589,21 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const [offset, setOffset] = useState(0);
   const limit = 50;
 
+  // Section state
+  const [activeSection, setActiveSection] = useState<Section>('my-files');
+
   // Folder size calculation state
   const [folderSizes, setFolderSizes] = useState<Map<string, { size: number; complete: boolean; calculating: boolean; errorCount: number; fileCount: number }>>(new Map());
 
-  // Workspace state
-  const [activeSection, setActiveSection] = useState<Section>('my-files');
+  // Workspace selection state
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>('personal');
+  const [selectedWorkspace, setSelectedWorkspace] = useState<Workspace | null>(null);
+  const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupDescription, setNewGroupDescription] = useState('');
+
+  // Workspace items state
   const [workspaceItems, setWorkspaceItems] = useState<WorkspaceItem[]>([]);
   const [workspaceViewMode, setWorkspaceViewMode] = useState<ViewMode>('grid');
   const [workspaceSortBy, setWorkspaceSortBy] = useState<SortBy>('name');
@@ -616,20 +641,89 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     isProcessing: boolean;
   }>({ isOpen: false, files: [], destinationPath: '', error: null, isProcessing: false });
 
-  const openRenameModal = (file: FileItem | WorkspaceItem) => {
-    setRenameState({
-      isOpen: true,
-      file,
-      newName: file.name,
-      error: null,
-      isProcessing: false,
-    });
+  // Group creation modal state
+  const [createGroupError, setCreateGroupError] = useState<string | null>(null);
+
+  // Load workspaces on mount
+  const loadWorkspaces = useCallback(async () => {
+    try {
+      const ws = await listWorkspaces();
+      setWorkspaces(ws);
+      // Select personal by default if available
+      const personal = ws.find(w => w.id === 'personal');
+      if (personal && !selectedWorkspace) {
+        setSelectedWorkspaceId('personal');
+        setSelectedWorkspace(personal);
+      }
+    } catch (err) {
+      console.error('Failed to load workspaces:', err);
+    }
+  }, [selectedWorkspace]);
+
+  useEffect(() => {
+    loadWorkspaces();
+  }, [loadWorkspaces]);
+
+  // Load workspace items when workspace changes
+  const loadWorkspaceItems = useCallback(async () => {
+    if (!selectedWorkspace) return;
+    setWorkspaceError(null);
+    try {
+      const result = await readWorkspaceDir(selectedWorkspaceId, '.auraos/workspace/');
+      const newItems: WorkspaceItem[] = result.entries.map(toWorkspaceItem);
+      setWorkspaceItems(newItems);
+      if (result.errors.length > 0) {
+        console.warn('Workspace read errors:', result.errors);
+      }
+    } catch (err) {
+      // Workspace directory may not exist yet on first run - that's OK
+      const message = err instanceof Error ? err.message : String(err);
+      if (!message.includes('does not exist') && !message.includes('Path does not exist')) {
+        setWorkspaceError(message);
+      } else {
+        setWorkspaceError(null);
+      }
+      setWorkspaceItems([]);
+    }
+  }, [selectedWorkspaceId, selectedWorkspace]);
+
+  useEffect(() => {
+    if (selectedWorkspaceId) {
+      loadWorkspaceItems();
+    }
+  }, [loadWorkspaceItems]);
+
+  // Handle workspace selection change
+  const handleWorkspaceSelect = (workspaceId: string) => {
+    const workspace = workspaces.find(w => w.id === workspaceId);
+    if (workspace) {
+      setSelectedWorkspaceId(workspaceId);
+      setSelectedWorkspace(workspace);
+    }
   };
 
-  const closeRenameModal = () => {
-    setRenameState({ isOpen: false, file: null, newName: '', error: null, isProcessing: false });
+  // Handle create group
+  const handleCreateGroup = async () => {
+    if (!newGroupName.trim()) {
+      setCreateGroupError('Group name cannot be empty');
+      return;
+    }
+    setCreateGroupError(null);
+    try {
+      const group = await createGroupWorkspace(newGroupName.trim(), newGroupDescription.trim() || undefined);
+      setShowCreateGroupModal(false);
+      setNewGroupName('');
+      setNewGroupDescription('');
+      // Reload workspaces and select the new group
+      await loadWorkspaces();
+      setSelectedWorkspaceId(group.id);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to create group';
+      setCreateGroupError(message);
+    }
   };
 
+  // Rename modal handler
   const handleRenameSubmit = async () => {
     if (!renameState.file || renameState.isProcessing) return;
     if (!renameState.newName.trim() || renameState.newName === renameState.file.name) {
@@ -674,6 +768,20 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
 
   const closeMoveModal = () => {
     setMoveState({ isOpen: false, files: [], destinationPath: '', error: null, isProcessing: false });
+  };
+
+  const openRenameModal = (file: FileItem | WorkspaceItem) => {
+    setRenameState({
+      isOpen: true,
+      file,
+      newName: file.name,
+      error: null,
+      isProcessing: false,
+    });
+  };
+
+  const closeRenameModal = () => {
+    setRenameState({ isOpen: false, file: null, newName: '', error: null, isProcessing: false });
   };
 
   const handleMoveSubmit = async () => {
@@ -751,28 +859,6 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     loadDirectory(currentPath);
   }, [currentPath, loadDirectory]);
 
-  // Load workspace items when workspace tab becomes active
-  const loadWorkspaceItems = useCallback(async () => {
-    try {
-      const result = await readDir({ path: '.auraos/workspace/' });
-      const newItems: WorkspaceItem[] = result.entries.map(toWorkspaceItem);
-      setWorkspaceItems(newItems);
-      setWorkspaceError(null);
-      if (result.errors.length > 0) {
-        console.warn('Workspace read errors:', result.errors);
-      }
-    } catch (err) {
-      // Workspace directory may not exist yet on first run - that's OK
-      const message = err instanceof Error ? err.message : String(err);
-      if (!message.includes('does not exist') && !message.includes('Path does not exist')) {
-        setWorkspaceError(message);
-      } else {
-        setWorkspaceError(null);
-      }
-      setWorkspaceItems([]);
-    }
-  }, []);
-
   // Import paths through the backend, then reload the Workspace so all
   // metadata (size, modified date, destination path) comes from the backend.
   const importPathsToWorkspace = useCallback(async (paths: string[], isDrop = false) => {
@@ -803,7 +889,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     setWorkspaceError(null);
 
     try {
-      const result = await importToWorkspace(uniquePaths);
+      const result = await importToWorkspace(selectedWorkspaceId, uniquePaths);
       await loadWorkspaceItems();
 
       const errorMessage = describeImportResult(result);
@@ -818,7 +904,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       importInFlightRef.current = false;
       setIsImporting(false);
     }
-  }, [loadWorkspaceItems]);
+  }, [loadWorkspaceItems, selectedWorkspaceId]);
 
   useEffect(() => {
     if (activeSection === 'workspace') {
@@ -1079,7 +1165,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     deleteInFlightRef.current = true;
     setWorkspaceError(null);
     try {
-      await deleteWorkspaceItem(item.path);
+      await deleteWorkspaceItem(selectedWorkspaceId, item.path);
       setWorkspaceItems(prev => prev.filter(i => i.id !== id));
       setSelectedWorkspaceItems(prev => { const next = new Set(prev); next.delete(id); return next; });
     } catch (err) {
@@ -1105,7 +1191,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     try {
       for (const item of itemsToDelete) {
         try {
-          await deleteWorkspaceItem(item.path);
+          await deleteWorkspaceItem(selectedWorkspaceId, item.path);
           deletedIds.add(item.id);
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Failed to delete item';
@@ -1269,6 +1355,10 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const isMyFilesActive = activeSection === 'my-files';
   const isWorkspaceActive = activeSection === 'workspace';
 
+  // Build workspace tabs
+  const personalWorkspace = workspaces.find(w => w.id === 'personal');
+  const groupWorkspaces = workspaces.filter(w => w.id !== 'personal');
+
   return (
     <>
       <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
@@ -1307,35 +1397,62 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
           </div>
         </div>
 
-        {/* Section Tabs */}
+        {/* Workspace Selector Tabs */}
         <div className="flex items-center gap-2 px-[17px_16px] py-3 border-b border-[#d7dfd6] bg-white flex-shrink-0">
-          <div className="flex items-center gap-2 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1 ml-2" role="tablist" aria-label="File sections">
-            <SectionTab
-              role="tab"
-              label="My Files"
-              icon={FolderOpen}
-              isActive={isMyFilesActive}
-              onClick={() => setActiveSection('my-files')}
-              count={totalCount > 0 ? totalCount : undefined}
-            />
-            <SectionTab
-              role="tab"
-              label="Workspace"
-              icon={HardDrive}
-              isActive={isWorkspaceActive}
-              onClick={() => setActiveSection('workspace')}
-              count={workspaceItems.length > 0 ? workspaceItems.length : undefined}
-              onDragEnter={handleWorkspaceTabDragEnter}
-              onDragLeave={handleWorkspaceTabDragLeave}
-              onDragOver={handleWorkspaceTabDragOver}
-              onDrop={(e) => {
-                // My Files and Workspace are separate views, so the tab itself
-                // is the drop target for cross-view drags. Switch views first
-                // so import feedback is visible.
-                setActiveSection('workspace');
-                void handleDrop(e);
-              }}
-            />
+          <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1 ml-2 flex-1 min-w-0" role="tablist" aria-label="Workspaces">
+            {/* Personal Workspace */}
+            {personalWorkspace && (
+              <SectionTab
+                role="tab"
+                label="Personal"
+                icon={Home}
+                isActive={activeSection === 'my-files' || (activeSection === 'workspace' && selectedWorkspaceId === 'personal')}
+                onClick={() => {
+                  if (activeSection === 'workspace' && selectedWorkspaceId === 'personal') {
+                    setActiveSection('my-files');
+                  } else {
+                    setActiveSection('my-files');
+                    handleWorkspaceSelect('personal');
+                  }
+                }}
+                count={activeSection === 'my-files' ? totalCount : undefined}
+              />
+            )}
+            
+            {/* Group Workspaces */}
+            {groupWorkspaces.map((ws) => (
+              <SectionTab
+                key={ws.id}
+                role="tab"
+                label={ws.name}
+                icon={Users}
+                isActive={activeSection === 'workspace' && selectedWorkspaceId === ws.id}
+                onClick={() => {
+                  setActiveSection('workspace');
+                  handleWorkspaceSelect(ws.id);
+                }}
+                count={activeSection === 'workspace' && selectedWorkspaceId === ws.id ? workspaceItems.length : undefined}
+                onDragEnter={handleWorkspaceTabDragEnter}
+                onDragLeave={handleWorkspaceTabDragLeave}
+                onDragOver={handleWorkspaceTabDragOver}
+                onDrop={(e) => {
+                  setActiveSection('workspace');
+                  handleWorkspaceSelect(ws.id);
+                  void handleDrop(e);
+                }}
+              />
+            ))}
+            
+            {/* Create Group Button */}
+            <button
+              type="button"
+              onClick={() => setShowCreateGroupModal(true)}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-[#7d8d82] hover:text-[#2e4037] hover:bg-[#f5f6f2] transition-colors"
+              aria-label="Create new group workspace"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>New Group</span>
+            </button>
           </div>
         </div>
 
@@ -1398,11 +1515,13 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
         )}
 
         {/* Workspace Toolbar */}
-        {isWorkspaceActive && (
+        {(activeSection === 'workspace' && selectedWorkspace) && (
           <div className="flex items-center gap-4 px-[17px_16px] py-3 border-b border-[#d7dfd6] bg-white flex-shrink-0 flex-wrap">
             <div className="flex items-center gap-1.5 flex-1 min-w-0">
-              <span className="text-sm font-medium text-[#2e4037] ml-2">Workspace</span>
-              <span className="text-[11px] text-[#829087] px-2 py-0.5 bg-[#e0dfa0]/20 rounded">AuraOS Access</span>
+              <span className="text-sm font-medium text-[#2e4037] ml-2">{selectedWorkspace.name}</span>
+              <span className="text-[11px] text-[#829087] px-2 py-0.5 bg-[#e0dfa0]/20 rounded">
+                {selectedWorkspace.workspace_type === 'personal' ? 'Personal' : 'Group'}
+              </span>
             </div>
             <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
               <button onClick={() => setWorkspaceViewMode('grid')} className={`p-2 rounded transition-colors ${workspaceViewMode === 'grid' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="Grid view" aria-pressed={workspaceViewMode === 'grid'}>
@@ -1428,8 +1547,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
 
         {/* File List / Workspace Area */}
         <div className="flex-1 overflow-auto min-h-0">
-          {isMyFilesActive ? (
-            // My Files content
+          {activeSection === 'my-files' ? (
+            // My Files content (home directory)
             <>
               {isLoading ? (
                 <div className="flex flex-col items-center justify-center h-64 text-[#7d8d82]">
@@ -1817,6 +1936,62 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
               ) : (
                 'Move'
               )}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* Create Group Modal */}
+    {showCreateGroupModal && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={() => setShowCreateGroupModal(false)} role="dialog" aria-modal="true" aria-labelledby="create-group-modal-title">
+        <div className="bg-white rounded-2xl shadow-xl w-full max-w-md mx-4 p-6" onClick={e => e.stopPropagation()}>
+          <h2 id="create-group-modal-title" className="text-lg font-semibold text-[#2e4037] mb-4">Create Group Workspace</h2>
+          <p className="text-sm text-[#7d8d82] mb-4">Create a new shared workspace for collaboration.</p>
+          
+          <div className="space-y-4 mb-4">
+            <div>
+              <label className="block text-sm font-medium text-[#2e4037] mb-1">Group Name</label>
+              <input
+                type="text"
+                value={newGroupName}
+                onChange={e => setNewGroupName(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleCreateGroup(); if (e.key === 'Escape') setShowCreateGroupModal(false); }}
+                autoFocus
+                className="w-full px-3 py-2 border border-[#d7dfd6] rounded-lg text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                placeholder="Enter group name"
+                maxLength={50}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#2e4037] mb-1">Description (optional)</label>
+              <textarea
+                value={newGroupDescription}
+                onChange={e => setNewGroupDescription(e.target.value)}
+                className="w-full px-3 py-2 border border-[#d7dfd6] rounded-lg text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20 min-h-[80px] resize-y"
+                placeholder="Describe the purpose of this group..."
+                maxLength={500}
+              />
+            </div>
+          </div>
+          
+          {createGroupError && (
+            <p className="text-sm text-[#b45454] mb-4" role="alert">{createGroupError}</p>
+          )}
+          
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setShowCreateGroupModal(false)}
+              className="px-4 py-2 text-sm font-medium text-[#7d8d82] border border-[#d7dfd6] rounded-lg hover:bg-[#f5f6f2] transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleCreateGroup}
+              disabled={!newGroupName.trim()}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Create Group
             </button>
           </div>
         </div>

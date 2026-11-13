@@ -4,6 +4,7 @@ mod applications;
 mod calculator;
 mod filesystem;
 mod system_info;
+mod workspace;
 
 #[tauri::command(async)]
 fn launch_calculator() -> Result<String, String> {
@@ -70,7 +71,27 @@ fn main() {
             filesystem::fs_folder_size,
             filesystem::fs_folder_sizes_batch,
             filesystem::fs_import_to_workspace,
-            filesystem::fs_delete_workspace_item
+            filesystem::fs_delete_workspace_item,
+            workspace::ws_list_workspaces,
+            workspace::ws_get_workspace,
+            workspace::ws_create_group_workspace,
+            workspace::ws_get_group,
+            workspace::ws_update_group_settings,
+            workspace::ws_delete_group,
+            workspace::ws_invite_member,
+            workspace::ws_accept_invitation,
+            workspace::ws_reject_invitation,
+            workspace::ws_revoke_invitation,
+            workspace::ws_list_invitations,
+            workspace::ws_remove_member,
+            workspace::ws_change_member_role,
+            workspace::ws_leave_group,
+            workspace::ws_transfer_ownership,
+            workspace::ws_read_dir,
+            workspace::ws_import_to_workspace,
+            workspace::ws_delete_workspace_item,
+            workspace::ws_move_file,
+            workspace::ws_rename_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

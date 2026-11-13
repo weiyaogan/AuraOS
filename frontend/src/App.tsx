@@ -1,4 +1,5 @@
 import { NavigationProvider, useNavigation } from './context/NavigationContext';
+import { AuthProvider, useAuth, useIsAuthenticated, useIsAuthInitialized } from './context/AuthContext';
 import { Sidebar } from './components/Sidebar';
 import { HomePage } from './pages/HomePage';
 import { ChatPage } from './pages/ChatPage';
@@ -6,6 +7,7 @@ import { ComputerPage } from './pages/ComputerPage';
 import { FilesPage } from './pages/FilesPage';
 import { TasksPage } from './pages/TasksPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { LoginPage } from './pages/AuthPage';
 import { PageTransition } from './components/PageTransition';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WelcomeModal } from './components/WelcomeModal';
@@ -16,8 +18,11 @@ function AppContent() {
   const { currentPage } = useNavigation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
+  const { isInitialized } = useAuth();
+  const isAuthenticated = useIsAuthenticated();
+  const isAuthInitialized = useIsAuthInitialized();
 
-  console.log('[AppContent] render', { showWelcome, currentPage, sidebarCollapsed });
+  console.log('[AppContent] render', { showWelcome, currentPage, sidebarCollapsed, isAuthenticated, isInitialized });
 
   // Check if welcome should be shown on first launch
   useEffect(() => {
@@ -25,7 +30,6 @@ function AppContent() {
       isWelcomeCompleted: isWelcomeCompleted(),
     });
     if (!isWelcomeCompleted()) {
-      // Small delay to ensure app is fully rendered
       const timer = setTimeout(() => {
         console.log('[AppContent] timeout: showing welcome modal');
         setShowWelcome(true);
@@ -49,6 +53,58 @@ function AppContent() {
   };
 
   // Update CSS custom property for sidebar width
+  useEffect(() => {
+    const desktop = document.querySelector('.desktop') as HTMLElement;
+    if (desktop) {
+      desktop.style.setProperty('--sidebar-width', sidebarCollapsed ? '64px' : '208px');
+    }
+  }, [sidebarCollapsed]);
+
+  // Show loading state while auth initializes
+  if (!isAuthInitialized) {
+    return (
+      <div className="desktop flex items-center justify-center bg-[#f2f4ef]">
+        <div className="flex flex-col items-center justify-center">
+          <div className="w-16 h-16 rounded-full border-4 border-[#496957]/20 border-t-[#496957] animate-spin mb-4" />
+          <p className="text-[#7d8d82]">Initializing AuraOS...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Show login page if not authenticated
+  if (!isAuthenticated) {
+    return (
+      <ErrorBoundary
+        onError={(error, errorInfo) => {
+          console.error(
+            '[App] Uncaught error in login UI:',
+            error,
+            errorInfo?.componentStack || 'No stack trace available',
+          );
+        }}
+      >
+        <div className="desktop flex items-center justify-center bg-[#f2f4ef]">
+          <div className="w-full max-w-md">
+            <div className="bg-white rounded-2xl shadow-xl p-8 border border-[#d7dfd6]">
+              <div className="text-center mb-8">
+                <div className="w-16 h-16 rounded-full bg-[#496957]/10 flex items-center justify-center mx-auto mb-4">
+                  <svg className="w-8 h-8 text-[#496957]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                </div>
+                <h1 className="text-2xl font-bold text-[#2e4037] mb-2">Welcome to AuraOS</h1>
+                <p className="text-[#7d8d82]">Sign in to sync workspaces and collaborate, or continue locally</p>
+              </div>
+              <LoginPage />
+            </div>
+          </div>
+        </div>
+        </ErrorBoundary>
+      );
+    }
+    
+    // Update CSS custom property for sidebar width
   useEffect(() => {
     const desktop = document.querySelector('.desktop') as HTMLElement;
     if (desktop) {
@@ -139,7 +195,9 @@ export default function App() {
       }}
     >
       <NavigationProvider>
-        <AppContent />
+        <AuthProvider>
+          <AppContent />
+        </AuthProvider>
       </NavigationProvider>
     </ErrorBoundary>
   );

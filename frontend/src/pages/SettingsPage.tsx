@@ -1,5 +1,5 @@
 import { PageTransition } from '../components/PageTransition';
-import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCcw, RotateCcw, Trash2, User, LogOut } from 'lucide-react';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
@@ -8,6 +8,7 @@ import {
   resetWelcome
 } from '../services/welcome';
 import { useUserName } from '../hooks/useUserName';
+import { useAuth, useIsAuthenticated } from '../context/AuthContext';
 
 interface SettingSection {
   id: string;
@@ -95,13 +96,16 @@ function saveSettings(settings: Settings): boolean {
 }
 
 export function SettingsPage() {
-  const [activeSection, setActiveSection] = useState<'general' | 'appearance' | 'notifications' | 'privacy' | 'storage' | 'advanced'>('general');
+  const [activeSection, setActiveSection] = useState<'general' | 'appearance' | 'notifications' | 'privacy' | 'storage' | 'advanced' | 'account'>('general');
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [statusMessage, setStatusMessage] = useState('');
   const [resetConfirm, setResetConfirm] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  
+  const { user, logout, updateProfile } = useAuth();
+  const isAuth = useIsAuthenticated();
 
   const clearStatusTimeout = useCallback(() => {
     if (saveTimeoutRef.current) {
@@ -171,6 +175,12 @@ export function SettingsPage() {
     { id: 'advanced', label: 'Advanced', icon: Cpu, component: <AdvancedSettings settings={settings} onChange={handleChange} /> },
   ];
 
+  // Add account section only when authenticated
+  const authenticatedSections: SettingSection[] = isAuth ? [
+    ...sections,
+    { id: 'account', label: 'Account', icon: User, component: <AccountSettings user={user!} logout={logout} updateProfile={updateProfile} /> },
+  ] : sections;
+
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
@@ -191,7 +201,7 @@ export function SettingsPage() {
                 className="px-4 py-2 rounded-lg text-sm font-medium text-[#7d8d82] bg-white border border-[#d7dfd6] hover:bg-[#d7dfd6] transition-colors flex items-center gap-2"
                 onClick={() => setResetConfirm(true)}
               >
-                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                <RefreshCcw className="w-4 h-4" aria-hidden="true" />
                 Reset
               </button>
             </Tooltip>
@@ -252,7 +262,7 @@ export function SettingsPage() {
           {/* Sidebar Navigation */}
           <aside className="w-56 bg-white border-r border-[#d7dfd6] flex flex-col flex-shrink-0 overflow-y-auto">
             <nav className="p-3 space-y-1" aria-label="Settings categories">
-              {sections.map((section) => {
+              {authenticatedSections.map((section) => {
                 const Icon = section.icon;
                 const isActive = activeSection === section.id;
                 return (
@@ -282,7 +292,7 @@ export function SettingsPage() {
           {/* Content */}
           <div className="flex-1 overflow-auto min-h-0 p-[17px_16px]">
             <div className="max-w-3xl mx-auto">
-              {sections.find(s => s.id === activeSection)?.component}
+              {authenticatedSections.find(s => s.id === activeSection)?.component}
             </div>
           </div>
         </div>
@@ -415,6 +425,186 @@ function GeneralSettings({ settings, onChange, setStatusMessage }: { settings: a
             </span>
           </SettingItem>
         )}
+      </SettingGroup>
+    </SettingsSection>
+  );
+}
+
+function AccountSettings({ user, logout, updateProfile }: { user: any; logout: () => Promise<void>; updateProfile: (data: Partial<any>) => Promise<any> }) {
+  const [displayName, setDisplayName] = useState(user.displayName || '');
+  const [email] = useState(user.email || '');
+  const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [_showPassword, _setShowPassword] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [_error, _setError] = useState<string | null>(null);
+  const [_success, _setSuccess] = useState<string | null>(null);
+
+  const handleUpdateProfile = async () => {
+    if (displayName === user.displayName && !password) return;
+    
+    _setError(null);
+    _setSuccess(null);
+    setIsLoading(true);
+
+    try {
+      const result = await updateProfile({
+        displayName: displayName || undefined,
+      });
+
+      if (result.success) {
+        _setSuccess('Profile updated successfully');
+        setDisplayName(user.displayName || '');
+      } else {
+        _setError(result.error || 'Failed to update profile');
+      }
+    } catch (err) {
+      _setError('Failed to update profile');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    if (!password || !newPassword || !confirmPassword) {
+      _setError('Please fill in all password fields');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      _setError('New passwords do not match');
+      return;
+    }
+    if (newPassword.length < 8) {
+      _setError('New password must be at least 8 characters');
+      return;
+    }
+
+    _setError(null);
+    _setSuccess(null);
+    setIsLoading(true);
+
+    // Note: Firebase requires re-authentication for password change
+    // This would need reauthenticateWithCredential in a real implementation
+    _setError('Password change requires re-authentication. Please log out and back in, or use the password reset flow.');
+    setIsLoading(false);
+  };
+
+  const handleLogout = async () => {
+    setIsLoading(true);
+    try {
+      await logout();
+    } catch (err) {
+      console.error('Logout failed:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <SettingsSection>
+      <SettingGroup title="Profile">
+        <SettingItem label="Display Name" description="How your name appears to others">
+          <input
+            type="text"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            maxLength={50}
+            className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+          />
+        </SettingItem>
+        <SettingItem label="Save Changes" description="Save your profile changes">
+          <button
+            onClick={handleUpdateProfile}
+            disabled={isLoading}
+            className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {isLoading ? 'Saving...' : 'Save'}
+          </button>
+        </SettingItem>
+        <SettingItem label="Email" description="Your account email address">
+          <input
+            type="email"
+            value={email}
+            readOnly
+            className="w-full max-w-md px-3 py-1.5 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono"
+          />
+        </SettingItem>
+        <SettingItem label="Avatar" description="Your profile picture">
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 rounded-full bg-[#496957]/10 flex items-center justify-center">
+              {user.photoURL ? (
+                <img src={user.photoURL} alt="" className="w-12 h-12 rounded-full" />
+              ) : (
+                <span className="text-xl font-medium text-[#496957]">
+                  {user.displayName?.charAt(0).toUpperCase() || user.email?.charAt(0).toUpperCase() || 'U'}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-[#2e4037]">{user.displayName || 'No name set'}</p>
+              <p className="text-[11px] text-[#7d8d82]">{user.email || 'No email'}</p>
+            </div>
+          </div>
+        </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="Password & Security">
+        <SettingItem label="Change Password" description="Update your account password">
+          <div className="space-y-3">
+            <div>
+              <label className="block text-sm font-medium text-[#2e4037] mb-1">Current Password</label>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                placeholder="Enter current password"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#2e4037] mb-1">New Password</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                placeholder="Enter new password (min 8 chars)"
+                minLength={8}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#2e4037] mb-1">Confirm New Password</label>
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                placeholder="Confirm new password"
+              />
+            </div>
+            <button
+              onClick={handleChangePassword}
+              disabled={isLoading}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isLoading ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
+        </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="Account Actions" className="border-t border-[#d7dfd6] pt-4">
+        <SettingItem label="Sign Out" description="Sign out of your account (local data remains)">
+          <button
+            onClick={handleLogout}
+            disabled={isLoading}
+            className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors flex items-center gap-2"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            Sign Out
+          </button>
+        </SettingItem>
       </SettingGroup>
     </SettingsSection>
   );
