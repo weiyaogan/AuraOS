@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 #[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use sysinfo::Disks;
 use sysinfo::System;
+use thiserror::Error;
 
 #[cfg(target_os = "windows")]
 use std::ffi::OsString;
@@ -881,7 +881,9 @@ fn get_windows_cpu_max_clock_speed() -> Option<u64> {
 
 /// Enumerate DXGI outputs for an adapter and return a string of connected display resolutions.
 #[cfg(target_os = "windows")]
-fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Result<Option<String>, DxgiEnumerationError> {
+fn get_adapter_output_resolutions(
+    adapter: &IDXGIAdapter1,
+) -> Result<Option<String>, DxgiEnumerationError> {
     use windows::Win32::Graphics::Dxgi::IDXGIOutput;
     let mut resolutions = Vec::new();
     let mut output_index: u32 = 0;
@@ -916,7 +918,10 @@ fn get_adapter_output_resolutions(adapter: &IDXGIAdapter1) -> Result<Option<Stri
                 }
                 Err(e) => {
                     // GetDesc failed for this output; return error with output index
-                    return Err(DxgiEnumerationError::DescriptorFailed(output_index, e.code().0 as u32));
+                    return Err(DxgiEnumerationError::DescriptorFailed(
+                        output_index,
+                        e.code().0 as u32,
+                    ));
                 }
             }
         }
