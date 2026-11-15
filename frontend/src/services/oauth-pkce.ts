@@ -16,9 +16,10 @@ const VERIFIER_CHARS =
 
 /**
  * Generate a cryptographically random code verifier (43–128 characters).
+ * Generates 64 random bytes to produce 64 verifier characters (within RFC 7636 range).
  */
 export function generateCodeVerifier(): string {
-  const array = new Uint8Array(32);
+  const array = new Uint8Array(64);
   crypto.getRandomValues(array);
   let verifier = '';
   for (let i = 0; i < array.length; i++) {
@@ -76,12 +77,44 @@ export const PENDING_OAUTH_TTL_MS = 10 * 60 * 1000;
 
 const PENDING_OAUTH_KEY = 'auraos:pending_google_oauth';
 
+/** In-memory fallback for environments without localStorage (e.g. Node.js tests). */
+const inMemoryStore = new Map<string, string>();
+
+function storageGetItem(key: string): string | null {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      return localStorage.getItem(key);
+    }
+  } catch {}
+  return inMemoryStore.get(key) ?? null;
+}
+
+function storageSetItem(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      localStorage.setItem(key, value);
+      return;
+    }
+  } catch {}
+  inMemoryStore.set(key, value);
+}
+
+function storageRemoveItem(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      localStorage.removeItem(key);
+      return;
+    }
+  } catch {}
+  inMemoryStore.delete(key);
+}
+
 /**
  * Store pending OAuth state before opening the authorization URL.
  */
 export function storePendingOAuth(pending: PendingOAuthState): void {
   try {
-    localStorage.setItem(PENDING_OAUTH_KEY, JSON.stringify(pending));
+    storageSetItem(PENDING_OAUTH_KEY, JSON.stringify(pending));
   } catch (error) {
     console.error('[OAuth-PKCE] Failed to store pending OAuth state:', error);
   }
@@ -95,7 +128,7 @@ export function consumePendingOAuth(
   state: string
 ): PendingOAuthState | null {
   try {
-    const raw = localStorage.getItem(PENDING_OAUTH_KEY);
+    const raw = storageGetItem(PENDING_OAUTH_KEY);
     if (!raw) return null;
 
     const pending: PendingOAuthState = JSON.parse(raw);
@@ -115,16 +148,16 @@ export function consumePendingOAuth(
     const now = Date.now();
     if (now - pending.timestamp > PENDING_OAUTH_TTL_MS) {
       console.error('[OAuth-PKCE] Pending OAuth state expired');
-      localStorage.removeItem(PENDING_OAUTH_KEY);
+      storageRemoveItem(PENDING_OAUTH_KEY);
       return null;
     }
 
     // Remove after consuming (single-use)
-    localStorage.removeItem(PENDING_OAUTH_KEY);
+    storageRemoveItem(PENDING_OAUTH_KEY);
     return pending;
   } catch (error) {
     console.error('[OAuth-PKCE] Failed to consume pending OAuth state:', error);
-    localStorage.removeItem(PENDING_OAUTH_KEY);
+    storageRemoveItem(PENDING_OAUTH_KEY);
     return null;
   }
 }
@@ -134,7 +167,7 @@ export function consumePendingOAuth(
  */
 export function clearPendingOAuth(): void {
   try {
-    localStorage.removeItem(PENDING_OAUTH_KEY);
+    storageRemoveItem(PENDING_OAUTH_KEY);
   } catch (error) {
     console.error('[OAuth-PKCE] Failed to clear pending OAuth state:', error);
   }

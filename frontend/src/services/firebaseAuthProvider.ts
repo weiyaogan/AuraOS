@@ -398,6 +398,34 @@ export class FirebaseAuthProviderImpl implements AuthProvider {
     }
   }
 
+  /**
+   * Sign in as a guest user.
+   * Does NOT create a Firebase user or authenticate with Firebase.
+   * Sets auth state to Authenticated with no user profile (guest mode).
+   * Works independently of Firebase configuration.
+   */
+  async signInAsGuest(): Promise<AuthResult> {
+    try {
+      // Sign out any existing Firebase user to avoid confusion
+      if (this.auth?.currentUser) {
+        await firebaseSignOut(this.auth);
+      }
+
+      this.currentUser = null;
+      this.authState = AuthState.Authenticated;
+      this.notifyListeners();
+
+      return { success: true };
+    } catch (error) {
+      const authError = this.handleAuthError(error, 'guest-signin');
+      return {
+        success: false,
+        error: authError.error,
+        errorCode: authError.errorCode,
+      };
+    }
+  }
+
   async refreshSession(): Promise<void> {
     if (!this.auth?.currentUser) {
       throw new Error('No current user to refresh');
@@ -614,8 +642,14 @@ class LocalOnlyAuthProviderImpl implements AuthProvider {
   async signInWithGoogle(): Promise<GoogleSignInResult> {
     return { success: false, error: 'Google Sign-In not available in local-only mode', errorCode: 'local-only' };
   }
-  async exchangeGoogleCode(_code: string): Promise<GoogleSignInResult> {
+  async exchangeGoogleCode(_code: string, _state: string): Promise<GoogleSignInResult> {
     return { success: false, error: 'Google Sign-In not available in local-only mode', errorCode: 'local-only' };
+  }
+  async signInAsGuest(): Promise<AuthResult> {
+    this.state = AuthState.Authenticated;
+    this.user = null;
+    this.notifyListeners();
+    return { success: true };
   }
   async refreshSession(): Promise<void> {}
   isSessionValid(): boolean { return false; }

@@ -214,16 +214,18 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    min-height: 100vh;
+    justify-content: center;
+    min-height: 100dvh;
     padding: 0;
     box-sizing: border-box;
+    overflow-y: auto;
   }
 
-  .shell .card {
+  .auth-form {
     width: 100%;
     max-width: 430px;
     margin: 0 auto;
-    padding: 34px;
+    padding: 0 20px;
     box-sizing: border-box;
   }
 
@@ -449,6 +451,49 @@
     font-size: 12px;
   }
 
+  .guest-divider {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    margin: 22px 0 19px;
+    color: var(--subtle);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.09em;
+  }
+
+  .guest-divider::before,
+  .guest-divider::after {
+    content: "";
+    height: 1px;
+    flex: 1;
+    background: var(--border-soft);
+  }
+
+  .guest {
+    width: 100%;
+    height: 47px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: 0.005em;
+    cursor: pointer;
+    margin-top: 12px;
+  }
+
+  .guest:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
   .signup a {
     color: #58765E;
     font-weight: 700;
@@ -478,12 +523,76 @@
     text-decoration: none;
   }
 
+  .footer-link.disabled {
+    color: inherit;
+    text-decoration: none;
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .reset-success {
+    margin: 12px 0;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: rgba(73, 109, 82, 0.1);
+    color: var(--sage);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .reset-error,
+  .auth-error {
+    margin: 12px 0;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: rgba(234, 67, 53, 0.1);
+    color: #c0392b;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .init-message {
+    margin: 12px 0;
+    font-size: 12px;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .reset-actions {
+    margin-top: 16px;
+    text-align: center;
+  }
+
+  .reset-back {
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0 20px;
+    height: 47px;
+    cursor: pointer;
+  }
+
+  .reset-back:hover {
+    background: rgba(73, 109, 82, 0.05);
+  }
+
+  .reset-back:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
   @media (max-width: 480px) {
     body {
       padding: 25px 16px;
     }
-    .card {
-      padding: 27px 23px;
+    .auth-form {
+      padding: 0 16px;
     }
     .brand {
       margin-bottom: 21px;

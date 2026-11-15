@@ -2,36 +2,45 @@ import { PageTransition } from '../components/PageTransition';
 import { useState, FormEvent, ChangeEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigation } from '../context/NavigationContext';
+import { useIsAuthInitialized, useInitializationError } from '../context/AuthContext';
 
 interface AuthFormProps {
   mode: 'login' | 'register';
   onSwitchMode: () => void;
 }
 
+type ResetFlow = 'idle' | 'sent' | 'error';
+
 export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
-  const { register, login, signInWithGoogle } = useAuth();
+  const { register, login, signInWithGoogle, signInAsGuest, sendPasswordResetEmail } = useAuth();
   const { navigate } = useNavigation();
+  const isInitialized = useIsAuthInitialized();
+  const initError = useInitializationError();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [resetFlow, setResetFlow] = useState<ResetFlow>('idle');
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const validateEmail = (email: string): boolean => {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   };
 
   const validatePassword = (password: string): string | null => {
-    if (password.length < 8) return 'Password must be at least 8 characters';
-    if (!/[A-Z]/.test(password)) return 'Password must contain at least one uppercase letter';
-    if (!/[a-z]/.test(password)) return 'Password must contain at least one lowercase letter';
-    if (!/[0-9]/.test(password)) return 'Password must contain at least one number';
+    if (password.length < 6) return 'Password must be at least 6 characters';
     return null;
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!isInitialized) {
+      setError('Authentication is still initializing. Please wait.');
+      return;
+    }
 
     if (!validateEmail(email)) {
       setError('Please enter a valid email address');
@@ -52,16 +61,16 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
     setIsLoading(true);
 
     try {
-      let result;
       if (mode === 'register') {
-        result = await register({ email, password, confirmPassword });
+        const result = await register({ email, password, confirmPassword });
         if (result.success) {
           // Registration successful - user will be auto-logged in via auth state change
+          // The profile creation and email verification are handled by the provider
         } else {
           setError(result.error || 'Registration failed');
         }
       } else {
-        result = await login({ email, password });
+        const result = await login({ email, password });
         if (result.success) {
           navigate('home');
         } else {
@@ -77,15 +86,76 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
 
   const handleGoogleSignIn = async () => {
     setError(null);
+
+    if (!isInitialized) {
+      setError('Authentication is still initializing. Please wait.');
+      return;
+    }
+
     setIsLoading(true);
 
     try {
-      // signInWithGoogle opens the system browser for Google OAuth
-      // The redirect comes back via auraos://auth-callback deep-link
-      // AuthContext handles the result via handleGoogleRedirect
-      await signInWithGoogle();
+      const result = await signInWithGoogle();
+      if (result.success) {
+        // signInWithGoogle opens the system browser; the OAuth redirect
+        // comes back via the deep-link handler in AuthContext.
+        // Navigation happens after the redirect is processed.
+      } else {
+        setError(result.error || 'Google Sign-In failed');
+      }
     } catch (err) {
       setError('Google Sign-In failed. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleGuestSignIn = async () => {
+    setError(null);
+
+    // Guest mode works without Firebase initialization
+    setIsLoading(true);
+
+    try {
+      const result = await signInAsGuest();
+      if (result.success) {
+        navigate('home');
+      } else {
+        setError(result.error || 'Failed to sign in as guest');
+      }
+    } catch (err) {
+      setError('Failed to sign in as guest. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setResetError(null);
+    setResetFlow('idle');
+
+    if (!isInitialized) {
+      setResetError('Authentication is still initializing. Please wait.');
+      return;
+    }
+
+    if (!validateEmail(email)) {
+      setResetError('Please enter a valid email address');
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      const result = await sendPasswordResetEmail({ email });
+      if (result.success) {
+        setResetFlow('sent');
+      } else {
+        setResetError(result.error || 'Password reset failed');
+      }
+    } catch (err) {
+      setResetError('An unexpected error occurred. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -97,7 +167,10 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
     else if (name === 'password') setPassword(value);
     else if (name === 'confirmPassword') setConfirmPassword(value);
     if (error) setError(null);
+    if (resetError) setResetError(null);
   };
+
+  const isDisabled = isLoading || !isInitialized;
 
   return (
     <div className="shell" aria-label="AuraOS sign-in page">
@@ -118,7 +191,7 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
         <span className="desktop-pill">DESKTOP</span>
       </header>
 
-      <section className="card">
+      <section className="auth-form">
         <p className="eyebrow">WELCOME BACK</p>
         <h1 className="page-title">A little more control.</h1>
         <p className="intro">Sign in to continue with AuraOS.</p>
@@ -137,7 +210,7 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
               value={email}
               onChange={handleInputChange}
               placeholder="you@example.com"
-              disabled={isLoading}
+              disabled={isDisabled}
               required
             />
           </div>
@@ -145,9 +218,14 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
           <div className="field">
             <div className="field-top">
               <label htmlFor="password">Password</label>
-              <a className="forgot" href="#" onClick={(e) => e.preventDefault()}>
+              <button
+                type="button"
+                className="forgot"
+                onClick={handleForgotPassword}
+                disabled={isDisabled}
+              >
                 Forgot password?
-              </a>
+              </button>
             </div>
             <div className="password-wrap">
               <input
@@ -159,17 +237,35 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
                 value={password}
                 onChange={handleInputChange}
                 placeholder="Enter your password"
-                disabled={isLoading}
+                disabled={isDisabled}
                 required
-                minLength={8}
+                minLength={6}
               />
             </div>
           </div>
 
+          {resetFlow === 'sent' && (
+            <div className="reset-success" role="status" aria-live="polite">
+              A password reset link has been sent to {email}. Please check your inbox.
+            </div>
+          )}
+
+          {resetError && (
+            <div className="reset-error" role="alert" aria-live="assertive">
+              {resetError}
+            </div>
+          )}
+
+          {error && (
+            <div className="auth-error" role="alert" aria-live="assertive">
+              {error}
+            </div>
+          )}
+
           <button
             type="submit"
             className="primary"
-            disabled={isLoading}
+            disabled={isDisabled}
           >
             {isLoading ? (
               <span className="flex items-center justify-center gap-2">
@@ -184,12 +280,18 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
                     />
                   </circle>
                 </svg>
-                Signing in...
+                {mode === 'login' ? 'Signing in...' : 'Creating account...'}
               </span>
             ) : (
               mode === 'login' ? 'Sign in' : 'Create account'
             )}
           </button>
+
+          {!isInitialized && (
+            <div className="init-message">
+              {initError ? `Initialization failed: ${initError}` : 'Initializing authentication...'}
+            </div>
+          )}
 
           <div className="divider">OR</div>
 
@@ -197,7 +299,7 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
             type="button"
             onClick={handleGoogleSignIn}
             className="google"
-            disabled={isLoading}
+            disabled={isDisabled}
           >
             <svg viewBox="0 0 48 48" aria-hidden="true">
               <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5.1h6.7c3.9-3.6 6-8.8 6-15Z"/>
@@ -210,18 +312,46 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
 
           <p className="signup">
             {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
-            <button type="button" onClick={onSwitchMode} className="signup-link">
+            <button type="button" onClick={onSwitchMode} className="signup-link" disabled={isDisabled}>
               {mode === 'login' ? 'Create an account' : 'Sign in'}
             </button>
           </p>
+
+          <div className="guest-divider">
+            <span>Or</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGuestSignIn}
+            className="guest"
+            disabled={isLoading}
+          >
+            Continue as Guest
+          </button>
         </form>
+
+        {resetFlow === 'sent' && (
+          <div className="reset-actions">
+            <button
+              type="button"
+              onClick={() => {
+                setResetFlow('idle');
+                setResetError(null);
+              }}
+              className="reset-back"
+            >
+              Back to sign in
+            </button>
+          </div>
+        )}
       </section>
 
       <footer className="footer">
         <span className="motto">真诚才是必杀技</span>
         <nav className="footer-links" aria-label="Footer links">
-          <a href="#" onClick={(e) => e.preventDefault()}>Privacy</a>
-          <a href="#" onClick={(e) => e.preventDefault()}>Terms</a>
+          <span className="footer-link disabled">Privacy</span>
+          <span className="footer-link disabled">Terms</span>
         </nav>
       </footer>
     </div>
@@ -233,13 +363,11 @@ export function LoginPage() {
 
   return (
     <PageTransition isActive={true} className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 flex items-center justify-center p-6 bg-[#E9EEE8]">
-        <div className="w-full max-w-[430px]">
-          <AuthForm
-            mode={mode}
-            onSwitchMode={() => setMode(mode === 'login' ? 'register' : 'login')}
-          />
-        </div>
+      <div className="w-full">
+        <AuthForm
+          mode={mode}
+          onSwitchMode={() => setMode(mode === 'login' ? 'register' : 'login')}
+        />
       </div>
     </PageTransition>
   );

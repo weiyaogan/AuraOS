@@ -85,6 +85,9 @@ export interface AuthProvider {
   signInWithGoogle(): Promise<GoogleSignInResult>;
   exchangeGoogleCode(code: string, state: string): Promise<GoogleSignInResult>;
   
+  // Guest mode
+  signInAsGuest(): Promise<AuthResult>;
+  
   // Session management
   refreshSession(): Promise<void>;
   isSessionValid(): boolean;
@@ -175,6 +178,12 @@ export class LocalOnlyAuthProvider implements AuthProvider {
   }
   async exchangeGoogleCode(_code: string, _state: string): Promise<GoogleSignInResult> {
     return { success: false, error: 'Google Sign-In not available in local-only mode', errorCode: 'local-only' };
+  }
+  async signInAsGuest(): Promise<AuthResult> {
+    this.state = AuthState.Authenticated;
+    this.user = null; // guest: authenticated but no user profile
+    this.notifyListeners();
+    return { success: true };
   }
 
   async refreshSession(): Promise<void> {

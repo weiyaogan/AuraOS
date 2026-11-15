@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, ReactNode, useRef } from 'react';
 import { onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { 
   AuthState, 
@@ -11,10 +11,12 @@ import {
   CloudDataProvider,
   createAuthProvider,
 } from '../services/authProvider';
+import type { AuthProvider } from '../services/authProvider';
 
 interface AuthContextType {
   authState: AuthState;
   user: UserProfile | null;
+  isGuest: boolean;
   cloudDataProvider: CloudDataProvider | null;
   isInitialized: boolean;
   initializationError: string | null;
@@ -22,6 +24,7 @@ interface AuthContextType {
   // Actions
   register: (data: RegistrationData) => Promise<AuthResult>;
   login: (data: LoginData) => Promise<AuthResult>;
+  signInAsGuest: () => Promise<AuthResult>;
   logout: () => Promise<void>;
   sendPasswordResetEmail: (data: PasswordResetData) => Promise<AuthResult>;
   signInWithGoogle: () => Promise<GoogleSignInResult>;
@@ -35,11 +38,14 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<AuthState>(AuthState.Initializing);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
   const [cloudDataProvider, setCloudDataProvider] = useState<CloudDataProvider | null>(null);
   const [isInitialized, setIsInitialized] = useState(false);
   const [initializationError, setInitializationError] = useState<string | null>(null);
   
-  const [authProvider, setAuthProvider] = useState<any | null>(null);
+  // Use a ref to hold the latest provider reference, avoiding stale closures
+  // in useCallback functions with empty dependency arrays.
+  const authProviderRef = useRef<AuthProvider | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -48,7 +54,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const provider = await createAuthProvider();
         if (!mounted) return;
-        setAuthProvider(provider);
+        
+        // Store provider in ref so callbacks always see the latest instance
+        authProviderRef.current = provider;
         
         await provider.initialize();
         
@@ -70,11 +78,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             
             if (code) {
               console.log('[AuthContext] Authorization code received from launch URL');
-              const result = await provider.exchangeGoogleCode(code, urlState);
-              if (result.success) {
+              const result = await authProviderRef.current?.exchangeGoogleCode(code, urlState);
+              if (result?.success) {
                 console.log('[AuthContext] Google Sign-In redirect successful');
-              } else if (result.errorCode !== 'no-redirect-result') {
-                console.error('[AuthContext] Google Sign-In redirect failed:', result.error);
+              } else if (result?.errorCode !== 'no-redirect-result') {
+                console.error('[AuthContext] Google Sign-In redirect failed:', result?.error);
               }
             } else if (error) {
               console.error('[AuthContext] OAuth error:', error);
@@ -100,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               
               if (code) {
                 console.log('[AuthContext] Authorization code received via deep-link');
-                provider.exchangeGoogleCode(code, urlState).then((result) => {
+                authProviderRef.current?.exchangeGoogleCode(code, urlState).then((result) => {
                   if (result.success) {
                     console.log('[AuthContext] Google Sign-In redirect successful');
                   } else {
@@ -120,19 +128,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         
         if (!mounted) return;
         
-        const unsubscribe = provider.onAuthStateChanged((state, currentUser) => {
+        const unsubscribe = authProviderRef.current?.onAuthStateChanged((state, currentUser) => {
           if (!mounted) return;
           setAuthState(state);
           setUser(currentUser);
+          setIsGuest(state === AuthState.Authenticated && currentUser === null);
         });
         
-        const provider2 = provider.getCloudDataProvider();
-        setCloudDataProvider(provider2);
+        const provider2 = authProviderRef.current?.getCloudDataProvider();
+        setCloudDataProvider(provider2 ?? null);
         
         setIsInitialized(true);
         
         return () => {
-          unsubscribe();
+          unsubscribe?.();
           unlisten();
         };
       } catch (error) {
@@ -150,55 +159,85 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const register = useCallback(async (data: RegistrationData) => {
-    if (!authProvider) return { success: false, error: 'Provider not initialized', errorCode: 'not-initialized' };
-    return authProvider.register(data);
+  const register = useCallback(async (data: RegistrationData): Promise<AuthResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.register(data);
   }, []);
 
-  const login = useCallback(async (data: LoginData) => {
-    if (!authProvider) return { success: false, error: 'Provider not initialized', errorCode: 'not-initialized' };
-    return authProvider.login(data);
+  const login = useCallback(async (data: LoginData): Promise<AuthResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.login(data);
   }, []);
 
-  const logout = useCallback(async () => {
-    if (!authProvider) return;
-    await authProvider.logout();
+  const signInAsGuest = useCallback(async (): Promise<AuthResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.signInAsGuest();
   }, []);
 
-  const sendPasswordResetEmail = useCallback(async (data: PasswordResetData) => {
-    if (!authProvider) return { success: false, error: 'Provider not initialized', errorCode: 'not-initialized' };
-    return authProvider.sendPasswordResetEmail(data);
+  const logout = useCallback(async (): Promise<void> => {
+    const provider = authProviderRef.current;
+    if (!provider) return;
+    await provider.logout();
   }, []);
 
-  const signInWithGoogle = useCallback(async () => {
-    if (!authProvider) return { success: false, error: 'Provider not initialized', errorCode: 'not-initialized' };
-    return authProvider.signInWithGoogle();
+  const sendPasswordResetEmail = useCallback(async (data: PasswordResetData): Promise<AuthResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.sendPasswordResetEmail(data);
   }, []);
 
-  const handleGoogleRedirect = useCallback(async (code: string, state: string) => {
-    if (!authProvider) return { success: false, error: 'Provider not initialized', errorCode: 'not-initialized' };
-    return authProvider.exchangeGoogleCode(code, state);
+  const signInWithGoogle = useCallback(async (): Promise<GoogleSignInResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.signInWithGoogle();
   }, []);
 
-  const updateProfile = useCallback(async (data: Partial<UserProfile>) => {
-    if (!authProvider) return { success: false, error: 'Provider not initialized', errorCode: 'not-initialized' };
-    return authProvider.updateProfile(data);
+  const handleGoogleRedirect = useCallback(async (code: string, state: string): Promise<GoogleSignInResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.exchangeGoogleCode(code, state);
   }, []);
 
-  const refreshSession = useCallback(async () => {
-    if (!authProvider) return;
-    await authProvider.refreshSession();
+  const updateProfile = useCallback(async (data: Partial<UserProfile>): Promise<AuthResult> => {
+    const provider = authProviderRef.current;
+    if (!provider) {
+      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+    }
+    return provider.updateProfile(data);
+  }, []);
+
+  const refreshSession = useCallback(async (): Promise<void> => {
+    const provider = authProviderRef.current;
+    if (!provider) return;
+    await provider.refreshSession();
   }, []);
 
   return (
     <AuthContext.Provider value={{
       authState,
       user,
+      isGuest,
       cloudDataProvider,
       isInitialized,
       initializationError,
       register,
       login,
+      signInAsGuest,
       logout,
       sendPasswordResetEmail,
       signInWithGoogle,
@@ -237,4 +276,14 @@ export function useIsAuthenticated(): boolean {
 export function useIsAuthInitialized(): boolean {
   const { isInitialized } = useAuth();
   return isInitialized;
+}
+
+export function useIsGuest(): boolean {
+  const { isGuest } = useAuth();
+  return isGuest;
+}
+
+export function useInitializationError(): string | null {
+  const { initializationError } = useAuth();
+  return initializationError;
 }

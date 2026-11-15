@@ -84,23 +84,8 @@ function AppContent() {
           );
         }}
       >
-        <div className="desktop flex items-center justify-center bg-[#f2f4ef]">
-          <div className="w-full max-w-md">
-            <div className="bg-white rounded-2xl shadow-xl p-8 border border-[#d7dfd6]">
-              <div className="text-center mb-8">
-                <div className="w-16 h-16 rounded-full bg-[#496957]/10 flex items-center justify-center mx-auto mb-4">
-                  <svg className="w-8 h-8 text-[#496957]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                  </svg>
-                </div>
-                <h1 className="text-2xl font-bold text-[#2e4037] mb-2">Welcome to AuraOS</h1>
-                <p className="text-[#7d8d82]">Sign in to sync workspaces and collaborate, or continue locally</p>
-              </div>
-              <LoginPage />
-            </div>
-          </div>
-        </div>
-        </ErrorBoundary>
+        <LoginPage />
+      </ErrorBoundary>
       );
     }
     
