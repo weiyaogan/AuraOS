@@ -3,6 +3,7 @@ import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { Tooltip } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
+import { UserAvatar } from '../components/UserAvatar';
 import {
   isWelcomeCompleted,
   resetWelcome
@@ -431,8 +432,9 @@ function GeneralSettings({ settings, onChange, setStatusMessage }: { settings: a
 }
 
 function AccountSettings({ user, logout, updateProfile }: { user: any; logout: () => Promise<void>; updateProfile: (data: Partial<any>) => Promise<any> }) {
-  const [displayName, setDisplayName] = useState(user.displayName || '');
-  const [email] = useState(user.email || '');
+  const isGuest = user?.isAnonymous ?? false;
+  const [displayName, setDisplayName] = useState(user?.displayName || (isGuest ? 'Guest' : ''));
+  const [email] = useState(user?.email || '');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -510,99 +512,109 @@ function AccountSettings({ user, logout, updateProfile }: { user: any; logout: (
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             maxLength={50}
-            className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+            disabled={isGuest}
+            className={`w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20 ${isGuest ? 'bg-[#f5f6f2] cursor-not-allowed' : ''}`}
           />
+          {isGuest && (
+            <p className="text-[11px] text-[#7d8d82] mt-1">Guest mode: display name cannot be changed</p>
+          )}
         </SettingItem>
         <SettingItem label="Save Changes" description="Save your profile changes">
           <button
             onClick={handleUpdateProfile}
-            disabled={isLoading}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={isLoading || isGuest}
+            className={`px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${isGuest ? 'bg-[#d7dfd6] cursor-not-allowed' : ''}`}
           >
-            {isLoading ? 'Saving...' : 'Save'}
+            {isLoading ? 'Saving...' : isGuest ? 'Not available in guest mode' : 'Save'}
           </button>
         </SettingItem>
         <SettingItem label="Email" description="Your account email address">
           <input
             type="email"
-            value={email}
+            value={email || (isGuest ? 'Guest (no email)' : '')}
             readOnly
-            className="w-full max-w-md px-3 py-1.5 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono"
+            className={`w-full max-w-md px-3 py-1.5 border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono ${isGuest ? 'bg-[#f5f6f2]' : 'bg-[#f5f6f2]'}`}
           />
         </SettingItem>
         <SettingItem label="Avatar" description="Your profile picture">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-full bg-[#496957]/10 flex items-center justify-center">
-              {user.photoURL ? (
-                <img src={user.photoURL} alt="" className="w-12 h-12 rounded-full" />
-              ) : (
-                <span className="text-xl font-medium text-[#496957]">
-                  {user.displayName?.charAt(0).toUpperCase() || user.email?.charAt(0).toUpperCase() || 'U'}
+            <UserAvatar
+              photoURL={user?.photoURL}
+              displayName={user?.displayName}
+              email={user?.email}
+              size="md"
+              alt={user?.displayName || 'User avatar'}
+            />
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-[#2e4037]">{user?.displayName || (isGuest ? 'Guest' : 'No name set')}</p>
+              <p className="text-[11px] text-[#7d8d82]">{user?.email || (isGuest ? 'Anonymous guest account' : 'No email')}</p>
+              {isGuest && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#496957]/10 text-[#496957] rounded-full text-[10px] font-medium">
+                  <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  Guest (Anonymous)
                 </span>
               )}
             </div>
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium text-[#2e4037]">{user.displayName || 'No name set'}</p>
-              <p className="text-[11px] text-[#7d8d82]">{user.email || 'No email'}</p>
-            </div>
           </div>
         </SettingItem>
       </SettingGroup>
 
-      <SettingGroup title="Password & Security">
-        <SettingItem label="Change Password" description="Update your account password">
-          <div className="space-y-3">
-            <div>
-              <label className="block text-sm font-medium text-[#2e4037] mb-1">Current Password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
-                placeholder="Enter current password"
-              />
+      {!isGuest && (
+        <SettingGroup title="Password & Security">
+          <SettingItem label="Change Password" description="Update your account password">
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-[#2e4037] mb-1">Current Password</label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                  placeholder="Enter current password"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-[#2e4037] mb-1">New Password</label>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                  placeholder="Enter new password (min 8 chars)"
+                  minLength={8}
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-[#2e4037] mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                  placeholder="Confirm new password"
+                />
+              </div>
+              <button
+                onClick={handleChangePassword}
+                disabled={isLoading}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isLoading ? 'Updating...' : 'Update Password'}
+              </button>
             </div>
-            <div>
-              <label className="block text-sm font-medium text-[#2e4037] mb-1">New Password</label>
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
-                placeholder="Enter new password (min 8 chars)"
-                minLength={8}
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-[#2e4037] mb-1">Confirm New Password</label>
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
-                placeholder="Confirm new password"
-              />
-            </div>
-            <button
-              onClick={handleChangePassword}
-              disabled={isLoading}
-              className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isLoading ? 'Updating...' : 'Update Password'}
-            </button>
-          </div>
-        </SettingItem>
-      </SettingGroup>
+          </SettingItem>
+        </SettingGroup>
+      )}
 
       <SettingGroup title="Account Actions" className="border-t border-[#d7dfd6] pt-4">
-        <SettingItem label="Sign Out" description="Sign out of your account (local data remains)">
+        <SettingItem label="Sign Out" description={isGuest ? 'End guest session (anonymous data will be preserved in Firebase)' : 'Sign out of your account (local data remains)'}>
           <button
             onClick={handleLogout}
             disabled={isLoading}
             className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors flex items-center gap-2"
           >
             <LogOut className="w-4 h-4" aria-hidden="true" />
-            Sign Out
+            {isGuest ? 'End Guest Session' : 'Sign Out'}
           </button>
         </SettingItem>
       </SettingGroup>

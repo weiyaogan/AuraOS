@@ -680,17 +680,6 @@ Try asking me "How are you?" or saying "open Firefox" to see it in action!`,
     ],
   },
   {
-    id: 'repeat_that',
-    patterns: [
-      /^can you repeat that\?$/, /^repeat that$/, /^say that again$/,
-      /^say that again please$/, /^repeat please$/, /^say again$/, /^say again\?$/,
-    ],
-    responses: [
-      "Sure! I don't have perfect recall of our exact exchange, but I can rephrase my last answer if that helps. What would you like me to repeat?",
-      "I don't have perfect recall of our exact exchange, but I can rephrase my last response! What would you like me to repeat?",
-    ],
-  },
-  {
     id: 'i_dont_understand',
     patterns: [
       /^i don\'t understand$/, /^i don\'t get it$/, /^i dont get it/,
@@ -732,8 +721,7 @@ Try asking me "How are you?" or saying "open Firefox" to see it in action!`,
   {
     id: 'internet_slang',
     patterns: [
-      /^lol$/, /^lol$/, /^lmao$/, /^lmao$/, /^rofl$/, /^rofl$/, /^haha$/, /^hahaha$/,
-      /^hehe$/, /^hehehe$/, /^haha$/, /^hahaha$/,
+      /^lol$/, /^lmao$/, /^rofl$/, /^haha$/, /^hahaha$/, /^hehe$/, /^hehehe$/,
     ],
     responses: [
       "😄 Glad that made you laugh!",
@@ -814,7 +802,7 @@ Try asking me "How are you?" or saying "open Firefox" to see it in action!`,
   {
     id: 'thx_response',
     patterns: [
-      /^thx$/, /^thnx$/, /^tx$/, /^thanks$/, /^thx$/, /^ty$/, /^tyvm$/,
+      /^thx$/, /^thnx$/, /^tx$/, /^thanks$/, /^ty$/, /^tyvm$/,
     ],
     responses: [
       "You're welcome! 😊",
@@ -825,22 +813,11 @@ Try asking me "How are you?" or saying "open Firefox" to see it in action!`,
   {
     id: 'pls_response',
     patterns: [
-      /^pls$/, /^plz$/, /^please$/, /^pls$/, /^plz$/,
+      /^pls$/, /^plz$/, /^please$/,
     ],
     responses: [
       "Sure! What can I do for you?",
       "Sure thing! What can I help with?",
-    ],
-  },
-  {
-    id: 'lol_response',
-    patterns: [
-      /^lol$/, /^lmao$/, /^rofl$/, /^haha$/, /^hahaha$/, /^hehe$/, /^hehehe$/,
-    ],
-    responses: [
-      "😄 Glad that made you laugh!",
-      "Haha! Glad that was funny.",
-      "Haha! 😄",
     ],
   },
   {

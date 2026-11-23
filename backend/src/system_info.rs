@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 #[cfg(not(target_os = "windows"))]
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use sysinfo::Disks;
+use sysinfo::Networks;
 use sysinfo::System;
-use thiserror::Error;
 
 #[cfg(target_os = "windows")]
 use std::ffi::OsString;
@@ -18,17 +21,9 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::Graphics::Gdi::*;
-#[cfg(target_os = "windows")]
 use windows::Win32::Storage::FileSystem::*;
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Com::*;
-#[cfg(target_os = "windows")]
 use windows::Win32::System::Registry::*;
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Variant::*;
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Wmi::*;
 
 // ============================================================================
 // Data Structures
@@ -54,7 +49,7 @@ impl Default for CollectionStatus {
 /// Field names use `#[serde(rename_all = "camelCase")]` so the JSON contract
 /// matches the TypeScript `SystemInformation` interface in the frontend.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct SystemInfo {
     pub cpu: CpuInfo,
     pub gpus: Vec<GpuInfo>,
@@ -62,10 +57,12 @@ pub struct SystemInfo {
     pub operating_system: OsInfo,
     pub storage: Vec<StorageInfo>,
     pub memory: MemoryInfo,
+    /// Network interface counters and measured transfer rates.
+    pub network: NetworkInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct CpuInfo {
     pub name: Option<String>,
     pub manufacturer: Option<String>,
@@ -73,12 +70,24 @@ pub struct CpuInfo {
     pub logical_processors: Option<u32>,
     pub max_clock_speed_mhz: Option<u64>,
     pub current_clock_speed_mhz: Option<u64>,
+    /// Status of the identity/static information above (unchanged semantics).
     pub status: CollectionStatus,
     pub error: Option<String>,
+    /// Global CPU utilization from sysinfo. `None` on the first sample or when
+    /// the platform cannot provide a usable measurement.
+    pub cpu_usage_percent: Option<f32>,
+    /// One entry per logical processor, in sysinfo's CPU order.
+    pub per_core_usage_percent: Vec<f32>,
+    /// Actual elapsed time between the last two CPU samples.
+    pub sample_interval_ms: Option<u64>,
+    /// Status of the utilization measurement specifically.
+    pub usage_status: CollectionStatus,
+    /// Diagnostic message when utilization is partial or unavailable.
+    pub usage_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GpuInfo {
     pub name: String,
     pub manufacturer: Option<String>,
@@ -90,6 +99,9 @@ pub struct GpuInfo {
     pub resolution: Option<String>,
     pub status: CollectionStatus,
     pub error: Option<String>,
+    /// Explanation for why utilization/temperature are not reported. No
+    /// surrogate or estimated values are ever substituted.
+    pub utilization_unavailable_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -103,14 +115,18 @@ pub struct DisplayInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct OsInfo {
     pub name: Option<String>,
     pub version: Option<String>,
+    /// Windows feature release (for example "23H2") when reported.
+    pub display_version: Option<String>,
     pub build: Option<String>,
     pub architecture: Option<String>,
     pub install_date: Option<String>,
     pub last_boot_time: Option<String>,
+    /// Seconds since boot, from sysinfo/OS uptime counters.
+    pub uptime_seconds: Option<u64>,
     pub kernel_version: Option<String>,
     pub hostname: Option<String>,
     pub status: CollectionStatus,
@@ -118,7 +134,7 @@ pub struct OsInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct StorageInfo {
     pub drive: String,
     pub volume_name: Option<String>,
@@ -126,17 +142,51 @@ pub struct StorageInfo {
     pub total_bytes: Option<u64>,
     pub used_bytes: Option<u64>,
     pub free_bytes: Option<u64>,
+    /// used_bytes / total_bytes, clamped to 0..=100.
+    pub used_percent: Option<f64>,
     pub status: CollectionStatus,
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct MemoryInfo {
     pub total_bytes: Option<u64>,
     pub available_bytes: Option<u64>,
     pub used_bytes: Option<u64>,
     pub usage_percent: Option<f64>,
+    pub status: CollectionStatus,
+    pub error: Option<String>,
+}
+
+/// Per-interface network counters. Totals are cumulative since boot as
+/// reported by sysinfo; rates are derived from our own process-global samples.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+    pub received_bytes_per_sec: Option<f64>,
+    pub sent_bytes_per_sec: Option<f64>,
+    pub status: CollectionStatus,
+}
+
+/// Snapshot of network interfaces and measured throughput.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkInfo {
+    pub interfaces: Vec<NetworkInterfaceInfo>,
+    /// Sum of positive per-interface receive deltas (loopback excluded).
+    pub received_bytes_per_sec: Option<f64>,
+    /// Sum of positive per-interface send deltas (loopback excluded).
+    pub sent_bytes_per_sec: Option<f64>,
+    /// Busiest non-loopback interface, inferred from real counters.
+    pub active_interface: Option<String>,
+    /// Elapsed time between the last two network samples.
+    pub sample_interval_ms: Option<u64>,
+    pub status: CollectionStatus,
+    pub error: Option<String>,
 }
 
 // ============================================================================
@@ -161,12 +211,13 @@ pub fn collect_system_info() -> SystemInfo {
             operating_system: OsInfo::default(),
             storage: Vec::new(),
             memory: MemoryInfo::default(),
+            network: NetworkInfo::default(),
         }
     }
 }
 
 // ============================================================================
-// Helper: percentage
+// Helpers: pure calculations and process-global samplers
 // ============================================================================
 
 /// Percentage of `used` bytes relative to `total` bytes.
@@ -175,6 +226,364 @@ fn usage_percent(used: u64, total: u64) -> Option<f64> {
         return None;
     }
     Some((used as f64 / total as f64) * 100.0)
+}
+
+/// Usage percentage clamped into the 0..=100 range.
+fn clamp_usage_percent(used: u64, total: u64) -> Option<f64> {
+    usage_percent(used, total).map(|percent| percent.clamp(0.0, 100.0))
+}
+
+/// Keeps storage fields internally consistent: used + free == total, with a
+/// clamped percentage. Counter anomalies never produce negative byte values.
+fn storage_measurements(total: u64, available: u64) -> (u64, u64, Option<f64>) {
+    if available > total {
+        (0, total, clamp_usage_percent(0, total))
+    } else {
+        let used = total - available;
+        (used, available, clamp_usage_percent(used, total))
+    }
+}
+
+/// Builds memory information without coercing unknown values to zero.
+/// `total == 0` means the OS did not report a usable total.
+fn build_memory_info(total_raw: u64, available_raw: u64) -> MemoryInfo {
+    if total_raw == 0 {
+        return MemoryInfo {
+            status: CollectionStatus::Unavailable,
+            error: Some("Memory totals were not reported by the operating system.".to_string()),
+            ..Default::default()
+        };
+    }
+
+    if available_raw > total_raw {
+        return MemoryInfo {
+            total_bytes: Some(total_raw),
+            available_bytes: Some(total_raw),
+            used_bytes: Some(0),
+            usage_percent: Some(0.0),
+            status: CollectionStatus::Partial,
+            error: Some("Available memory exceeded total memory; values were clamped.".to_string()),
+        };
+    }
+
+    let used = total_raw - available_raw;
+    MemoryInfo {
+        total_bytes: Some(total_raw),
+        available_bytes: Some(available_raw),
+        used_bytes: Some(used),
+        usage_percent: clamp_usage_percent(used, total_raw),
+        status: CollectionStatus::Available,
+        error: None,
+    }
+}
+
+/// Rejects non-finite or out-of-range CPU readings instead of displaying them.
+fn sanitize_cpu_usage(value: f32) -> Option<f32> {
+    if !value.is_finite() {
+        return None;
+    }
+    Some(value.clamp(0.0, 100.0))
+}
+
+/// System uptime in seconds, or `None` when the platform returns no counter.
+fn uptime_seconds() -> Option<u64> {
+    let seconds = System::uptime();
+    (seconds > 0).then_some(seconds)
+}
+
+#[cfg(target_os = "windows")]
+const GPU_UTILIZATION_REASON_WINDOWS: &str =
+    "GPU utilization and temperature are not exposed by the DXGI adapter collector; no estimate is provided.";
+
+#[cfg(target_os = "linux")]
+const GPU_UTILIZATION_REASON_LINUX: &str =
+    "lspci reports device identity only; no GPU utilization or temperature telemetry is collected.";
+
+struct CpuSampleState {
+    system: System,
+    last_sample: Option<Instant>,
+    sample_interval_ms: Option<u64>,
+}
+
+static CPU_SAMPLE_STATE: OnceLock<Mutex<CpuSampleState>> = OnceLock::new();
+
+/// Reads CPU utilization from a persistent sysinfo instance. The first call
+/// only establishes a baseline, so it reports `None` and a partial status.
+fn sample_cpu_usage() -> (
+    Option<f32>,
+    Vec<f32>,
+    Option<u64>,
+    CollectionStatus,
+    Option<String>,
+) {
+    let state = CPU_SAMPLE_STATE.get_or_init(|| {
+        Mutex::new(CpuSampleState {
+            system: System::new(),
+            last_sample: None,
+            sample_interval_ms: None,
+        })
+    });
+    let mut guard = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    // sysinfo computes usage from the difference between two refreshes.
+    guard.system.refresh_cpu_usage();
+
+    let now = Instant::now();
+    let elapsed = guard
+        .last_sample
+        .map(|previous| now.saturating_duration_since(previous));
+    guard.last_sample = Some(now);
+    guard.sample_interval_ms = elapsed.map(|duration| duration.as_millis() as u64);
+
+    let Some(duration) = elapsed else {
+        return (
+            None,
+            Vec::new(),
+            None,
+            CollectionStatus::Partial,
+            Some(
+                "CPU utilization baseline is being collected; usage appears after the next sample."
+                    .to_string(),
+            ),
+        );
+    };
+
+    // sysinfo documents a minimum interval between CPU refreshes. A shorter
+    // interval would return a stale or unreliable value.
+    if duration < sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
+        return (
+            None,
+            Vec::new(),
+            guard.sample_interval_ms,
+            CollectionStatus::Partial,
+            Some(
+                "CPU sample interval was too short for a reliable utilization reading.".to_string(),
+            ),
+        );
+    }
+
+    let global = sanitize_cpu_usage(guard.system.global_cpu_info().cpu_usage());
+    let raw_per_core: Vec<f32> = guard
+        .system
+        .cpus()
+        .iter()
+        .map(|cpu| cpu.cpu_usage())
+        .collect();
+    let per_core: Vec<f32> = raw_per_core
+        .iter()
+        .copied()
+        .filter_map(sanitize_cpu_usage)
+        .collect();
+    let all_cores_valid = per_core.len() == raw_per_core.len();
+
+    if global.is_none() || !all_cores_valid {
+        return (
+            global,
+            per_core,
+            guard.sample_interval_ms,
+            CollectionStatus::Partial,
+            Some("One or more CPU utilization readings were invalid and omitted.".to_string()),
+        );
+    }
+
+    (
+        global,
+        per_core,
+        guard.sample_interval_ms,
+        CollectionStatus::Available,
+        None,
+    )
+}
+
+fn apply_cpu_sample(cpu: &mut CpuInfo) {
+    let (usage, per_core, interval_ms, status, error) = sample_cpu_usage();
+    cpu.cpu_usage_percent = usage;
+    cpu.per_core_usage_percent = per_core;
+    cpu.sample_interval_ms = interval_ms;
+    cpu.usage_status = status;
+    cpu.usage_error = error;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InterfaceTotals {
+    received: u64,
+    sent: u64,
+}
+
+#[derive(Clone, Debug)]
+struct NetworkSample {
+    at: Instant,
+    totals: HashMap<String, InterfaceTotals>,
+}
+
+static NETWORK_SAMPLE_STATE: OnceLock<Mutex<Option<NetworkSample>>> = OnceLock::new();
+
+/// Bytes per second from two cumulative counter readings. `None` when there is
+/// no previous reading, no elapsed time, or the counter appears to have reset.
+fn byte_rate(current: u64, previous: u64, elapsed_ms: u128) -> Option<f64> {
+    if elapsed_ms == 0 || current < previous {
+        return None;
+    }
+    Some((current - previous) as f64 / (elapsed_ms as f64 / 1000.0))
+}
+
+fn is_loopback_interface(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    lowered == "lo" || lowered.starts_with("loopback") || lowered.starts_with("lo0")
+}
+
+fn interface_rates(
+    current: InterfaceTotals,
+    previous: Option<InterfaceTotals>,
+    elapsed_ms: u128,
+) -> (Option<f64>, Option<f64>) {
+    match previous {
+        Some(previous) => (
+            byte_rate(current.received, previous.received, elapsed_ms),
+            byte_rate(current.sent, previous.sent, elapsed_ms),
+        ),
+        None => (None, None),
+    }
+}
+
+/// Builds a network snapshot from real counters. `previous` supplies the
+/// baseline; no synthesized or cached rates are used when it is missing.
+fn network_snapshot(
+    current: &HashMap<String, InterfaceTotals>,
+    previous: Option<&NetworkSample>,
+    now: Instant,
+) -> NetworkInfo {
+    if current.is_empty() {
+        return NetworkInfo {
+            status: CollectionStatus::Unavailable,
+            error: Some("No network interfaces were reported by the operating system.".to_string()),
+            ..Default::default()
+        };
+    }
+
+    let elapsed_ms = previous.map(|sample| now.saturating_duration_since(sample.at).as_millis());
+    let elapsed_value = elapsed_ms.unwrap_or(0);
+    let has_baseline = previous.is_some();
+
+    let mut interfaces = Vec::with_capacity(current.len());
+    let mut received_total = 0.0f64;
+    let mut sent_total = 0.0f64;
+    let mut have_aggregate = false;
+    let mut active: Option<(String, f64, u64)> = None;
+
+    for (name, totals) in current {
+        let previous_totals = previous.and_then(|sample| sample.totals.get(name).copied());
+        let (received_rate, sent_rate) = interface_rates(*totals, previous_totals, elapsed_value);
+        let counter_reset = previous_totals.map_or(false, |prior| {
+            totals.received < prior.received || totals.sent < prior.sent
+        });
+        let status = if !has_baseline || elapsed_value == 0 || counter_reset {
+            CollectionStatus::Partial
+        } else {
+            CollectionStatus::Available
+        };
+
+        interfaces.push(NetworkInterfaceInfo {
+            name: name.clone(),
+            received_bytes: totals.received,
+            sent_bytes: totals.sent,
+            received_bytes_per_sec: received_rate,
+            sent_bytes_per_sec: sent_rate,
+            status,
+        });
+
+        if !is_loopback_interface(name) {
+            if let Some(rate) = received_rate {
+                received_total += rate.max(0.0);
+                have_aggregate = true;
+            }
+            if let Some(rate) = sent_rate {
+                sent_total += rate.max(0.0);
+                have_aggregate = true;
+            }
+
+            // "Active" is inferred from real counters: highest current rate,
+            // falling back to highest cumulative traffic if rates are pending.
+            let traffic = totals.received.saturating_add(totals.sent);
+            let score = received_rate.unwrap_or(0.0) + sent_rate.unwrap_or(0.0);
+            let is_better = match &active {
+                None => true,
+                Some((_, best_score, best_traffic)) => {
+                    score > *best_score || (score == *best_score && traffic > *best_traffic)
+                }
+            };
+            if is_better && traffic > 0 {
+                active = Some((name.clone(), score, traffic));
+            }
+        }
+    }
+
+    interfaces.sort_by(|left, right| left.name.cmp(&right.name));
+
+    let (status, error) = if !has_baseline {
+        (
+            CollectionStatus::Partial,
+            Some("Collecting network baseline; rates appear after the next sample.".to_string()),
+        )
+    } else if elapsed_value == 0 {
+        (
+            CollectionStatus::Partial,
+            Some("Network samples were taken in the same millisecond; rates withheld.".to_string()),
+        )
+    } else {
+        (CollectionStatus::Available, None)
+    };
+
+    NetworkInfo {
+        interfaces,
+        received_bytes_per_sec: if have_aggregate {
+            Some(received_total)
+        } else {
+            None
+        },
+        sent_bytes_per_sec: if have_aggregate {
+            Some(sent_total)
+        } else {
+            None
+        },
+        active_interface: active.map(|(name, _, _)| name),
+        sample_interval_ms: elapsed_ms.map(|value| value as u64),
+        status,
+        error,
+    }
+}
+
+/// Collects network counters and stores the previous sample process-wide so
+/// rates remain correct even though each call creates a fresh `Networks`.
+fn collect_network_snapshot() -> NetworkInfo {
+    let networks = Networks::new_with_refreshed_list();
+    let current: HashMap<String, InterfaceTotals> = networks
+        .list()
+        .iter()
+        .map(|(name, data)| {
+            (
+                name.clone(),
+                InterfaceTotals {
+                    received: data.total_received(),
+                    sent: data.total_transmitted(),
+                },
+            )
+        })
+        .collect();
+
+    let state = NETWORK_SAMPLE_STATE.get_or_init(|| Mutex::new(None));
+    let mut guard = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    let snapshot = network_snapshot(&current, guard.as_ref(), now);
+    *guard = Some(NetworkSample {
+        at: now,
+        totals: current,
+    });
+    snapshot
 }
 
 // ============================================================================
@@ -192,8 +601,6 @@ fn collect_system_info_linux() -> SystemInfo {
     let logical_cores = cpus.len() as u32;
     let total_memory = system.total_memory();
     let available_memory = system.available_memory();
-    let used_memory = system.used_memory();
-    let memory_usage_percent = usage_percent(used_memory, total_memory);
 
     // ---- CPU ----
     let (vendor_id, model_name) = parse_proc_cpuinfo();
@@ -202,7 +609,7 @@ fn collect_system_info_linux() -> SystemInfo {
     let model = model_name.or_else(|| Some(global_cpu.brand().to_string()));
     let cpu_name_set = model.as_ref().map_or(false, |m| !m.is_empty());
 
-    let cpu = CpuInfo {
+    let mut cpu = CpuInfo {
         name: model,
         manufacturer,
         physical_cores: physical_cores.map(|c| c as u32),
@@ -215,7 +622,9 @@ fn collect_system_info_linux() -> SystemInfo {
             CollectionStatus::Unavailable
         },
         error: None,
+        ..Default::default()
     };
+    apply_cpu_sample(&mut cpu);
 
     // ---- GPU ----
     let gpus = collect_linux_gpus();
@@ -230,12 +639,10 @@ fn collect_system_info_linux() -> SystemInfo {
     let storage = collect_linux_storage();
 
     // ---- Memory ----
-    let memory = MemoryInfo {
-        total_bytes: Some(total_memory),
-        available_bytes: Some(available_memory),
-        used_bytes: Some(used_memory),
-        usage_percent: Some(memory_usage_percent.unwrap_or_default()),
-    };
+    let memory = build_memory_info(total_memory, available_memory);
+
+    // ---- Network ----
+    let network = collect_network_snapshot();
 
     SystemInfo {
         cpu,
@@ -244,6 +651,7 @@ fn collect_system_info_linux() -> SystemInfo {
         operating_system,
         storage,
         memory,
+        network,
     }
 }
 
@@ -361,6 +769,7 @@ fn parse_lspci_line(line: &str) -> Option<GpuInfo> {
             resolution: None,
             status: CollectionStatus::Available,
             error: None,
+            utilization_unavailable_reason: Some(GPU_UTILIZATION_REASON_LINUX.to_string()),
         })
     } else if parts.len() == 1 {
         let mut name = parts[0].to_string();
@@ -386,6 +795,7 @@ fn parse_lspci_line(line: &str) -> Option<GpuInfo> {
             resolution: None,
             status: CollectionStatus::Available,
             error: None,
+            utilization_unavailable_reason: Some(GPU_UTILIZATION_REASON_LINUX.to_string()),
         })
     } else {
         None
@@ -535,10 +945,12 @@ fn collect_linux_os(_system: &mut System) -> OsInfo {
     OsInfo {
         name: Some(clean_name),
         version: Some(clean_version),
+        display_version: None,
         build: None,
         architecture: System::cpu_arch(),
         install_date: None,
         last_boot_time: None,
+        uptime_seconds: uptime_seconds(),
         kernel_version: System::kernel_version(),
         hostname: System::host_name(),
         status: CollectionStatus::Available,
@@ -586,17 +998,19 @@ fn collect_linux_storage() -> Vec<StorageInfo> {
             }
             let total_bytes = disk.total_space();
             let available_bytes = disk.available_space();
-            let used_bytes = total_bytes.saturating_sub(available_bytes);
             if total_bytes == 0 {
                 continue;
             }
+            let (used_bytes, free_bytes, used_percent) =
+                storage_measurements(total_bytes, available_bytes);
             result.push(StorageInfo {
                 drive: name,
                 volume_name: None,
                 file_system: Some(disk.file_system().to_string_lossy().to_string()),
                 total_bytes: Some(total_bytes),
                 used_bytes: Some(used_bytes),
-                free_bytes: Some(available_bytes),
+                free_bytes: Some(free_bytes),
+                used_percent,
                 status: CollectionStatus::Available,
                 error: None,
             });
@@ -669,8 +1083,8 @@ fn parse_lsblk_json_for_storage(
 
                     if let Some(mount) = &part_mountpoint {
                         if let Some((avail, used)) = get_disk_usage(mount) {
-                            total_part_available += avail;
-                            total_part_size = total_part_size.max(used + avail);
+                            total_part_available = total_part_available.saturating_add(avail);
+                            total_part_size = total_part_size.max(used.saturating_add(avail));
                             has_partition_data = true;
                         }
                     }
@@ -678,20 +1092,21 @@ fn parse_lsblk_json_for_storage(
             }
         }
 
-        let (used_bytes, free_bytes) = if has_partition_data {
-            let used = total_part_size.saturating_sub(total_part_available);
-            (Some(used), Some(total_part_available))
+        let (reported_total, used_bytes, free_bytes, used_percent) = if has_partition_data {
+            let (used, free, percent) = storage_measurements(total_part_size, total_part_available);
+            (total_part_size, Some(used), Some(free), percent)
         } else {
-            (None, None)
+            (total_bytes, None, None, None)
         };
 
         disks.push(StorageInfo {
             drive: format!("/dev/{}", name),
             volume_name: model,
             file_system,
-            total_bytes: Some(total_bytes),
+            total_bytes: Some(reported_total),
             used_bytes,
             free_bytes,
+            used_percent,
             status: CollectionStatus::Available,
             error: None,
         });
@@ -764,12 +1179,14 @@ fn collect_system_info_windows() -> SystemInfo {
     let mut system = System::new();
     system.refresh_all();
 
-    let cpu = collect_windows_cpu(&mut system);
+    let mut cpu = collect_windows_cpu(&mut system);
+    apply_cpu_sample(&mut cpu);
     let gpus = collect_windows_gpus(&mut system);
     let displays = collect_windows_displays();
     let operating_system = collect_windows_os(&mut system);
     let storage = collect_windows_storage(&mut system);
     let memory = collect_windows_memory(&mut system);
+    let network = collect_network_snapshot();
 
     SystemInfo {
         cpu,
@@ -778,20 +1195,14 @@ fn collect_system_info_windows() -> SystemInfo {
         operating_system,
         storage,
         memory,
+        network,
     }
 }
 
 /// Memory info from sysinfo (same on all platforms).
 #[cfg(target_os = "windows")]
 fn collect_windows_memory(system: &mut System) -> MemoryInfo {
-    MemoryInfo {
-        total_bytes: Some(system.total_memory()),
-        available_bytes: Some(system.available_memory()),
-        used_bytes: Some(system.used_memory()),
-        usage_percent: Some(
-            usage_percent(system.used_memory(), system.total_memory()).unwrap_or_default(),
-        ),
-    }
+    build_memory_info(system.total_memory(), system.available_memory())
 }
 
 // ----- CPU -----
@@ -831,6 +1242,7 @@ fn collect_windows_cpu(system: &mut System) -> CpuInfo {
         } else {
             None
         },
+        ..Default::default()
     }
 }
 
@@ -1010,6 +1422,9 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                                         resolution,
                                         status: CollectionStatus::Available,
                                         error: None,
+                                        utilization_unavailable_reason: Some(
+                                            GPU_UTILIZATION_REASON_WINDOWS.to_string(),
+                                        ),
                                     });
                                 }
                                 Err(_) => continue,
@@ -1022,6 +1437,9 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
                 if adapters.is_empty() {
                     vec![GpuInfo {
                         name: "No GPU detected".to_string(),
+                        utilization_unavailable_reason: Some(
+                            "No GPU adapter was reported; utilization is unavailable.".to_string(),
+                        ),
                         ..Default::default()
                     }]
                 } else {
@@ -1030,6 +1448,9 @@ fn collect_windows_gpus(_system: &mut System) -> Vec<GpuInfo> {
             }
             Err(_) => vec![GpuInfo {
                 name: "No GPU detected".to_string(),
+                utilization_unavailable_reason: Some(
+                    "DXGI adapter enumeration failed; utilization is unavailable.".to_string(),
+                ),
                 ..Default::default()
             }],
         }
@@ -1346,6 +1767,7 @@ fn collect_windows_os(_system: &mut System) -> OsInfo {
 
     // Get additional info from registry and WMI
     let build = get_windows_build_number();
+    let display_version = read_current_version_reg_sz("DisplayVersion");
     let install_date = get_windows_install_date();
     let last_boot_time = get_windows_last_boot_time();
 
@@ -1354,10 +1776,12 @@ fn collect_windows_os(_system: &mut System) -> OsInfo {
     OsInfo {
         name: name.or_else(|| System::name()),
         version: version.or_else(|| System::os_version()),
+        display_version,
         build,
         architecture,
         install_date,
         last_boot_time,
+        uptime_seconds: uptime_seconds(),
         kernel_version,
         hostname,
         status: if has_name {
@@ -1416,6 +1840,55 @@ fn get_windows_build_number() -> Option<String> {
                 if !build.is_empty() {
                     return Some(build.to_string());
                 }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn read_current_version_reg_sz(value_name: &str) -> Option<String> {
+    unsafe {
+        let sub_key = OsString::from("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
+
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sub_key.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+
+        let name_wide = OsString::from(value_name)
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>();
+        let mut value_type = REG_SZ;
+        let mut value_data = [0u16; 128];
+        let mut value_size = (value_data.len() * 2) as u32;
+        let result = RegQueryValueExW(
+            hkey,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            Some(&mut value_type),
+            Some(value_data.as_mut_ptr() as *mut u8),
+            Some(&mut value_size),
+        );
+        let _ = RegCloseKey(hkey);
+
+        if result == ERROR_SUCCESS && value_size > 0 {
+            let len = (value_size / 2) as usize;
+            let value = String::from_utf16_lossy(&value_data[..len.min(value_data.len())]);
+            let value = value.trim_end_matches('\0');
+            if !value.is_empty() {
+                return Some(value.to_string());
             }
         }
     }
@@ -1504,7 +1977,7 @@ fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
         }
 
         let available = disk.available_space();
-        let used = total.saturating_sub(available);
+        let (used, free, used_percent) = storage_measurements(total, available);
 
         let drive_name = disk
             .name()
@@ -1526,7 +1999,8 @@ fn collect_windows_storage(_system: &mut System) -> Vec<StorageInfo> {
             file_system: Some(disk.file_system().to_string_lossy().to_string()),
             total_bytes: Some(total),
             used_bytes: Some(used),
-            free_bytes: Some(available),
+            free_bytes: Some(free),
+            used_percent,
             status: CollectionStatus::Available,
             error: None,
         });
@@ -1592,6 +2066,7 @@ fn get_volume_name(drive_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn test_usage_percent() {
@@ -1730,6 +2205,7 @@ mod tests {
                 current_clock_speed_mhz: Some(3200),
                 status: CollectionStatus::Available,
                 error: None,
+                ..Default::default()
             },
             gpus: vec![GpuInfo {
                 name: "NVIDIA RTX 3080".to_string(),
@@ -1742,6 +2218,7 @@ mod tests {
                 resolution: Some("3840x2160".to_string()),
                 status: CollectionStatus::Available,
                 error: None,
+                ..Default::default()
             }],
             displays: vec![DisplayInfo {
                 name: Some("Monitor 1".to_string()),
@@ -1761,6 +2238,7 @@ mod tests {
                 hostname: Some("DESKTOP-ABC123".to_string()),
                 status: CollectionStatus::Available,
                 error: None,
+                ..Default::default()
             },
             storage: vec![StorageInfo {
                 drive: "C:".to_string(),
@@ -1769,6 +2247,7 @@ mod tests {
                 total_bytes: Some(500_107_862_016),
                 used_bytes: Some(200_000_000_000),
                 free_bytes: Some(300_107_862_016),
+                used_percent: Some(39.99),
                 status: CollectionStatus::Available,
                 error: None,
             }],
@@ -1777,6 +2256,24 @@ mod tests {
                 available_bytes: Some(8_000_000_000),
                 used_bytes: Some(9_000_000_000),
                 usage_percent: Some(52.4),
+                status: CollectionStatus::Available,
+                error: None,
+            },
+            network: NetworkInfo {
+                interfaces: vec![NetworkInterfaceInfo {
+                    name: "Ethernet".to_string(),
+                    received_bytes: 1_000,
+                    sent_bytes: 500,
+                    received_bytes_per_sec: Some(100.0),
+                    sent_bytes_per_sec: Some(50.0),
+                    status: CollectionStatus::Available,
+                }],
+                received_bytes_per_sec: Some(100.0),
+                sent_bytes_per_sec: Some(50.0),
+                active_interface: Some("Ethernet".to_string()),
+                sample_interval_ms: Some(1000),
+                status: CollectionStatus::Available,
+                error: None,
             },
         };
 
@@ -1812,6 +2309,12 @@ mod tests {
             deserialized.memory.total_bytes,
             system_info.memory.total_bytes
         );
+        assert_eq!(deserialized.network.interfaces.len(), 1);
+        assert_eq!(
+            deserialized.network.active_interface.as_deref(),
+            Some("Ethernet")
+        );
+        assert_eq!(deserialized.network.received_bytes_per_sec, Some(100.0));
     }
 
     #[test]
@@ -1968,6 +2471,7 @@ mod tests {
             resolution: Some("3840x2160".to_string()),
             status: CollectionStatus::Available,
             error: None,
+            utilization_unavailable_reason: Some("test reason".to_string()),
         };
 
         let json = serde_json::to_string(&gpu).unwrap();
@@ -1989,5 +2493,209 @@ mod tests {
         assert_eq!(deserialized.resolution, gpu.resolution);
         assert_eq!(deserialized.status, gpu.status);
         assert_eq!(deserialized.error, gpu.error);
+        assert_eq!(
+            deserialized.utilization_unavailable_reason,
+            gpu.utilization_unavailable_reason
+        );
+    }
+
+    // ---- New telemetry helpers ----
+
+    #[test]
+    fn test_clamp_usage_percent() {
+        assert_eq!(clamp_usage_percent(250, 100), Some(100.0));
+        assert_eq!(clamp_usage_percent(50, 100), Some(50.0));
+        assert_eq!(clamp_usage_percent(100, 0), None);
+    }
+
+    #[test]
+    fn test_storage_measurements_are_consistent_and_clamped() {
+        let (used, free, percent) = storage_measurements(1_000, 250);
+        assert_eq!(used, 750);
+        assert_eq!(free, 250);
+        assert_eq!(percent, Some(75.0));
+        assert_eq!(used + free, 1_000);
+
+        let (used, free, percent) = storage_measurements(1_000, 1_500);
+        assert_eq!(used, 0);
+        assert_eq!(free, 1_000);
+        assert_eq!(percent, Some(0.0));
+        assert_eq!(used + free, 1_000);
+    }
+
+    #[test]
+    fn test_memory_used_is_total_minus_available() {
+        let memory = build_memory_info(16_000, 6_000);
+        assert_eq!(memory.total_bytes, Some(16_000));
+        assert_eq!(memory.available_bytes, Some(6_000));
+        assert_eq!(memory.used_bytes, Some(10_000));
+        assert_eq!(memory.usage_percent, Some(62.5));
+        assert_eq!(memory.status, CollectionStatus::Available);
+        assert!(memory.error.is_none());
+    }
+
+    #[test]
+    fn test_memory_unknown_total_stays_none() {
+        let memory = build_memory_info(0, 0);
+        assert!(memory.total_bytes.is_none());
+        assert!(memory.available_bytes.is_none());
+        assert!(memory.used_bytes.is_none());
+        assert!(memory.usage_percent.is_none());
+        assert_eq!(memory.status, CollectionStatus::Unavailable);
+        assert!(memory.error.is_some());
+    }
+
+    #[test]
+    fn test_memory_inconsistent_counters_are_clamped() {
+        let memory = build_memory_info(1_000, 1_200);
+        assert_eq!(memory.total_bytes, Some(1_000));
+        assert_eq!(memory.used_bytes, Some(0));
+        assert_eq!(memory.usage_percent, Some(0.0));
+        assert_eq!(memory.status, CollectionStatus::Partial);
+        assert!(memory.error.is_some());
+    }
+
+    #[test]
+    fn test_sanitize_cpu_usage() {
+        assert_eq!(sanitize_cpu_usage(12.5), Some(12.5));
+        assert_eq!(sanitize_cpu_usage(-1.0), Some(0.0));
+        assert_eq!(sanitize_cpu_usage(250.0), Some(100.0));
+        assert_eq!(sanitize_cpu_usage(f32::NAN), None);
+        assert_eq!(sanitize_cpu_usage(f32::INFINITY), None);
+    }
+
+    #[test]
+    fn test_byte_rate_rejects_zero_elapsed_and_counter_reset() {
+        assert_eq!(byte_rate(1_000, 0, 0), None);
+        assert_eq!(byte_rate(500, 1_000, 1_000), None);
+    }
+
+    #[test]
+    fn test_byte_rate_from_delta() {
+        // 2 KiB over 2 seconds = 1 KiB/s.
+        assert_eq!(byte_rate(4_096, 2_048, 2_000), Some(1_024.0));
+    }
+
+    #[test]
+    fn test_first_network_sample_has_no_rates() {
+        let now = Instant::now();
+        let mut current = HashMap::new();
+        current.insert(
+            "Ethernet".to_string(),
+            InterfaceTotals {
+                received: 10_000,
+                sent: 5_000,
+            },
+        );
+
+        let snapshot = network_snapshot(&current, None, now);
+        assert_eq!(snapshot.status, CollectionStatus::Partial);
+        assert!(snapshot.error.is_some());
+        assert!(snapshot.received_bytes_per_sec.is_none());
+        assert!(snapshot.sent_bytes_per_sec.is_none());
+        assert!(snapshot.sample_interval_ms.is_none());
+        assert_eq!(snapshot.interfaces.len(), 1);
+        assert_eq!(snapshot.interfaces[0].received_bytes, 10_000);
+        assert!(snapshot.interfaces[0].received_bytes_per_sec.is_none());
+        assert_eq!(snapshot.interfaces[0].status, CollectionStatus::Partial);
+    }
+
+    #[test]
+    fn test_network_rates_from_two_samples() {
+        let start = Instant::now();
+        let mut previous_totals = HashMap::new();
+        previous_totals.insert(
+            "Ethernet".to_string(),
+            InterfaceTotals {
+                received: 10_000,
+                sent: 5_000,
+            },
+        );
+        previous_totals.insert(
+            "lo".to_string(),
+            InterfaceTotals {
+                received: 500_000,
+                sent: 500_000,
+            },
+        );
+        let previous = NetworkSample {
+            at: start,
+            totals: previous_totals,
+        };
+
+        let mut current = HashMap::new();
+        current.insert(
+            "Ethernet".to_string(),
+            InterfaceTotals {
+                received: 12_000,
+                sent: 6_000,
+            },
+        );
+        current.insert(
+            "lo".to_string(),
+            InterfaceTotals {
+                received: 900_000,
+                sent: 900_000,
+            },
+        );
+
+        let snapshot = network_snapshot(&current, Some(&previous), start + Duration::from_secs(1));
+        assert_eq!(snapshot.status, CollectionStatus::Available);
+        assert!(snapshot.error.is_none());
+        assert_eq!(snapshot.sample_interval_ms, Some(1_000));
+        assert_eq!(snapshot.received_bytes_per_sec, Some(2_000.0));
+        assert_eq!(snapshot.sent_bytes_per_sec, Some(1_000.0));
+        assert_eq!(snapshot.active_interface.as_deref(), Some("Ethernet"));
+
+        let ethernet = snapshot
+            .interfaces
+            .iter()
+            .find(|interface| interface.name == "Ethernet")
+            .unwrap();
+        assert_eq!(ethernet.received_bytes_per_sec, Some(2_000.0));
+        assert_eq!(ethernet.sent_bytes_per_sec, Some(1_000.0));
+        assert_eq!(ethernet.status, CollectionStatus::Available);
+    }
+
+    #[test]
+    fn test_network_missing_state() {
+        let snapshot = network_snapshot(&HashMap::new(), None, Instant::now());
+        assert_eq!(snapshot.status, CollectionStatus::Unavailable);
+        assert!(snapshot.error.is_some());
+        assert!(snapshot.interfaces.is_empty());
+        assert!(snapshot.received_bytes_per_sec.is_none());
+        assert!(snapshot.sent_bytes_per_sec.is_none());
+        assert!(snapshot.active_interface.is_none());
+    }
+
+    #[test]
+    fn test_gpu_unavailable_state_has_no_fabricated_utilization() {
+        let gpu = GpuInfo {
+            name: "Adapter".to_string(),
+            status: CollectionStatus::Unavailable,
+            utilization_unavailable_reason: Some("telemetry API unavailable".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(gpu.status, CollectionStatus::Unavailable);
+        assert!(gpu.utilization_unavailable_reason.is_some());
+        // The contract has no utilization/temperature number to fake.
+        let json = serde_json::to_string(&gpu).unwrap();
+        assert!(!json.contains("utilizationPercent"));
+        assert!(!json.contains("temperature"));
+    }
+
+    #[test]
+    fn test_new_fields_deserialize_from_legacy_payload() {
+        let legacy = r#"{
+            "cpu": {}, "gpus": [], "displays": [], "operatingSystem": {},
+            "storage": [], "memory": {"totalBytes": 100, "availableBytes": 40}
+        }"#;
+        let info: SystemInfo = serde_json::from_str(legacy).unwrap();
+        assert!(info.network.interfaces.is_empty());
+        assert_eq!(info.network.status, CollectionStatus::Unavailable);
+        assert!(info.cpu.cpu_usage_percent.is_none());
+        assert!(info.cpu.per_core_usage_percent.is_empty());
+        assert_eq!(info.memory.status, CollectionStatus::Unavailable);
+        assert!(info.memory.used_bytes.is_none());
     }
 }

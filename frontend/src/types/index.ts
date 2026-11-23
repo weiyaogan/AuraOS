@@ -1,4 +1,4 @@
-export type PageName = 'home' | 'chat' | 'computer' | 'files' | 'tasks' | 'settings';
+export type PageName = 'home' | 'chat' | 'computer' | 'files' | 'tasks' | 'settings' | 'sessions' | 'coding' | 'groups';
 
 export interface NavItem {
   id: PageName;

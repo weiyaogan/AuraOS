@@ -45,7 +45,7 @@ export interface OrganizeFilesCommand {
   type: 'organize_files';
   source: 'downloads';
   rules: FileCategoryRule[];
-  unmatchedPolicy: 'leave_untouched';
+  unmatched_policy: 'leave_untouched';
 }
 
 export type FileCommandParseResult =
@@ -199,7 +199,7 @@ export function parseFileCommand(input: string): {
       type: 'organize_files',
       source: 'downloads',
       rules,
-      unmatchedPolicy: 'leave_untouched',
+      unmatched_policy: 'leave_untouched',
     },
   };
 }

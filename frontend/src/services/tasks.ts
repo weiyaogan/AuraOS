@@ -1,9 +1,9 @@
 /**
  * Task persistence service.
  *
- * Tasks are stored locally in `localStorage`, matching the existing
- * activity-history and settings storage approach. No backend, network or
- * additional dependency is required.
+ * Tasks are stored locally in `localStorage` with account isolation.
+ * Each Firebase user gets their own task list keyed by UID.
+ * Guest/local users share a common 'local' namespace.
  */
 
 export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'paused';
@@ -46,8 +46,7 @@ export interface TaskStorage {
   setItem(key: string, value: string): void;
 }
 
-/** Storage key. Kept stable so tasks survive app restarts. */
-export const TASK_STORAGE_KEY = 'auraos.tasks';
+const TASK_STORAGE_PREFIX = 'auraos.tasks.';
 export const TASK_TITLE_MAX_LENGTH = 120;
 export const TASK_DESCRIPTION_MAX_LENGTH = 2000;
 export const TASK_TAG_MAX_LENGTH = 30;
@@ -255,7 +254,14 @@ function defaultStorage(): TaskStorage | null {
   }
 }
 
-export function createTaskStore(storage: TaskStorage | null = defaultStorage()) {
+function getTaskStorageKey(userId: string | null): string {
+  return `${TASK_STORAGE_PREFIX}${userId ?? 'local'}`;
+}
+
+export function createTaskStore(
+  userId: string | null = null,
+  storage: TaskStorage | null = defaultStorage()
+) {
   function requireStorage(): TaskStorage {
     if (!storage) {
       throw new TaskStorageError(
@@ -267,10 +273,11 @@ export function createTaskStore(storage: TaskStorage | null = defaultStorage()) 
 
   function load(): Task[] {
     const store = requireStorage();
+    const key = getTaskStorageKey(userId);
 
     let raw: string | null;
     try {
-      raw = store.getItem(TASK_STORAGE_KEY);
+      raw = store.getItem(key);
     } catch {
       throw new TaskStorageError('Task data could not be read from local storage.');
     }
@@ -299,8 +306,9 @@ export function createTaskStore(storage: TaskStorage | null = defaultStorage()) 
 
   function save(tasks: Task[]): void {
     const store = requireStorage();
+    const key = getTaskStorageKey(userId);
     try {
-      store.setItem(TASK_STORAGE_KEY, JSON.stringify(tasks));
+      store.setItem(key, JSON.stringify(tasks));
     } catch {
       throw new TaskStorageError('Tasks could not be saved to local storage.');
     }
@@ -404,5 +412,10 @@ export function createTaskStore(storage: TaskStorage | null = defaultStorage()) 
   return { load, create, update, complete, reopen, remove };
 }
 
-/** Shared browser store used by the Tasks page. */
-export const taskStore = createTaskStore();
+/**
+ * Creates a task store scoped to the current authenticated user.
+ * The userId should come from the auth context (user?.uid ?? null).
+ */
+export function createUserTaskStore(userId: string | null) {
+  return createTaskStore(userId);
+}

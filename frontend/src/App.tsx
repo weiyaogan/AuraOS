@@ -7,22 +7,40 @@ import { ComputerPage } from './pages/ComputerPage';
 import { FilesPage } from './pages/FilesPage';
 import { TasksPage } from './pages/TasksPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SessionsPage } from './pages/SessionsPage';
+import { CodingWorkspacePage } from './pages/CodingWorkspacePage';
+import { GroupsWorkspacePage } from './pages/GroupsWorkspacePage';
 import { LoginPage } from './pages/AuthPage';
 import { PageTransition } from './components/PageTransition';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WelcomeModal } from './components/WelcomeModal';
+import { CommandPalette } from './components/CommandPalette';
 import { isWelcomeCompleted, markWelcomeCompleted } from './services/welcome';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 
 function AppContent() {
   const { currentPage } = useNavigation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const { isInitialized } = useAuth();
   const isAuthenticated = useIsAuthenticated();
   const isAuthInitialized = useIsAuthInitialized();
 
   console.log('[AppContent] render', { showWelcome, currentPage, sidebarCollapsed, isAuthenticated, isInitialized });
+
+  // Global keyboard listener for Command Palette (Ctrl+K)
+  const handleGlobalKeyDown = useCallback((e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+      e.preventDefault();
+      setCommandPaletteOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [handleGlobalKeyDown]);
 
   // Check if welcome should be shown on first launch
   useEffect(() => {
@@ -88,14 +106,6 @@ function AppContent() {
       </ErrorBoundary>
       );
     }
-    
-    // Update CSS custom property for sidebar width
-  useEffect(() => {
-    const desktop = document.querySelector('.desktop') as HTMLElement;
-    if (desktop) {
-      desktop.style.setProperty('--sidebar-width', sidebarCollapsed ? '64px' : '208px');
-    }
-  }, [sidebarCollapsed]);
 
   return (
     <>
@@ -103,6 +113,10 @@ function AppContent() {
         isOpen={showWelcome}
         onClose={handleWelcomeSkip}
         onComplete={handleWelcomeComplete}
+      />
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
       />
       <ErrorBoundary
         onError={(error, errorInfo) => {
@@ -157,6 +171,27 @@ function AppContent() {
                 <PageTransition isActive={currentPage === 'settings'} className="h-full">
                   <ErrorBoundary>
                     <SettingsPage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'sessions' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'sessions'} className="h-full">
+                  <ErrorBoundary>
+                    <SessionsPage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'coding' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'coding'} className="h-full">
+                  <ErrorBoundary>
+                    <CodingWorkspacePage />
+                  </ErrorBoundary>
+                </PageTransition>
+              </div>
+              <div className={`absolute inset-0 ${currentPage === 'groups' ? 'block' : 'hidden'}`}>
+                <PageTransition isActive={currentPage === 'groups'} className="h-full">
+                  <ErrorBoundary>
+                    <GroupsWorkspacePage />
                   </ErrorBoundary>
                 </PageTransition>
               </div>

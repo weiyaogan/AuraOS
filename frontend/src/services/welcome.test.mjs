@@ -66,8 +66,8 @@ test('resetWelcome clears both localStorage keys', () => {
   stored.set('auraos.welcome_completed', 'true');
   stored.set('auraos.welcome_version', String(CURRENT_WELCOME_VERSION));
   resetWelcome();
-  assert.equal(stored.get('auraos.welcome_completed'), null);
-  assert.equal(stored.get('auraos.welcome_version'), null);
+  assert.equal(stored.get('auraos.welcome_completed'), undefined);
+  assert.equal(stored.get('auraos.welcome_version'), undefined);
 });
 
 test('getWelcomeStatus reflects current state', () => {

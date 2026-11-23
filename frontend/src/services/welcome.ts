@@ -12,7 +12,7 @@ const WELCOME_VERSION_KEY = 'auraos.welcome_version';
  * Current welcome version - increment when making significant changes
  * that should re-show the welcome screen to existing users.
  */
-const CURRENT_WELCOME_VERSION = 1;
+export const CURRENT_WELCOME_VERSION = 1;
 
 /**
  * Check if the welcome experience has been completed for the current version

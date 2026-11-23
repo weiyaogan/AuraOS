@@ -1,0 +1,10 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny: no unauthenticated access, no access to any paths
+    // until explicit rules are added for group collaboration (Stage 4+).
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

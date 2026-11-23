@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useState, useCallback, ReactNode, useRef } from 'react';
-import { onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { 
   AuthState, 
   AuthResult, 
@@ -12,6 +11,7 @@ import {
   createAuthProvider,
 } from '../services/authProvider';
 import type { AuthProvider } from '../services/authProvider';
+import { invoke } from '@tauri-apps/api/core';
 
 interface AuthContextType {
   authState: AuthState;
@@ -20,6 +20,7 @@ interface AuthContextType {
   cloudDataProvider: CloudDataProvider | null;
   isInitialized: boolean;
   initializationError: string | null;
+  googleSignInPending: boolean;
   
   // Actions
   register: (data: RegistrationData) => Promise<AuthResult>;
@@ -28,7 +29,7 @@ interface AuthContextType {
   logout: () => Promise<void>;
   sendPasswordResetEmail: (data: PasswordResetData) => Promise<AuthResult>;
   signInWithGoogle: () => Promise<GoogleSignInResult>;
-  handleGoogleRedirect: (code: string, state: string) => Promise<GoogleSignInResult>;
+  cancelGoogleSignIn: () => Promise<void>;
   updateProfile: (data: Partial<UserProfile>) => Promise<AuthResult>;
   refreshSession: () => Promise<void>;
 }
@@ -38,10 +39,13 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<AuthState>(AuthState.Initializing);
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [isGuest, setIsGuest] = useState(false);
   const [cloudDataProvider, setCloudDataProvider] = useState<CloudDataProvider | null>(null);
   const [isInitialized, setIsInitialized] = useState(false);
   const [initializationError, setInitializationError] = useState<string | null>(null);
+  const [googleSignInPending, setGoogleSignInPending] = useState(false);
+  
+  // Derived state - guest is determined by Firebase user's isAnonymous property
+  const isGuest = user?.isAnonymous ?? false;
   
   // Use a ref to hold the latest provider reference, avoiding stale closures
   // in useCallback functions with empty dependency arrays.
@@ -62,87 +66,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         
         if (!mounted) return;
         
-        // Check for redirect result from Google Sign-In (desktop OAuth flow)
-        // When the app is launched via deep-link (auraos://auth-callback?code=...),
-        // getCurrent() returns the URL that launched the app
-        const { getCurrent } = await import('@tauri-apps/plugin-deep-link');
-        const urls = await getCurrent();
-        if (urls && urls.length > 0) {
-          const url = urls[0];
-          console.log('[AuthContext] App launched via deep-link:', url);
-          try {
-            const urlObj = new URL(url);
-            const code = urlObj.searchParams.get('code');
-            const error = urlObj.searchParams.get('error');
-            const urlState = urlObj.searchParams.get('state') ?? '';
-            
-            if (code) {
-              console.log('[AuthContext] Authorization code received from launch URL');
-              const result = await authProviderRef.current?.exchangeGoogleCode(code, urlState);
-              if (result?.success) {
-                console.log('[AuthContext] Google Sign-In redirect successful');
-              } else if (result?.errorCode !== 'no-redirect-result') {
-                console.error('[AuthContext] Google Sign-In redirect failed:', result?.error);
-              }
-            } else if (error) {
-              console.error('[AuthContext] OAuth error:', error);
-            }
-          } catch (err) {
-            console.error('[AuthContext] Error parsing launch URL:', err);
-          }
-        }
-        
-        if (!mounted) return;
-        
-        // Listen for deep-link callbacks while app is running
-        // This handles Google OAuth redirect when app is already running
-        const unlisten = await onOpenUrl((urls) => {
-          if (!mounted) return;
-          urls.forEach((url) => {
-            console.log('[AuthContext] Deep-link received:', url);
-            try {
-              const urlObj = new URL(url);
-              const code = urlObj.searchParams.get('code');
-              const error = urlObj.searchParams.get('error');
-              const urlState = urlObj.searchParams.get('state') ?? '';
-              
-              if (code) {
-                console.log('[AuthContext] Authorization code received via deep-link');
-                authProviderRef.current?.exchangeGoogleCode(code, urlState).then((result) => {
-                  if (result.success) {
-                    console.log('[AuthContext] Google Sign-In redirect successful');
-                  } else {
-                    console.error('[AuthContext] Google Sign-In redirect failed:', result.error);
-                  }
-                }).catch((err) => {
-                  console.error('[AuthContext] Error handling redirect:', err);
-                });
-              } else if (error) {
-                console.error('[AuthContext] OAuth error:', error);
-              }
-            } catch (err) {
-              console.error('[AuthContext] Error parsing deep-link URL:', err);
-            }
-          });
-        });
-        
-        if (!mounted) return;
-        
+        // Set up auth state listener FIRST - this is critical for auth to work
         const unsubscribe = authProviderRef.current?.onAuthStateChanged((state, currentUser) => {
           if (!mounted) return;
           setAuthState(state);
           setUser(currentUser);
-          setIsGuest(state === AuthState.Authenticated && currentUser === null);
         });
         
         const provider2 = authProviderRef.current?.getCloudDataProvider();
         setCloudDataProvider(provider2 ?? null);
         
+        if (!mounted) return;
+        
         setIsInitialized(true);
         
         return () => {
           unsubscribe?.();
-          unlisten();
         };
       } catch (error) {
         if (!mounted) return;
@@ -186,7 +125,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async (): Promise<void> => {
     const provider = authProviderRef.current;
     if (!provider) return;
-    await provider.logout();
+    
+    try {
+      await provider.logout();
+    } catch (error) {
+      console.error('[AuthContext] Logout failed:', error);
+      // Even if provider logout fails, clear local state to ensure user can't access authenticated pages
+      // This handles cases where Firebase signOut succeeds but onAuthStateChanged doesn't fire
+    } finally {
+      // Always clear local state to return to login screen
+      setAuthState(AuthState.Unauthenticated);
+      setUser(null);
+    }
   }, []);
 
   const sendPasswordResetEmail = useCallback(async (data: PasswordResetData): Promise<AuthResult> => {
@@ -202,16 +152,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!provider) {
       return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
     }
-    return provider.signInWithGoogle();
+    setGoogleSignInPending(true);
+    try {
+      const result = await provider.signInWithGoogle();
+      return result;
+    } finally {
+      // Always reset pending state when the flow completes (success or failure)
+      // The auth state listener will handle navigation on success
+      setGoogleSignInPending(false);
+    }
   }, []);
 
-  const handleGoogleRedirect = useCallback(async (code: string, state: string): Promise<GoogleSignInResult> => {
-    const provider = authProviderRef.current;
-    if (!provider) {
-      return { success: false, error: 'Authentication provider not initialized', errorCode: 'not-initialized' };
+  const cancelGoogleSignIn = useCallback(async (): Promise<void> => {
+    // Stop the callback server on the backend
+    try {
+      await invoke('stop_google_oauth_callback');
+    } catch (error) {
+      console.warn('[AuthContext] Failed to stop OAuth callback server:', error);
     }
-    return provider.exchangeGoogleCode(code, state);
+    // Clear any pending OAuth state
+    const { clearPendingOAuth } = await import('../services/oauth-pkce');
+    clearPendingOAuth();
+    // Reset pending state
+    setGoogleSignInPending(false);
   }, []);
+
+  
 
   const updateProfile = useCallback(async (data: Partial<UserProfile>): Promise<AuthResult> => {
     const provider = authProviderRef.current;
@@ -235,13 +201,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cloudDataProvider,
       isInitialized,
       initializationError,
+      googleSignInPending,
       register,
       login,
       signInAsGuest,
       logout,
       sendPasswordResetEmail,
       signInWithGoogle,
-      handleGoogleRedirect,
+      cancelGoogleSignIn,
       updateProfile,
       refreshSession,
     }}>
@@ -279,11 +246,21 @@ export function useIsAuthInitialized(): boolean {
 }
 
 export function useIsGuest(): boolean {
-  const { isGuest } = useAuth();
-  return isGuest;
+  const { user } = useAuth();
+  return user?.isAnonymous ?? false;
 }
 
 export function useInitializationError(): string | null {
   const { initializationError } = useAuth();
   return initializationError;
+}
+
+export function useGoogleSignInPending(): boolean {
+  const { googleSignInPending } = useAuth();
+  return googleSignInPending;
+}
+
+export function useCancelGoogleSignIn(): () => Promise<void> {
+  const { cancelGoogleSignIn } = useAuth();
+  return cancelGoogleSignIn;
 }

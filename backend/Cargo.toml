@@ -21,7 +21,9 @@ tauri-plugin-process = "2"
 tauri-plugin-http = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-deep-link = "2"
 tauri-plugin-global-shortcut = "2"
+reqwest = { version = "0.12", features = ["json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sysinfo = "0.30"
@@ -33,6 +35,14 @@ uuid = { version = "1", features = ["v4", "serde"] }
 lazy_static = "1.4"
 rand = "0.8"
 hex = "0.4"
+axum = { version = "0.7", features = ["macros"] }
+http = "1"
+tower = { version = "0.4", features = ["util"] }
+parking_lot = "0.12"
+dotenvy = "0.15"
+base64 = "0.23.1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+portable-pty = "0.9.0"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

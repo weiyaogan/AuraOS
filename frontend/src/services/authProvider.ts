@@ -60,6 +60,18 @@ export interface GoogleSignInResult {
     accessToken: string;
     idToken: string;
   };
+  // Indicates the OAuth flow was initiated and is waiting for callback
+  pending?: boolean;
+}
+
+/**
+ * OAuth callback result from the Tauri callback server
+ */
+export interface OAuthCallbackResult {
+  code: string | null;
+  state: string | null;
+  error: string | null;
+  error_description: string | null;
 }
 
 /**
@@ -83,7 +95,7 @@ export interface AuthProvider {
   
   // Google Sign-In
   signInWithGoogle(): Promise<GoogleSignInResult>;
-  exchangeGoogleCode(code: string, state: string): Promise<GoogleSignInResult>;
+  exchangeGoogleCode(code: string, state: string, attemptId: number): Promise<GoogleSignInResult>;
   
   // Guest mode
   signInAsGuest(): Promise<AuthResult>;
@@ -176,14 +188,25 @@ export class LocalOnlyAuthProvider implements AuthProvider {
   async signInWithGoogle(): Promise<GoogleSignInResult> {
     return { success: false, error: 'Google Sign-In not available in local-only mode', errorCode: 'local-only' };
   }
-  async exchangeGoogleCode(_code: string, _state: string): Promise<GoogleSignInResult> {
+  async exchangeGoogleCode(_code: string, _state: string, _attemptId: number): Promise<GoogleSignInResult> {
     return { success: false, error: 'Google Sign-In not available in local-only mode', errorCode: 'local-only' };
   }
   async signInAsGuest(): Promise<AuthResult> {
+    // In local-only mode, create a pseudo-anonymous user profile
     this.state = AuthState.Authenticated;
-    this.user = null; // guest: authenticated but no user profile
+    this.user = {
+      uid: `local-guest-${Date.now()}`,
+      email: null,
+      displayName: 'Guest',
+      photoURL: null,
+      emailVerified: false,
+      providerId: 'anonymous',
+      isAnonymous: true,
+      createdAt: Date.now(),
+      lastLoginAt: Date.now(),
+    };
     this.notifyListeners();
-    return { success: true };
+    return { success: true, user: this.user };
   }
 
   async refreshSession(): Promise<void> {
@@ -191,7 +214,13 @@ export class LocalOnlyAuthProvider implements AuthProvider {
   }
 
   isSessionValid(): boolean {
-    return false;
+    // Guest users have state === Authenticated but user === null
+    return this.state === AuthState.Authenticated && 
+           (this.user !== null || this.isGuestMode());
+  }
+
+  private isGuestMode(): boolean {
+    return this.state === AuthState.Authenticated && this.user?.isAnonymous === true;
   }
 
   async updateProfile(_data: Partial<UserProfile>): Promise<AuthResult> {
@@ -201,7 +230,7 @@ export class LocalOnlyAuthProvider implements AuthProvider {
   getCloudDataProvider(): CloudDataProvider | null {
     return null;
   }
-
+  
   private notifyListeners(): void {
     this.listeners.forEach(cb => cb(this.state, this.user));
   }

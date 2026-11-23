@@ -11,6 +11,7 @@ import { Tooltip, DisabledButton } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
 import { ApprovalModal } from '../components/ApprovalModal';
 import { useApproval, createFileDeleteApproval, createWorkspaceImportApproval } from '../hooks/useApproval';
+import { useCurrentUser } from '../context/AuthContext';
 import {
   loadActivities,
   getActivityStats,
@@ -23,7 +24,7 @@ import {
 import {
   computeTaskStats,
   createTaskId,
-  taskStore,
+  createUserTaskStore,
   validateTaskTitle,
   TASK_DESCRIPTION_MAX_LENGTH,
   TASK_TITLE_MAX_LENGTH,
@@ -71,6 +72,10 @@ function toErrorMessage(error: unknown, fallback: string): string {
 }
 
 export function TasksPage() {
+  const user = useCurrentUser();
+  const userId = user?.uid ?? null;
+  const taskStore = createUserTaskStore(userId);
+  
   const [activeTab, setActiveTab] = useState<'tasks' | 'activity'>('tasks');
   const [filterStatus, setFilterStatus] = useState<'all' | Task['status']>('all');
   const [filterPriority, setFilterPriority] = useState<'all' | Task['priority']>('all');
@@ -121,8 +126,8 @@ export function TasksPage() {
 
   // Load activities on mount
   useEffect(() => {
-    setActivities(loadActivities());
-  }, []);
+    setActivities(loadActivities(userId));
+  }, [userId]);
 
   const filteredTasks = useMemo(() => {
     let result = tasks;
@@ -160,7 +165,7 @@ export function TasksPage() {
     return result;
   }, [activities, activityFilterStatus, activityFilterSource, activitySearchQuery]);
 
-  const activityStats = useMemo(() => getActivityStats(), [activities]);
+  const activityStats = useMemo(() => getActivityStats(userId), [activities, userId]);
 
   const isEmptyDirectory = tasks.length === 0 && !searchQuery;
   const isSearchNoResults = tasks.length > 0 && filteredTasks.length === 0 && Boolean(searchQuery);
@@ -168,14 +173,14 @@ export function TasksPage() {
   const isActivitySearchNoResults = activities.length > 0 && filteredActivities.length === 0 && activitySearchQuery;
 
   const handleClearActivities = () => {
-    clearActivities();
+    clearActivities(userId);
     setActivities([]);
     setShowClearConfirm(false);
   };
 
   const handleDeleteActivity = (id: string) => {
-    deleteActivity(id);
-    setActivities(loadActivities());
+    deleteActivity(userId, id);
+    setActivities(loadActivities(userId));
   };
 
   const openCreateTaskForm = () => {
@@ -295,7 +300,7 @@ export function TasksPage() {
     },
     onOutcome: () => {
       // Refresh activities to show the logged outcome
-      setActivities(loadActivities());
+      setActivities(loadActivities(userId));
     },
   });
 

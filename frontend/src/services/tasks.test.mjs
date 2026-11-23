@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
   computeTaskStats,
   createTaskStore,
-  TASK_STORAGE_KEY,
   TASK_TITLE_MAX_LENGTH,
   TaskStorageError,
   TaskValidationError,
@@ -36,7 +35,7 @@ const draft = {
 
 test('creating a task trims input, persists it, and reloads after remount', () => {
   const storage = memoryStorage();
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
   const task = store.create(draft, { id: 'task-create', now: 1000 });
 
   assert.equal(task.id, 'task-create');
@@ -50,14 +49,14 @@ test('creating a task trims input, persists it, and reloads after remount', () =
   assert.deepEqual(task.tags, ['release', 'docs']);
 
   // A new store instance with the same storage simulates a page remount.
-  const reloaded = createTaskStore(storage).load();
+  const reloaded = createTaskStore(null, storage).load();
   assert.equal(reloaded.length, 1);
   assert.deepEqual(reloaded[0], task);
 });
 
 test('duplicate submissions with the same id create only one task', () => {
   const storage = memoryStorage();
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
 
   const first = store.create(draft, { id: 'task-duplicate', now: 1000 });
   const second = store.create(draft, { id: 'task-duplicate', now: 1001 });
@@ -68,7 +67,7 @@ test('duplicate submissions with the same id create only one task', () => {
 
 test('editing a task updates only editable fields', () => {
   const storage = memoryStorage();
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
   const original = store.create(draft, { id: 'task-edit', now: 1000 });
   const completed = store.complete(original.id, 2000);
 
@@ -95,7 +94,7 @@ test('editing a task updates only editable fields', () => {
 
 test('editing an unknown task returns null and does not write', () => {
   const storage = memoryStorage();
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
 
   assert.equal(store.update('missing', draft), null);
   assert.equal(store.load().length, 0);
@@ -103,7 +102,7 @@ test('editing an unknown task returns null and does not write', () => {
 
 test('completing and reopening update status, progress and timestamps', () => {
   const storage = memoryStorage();
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
   const task = store.create(draft, { id: 'task-status', now: 1000 });
 
   const completed = store.complete(task.id, 5000);
@@ -124,7 +123,7 @@ test('completing and reopening update status, progress and timestamps', () => {
 
 test('deleting a task removes only that task', () => {
   const storage = memoryStorage();
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
   const keep = store.create({ ...draft, title: 'Keep me' }, { id: 'task-keep', now: 1000 });
   const remove = store.create({ ...draft, title: 'Remove me' }, { id: 'task-remove', now: 1001 });
 
@@ -136,7 +135,7 @@ test('deleting a task removes only that task', () => {
 });
 
 test('empty and invalid titles are rejected with a clear message', () => {
-  const store = createTaskStore(memoryStorage());
+  const store = createTaskStore(null, memoryStorage());
 
   assert.equal(validateTaskTitle('   '), 'Task title is required.');
   assert.equal(
@@ -165,7 +164,7 @@ test('empty and invalid titles are rejected with a clear message', () => {
 });
 
 test('task statistics stay consistent with the current task list', () => {
-  const store = createTaskStore(memoryStorage());
+  const store = createTaskStore(null, memoryStorage());
   const a = store.create({ ...draft, title: 'A' }, { id: 'task-a', now: 1000 });
   const b = store.create({ ...draft, title: 'B' }, { id: 'task-b', now: 1001 });
   store.create({ ...draft, title: 'C' }, { id: 'task-c', now: 1002 });
@@ -191,7 +190,7 @@ test('task statistics stay consistent with the current task list', () => {
 
 test('stored data survives reload and invalid records are ignored safely', () => {
   const storage = memoryStorage({
-    [TASK_STORAGE_KEY]: JSON.stringify([
+    'auraos.tasks.local': JSON.stringify([
       {
         id: 'task-stored',
         title: 'Stored task',
@@ -208,14 +207,14 @@ test('stored data survives reload and invalid records are ignored safely', () =>
     ]),
   });
 
-  const tasks = createTaskStore(storage).load();
+  const tasks = createTaskStore(null, storage).load();
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].id, 'task-stored');
 });
 
 test('corrupt or non-array storage produces a storage error', () => {
   for (const raw of ['not json', '{"tasks":[]}']) {
-    const store = createTaskStore(memoryStorage({ [TASK_STORAGE_KEY]: raw }));
+    const store = createTaskStore(null, memoryStorage({ 'auraos.tasks.local': raw }));
     assert.throws(() => store.load(), TaskStorageError);
   }
 });
@@ -225,7 +224,7 @@ test('storage write failures are reported instead of silently succeeding', () =>
   storage.setItem = () => {
     throw new Error('quota exceeded');
   };
-  const store = createTaskStore(storage);
+  const store = createTaskStore(null, storage);
 
   assert.throws(() => store.create(draft, { id: 'task-fail' }), TaskStorageError);
   assert.equal(store.load().length, 0);

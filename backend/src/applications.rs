@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -9,7 +11,36 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 
+#[cfg(target_os = "windows")]
+use std::ffi::c_void;
+#[cfg(target_os = "windows")]
+use std::io::Cursor;
+#[cfg(target_os = "windows")]
+use std::mem::size_of;
+#[cfg(target_os = "windows")]
+use std::os::windows::ffi::OsStrExt;
+
+#[cfg(any(target_os = "windows", test))]
+use base64::Engine as _;
 use serde::Serialize;
+
+#[cfg(target_os = "windows")]
+use image::{DynamicImage, ImageFormat, RgbaImage};
+#[cfg(target_os = "windows")]
+use windows::core::PCWSTR;
+#[cfg(target_os = "windows")]
+use windows::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+#[cfg(target_os = "windows")]
+use windows::Win32::UI::Shell::{
+    ExtractIconExW, SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_LARGEICON,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_AMBIGUOUS_CANDIDATES: usize = 12;
@@ -19,6 +50,34 @@ const FUZZY_MATCH_SCORE: u8 = 4;
 const AUTO_LAUNCH_MAX_SCORE: u8 = 3;
 const MAX_FUZZY_DISTANCE: usize = 2;
 const SUGGESTION_COUNT: usize = 3;
+#[cfg(any(target_os = "windows", test))]
+const ICON_MIME_TYPE_PNG: &str = "image/png";
+#[cfg(target_os = "windows")]
+const MAX_ICON_DIMENSION: u32 = 512;
+
+/// Names that describe a folder or a placeholder rather than an application.
+/// These are never shown as an application name; the real filename wins.
+#[cfg(any(target_os = "windows", test))]
+const GENERIC_APPLICATION_NAMES: &[&str] = &[
+    "app",
+    "apps",
+    "application",
+    "applications",
+    "file",
+    "folder",
+    "item",
+    "link",
+    "lnk",
+    "new folder",
+    "new shortcut",
+    "program",
+    "programs",
+    "shortcut",
+    "shortcuts",
+    "start menu",
+    "unspecified",
+    "unknown",
+];
 
 #[cfg(target_os = "linux")]
 const PLATFORM_NAME: &str = "Linux";
@@ -31,9 +90,18 @@ const PLATFORM_NAME: &str = "this system";
 const MAX_DESKTOP_FILE_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ApplicationSummary {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 /// Result of resolving a name against the cached catalogue. Searching is
@@ -348,6 +416,14 @@ pub fn refresh_catalogue() -> Result<usize, String> {
         .map_err(|error| catalogue_error_message(&error))
 }
 
+/// Get all applications as summaries (for listing in UI).
+#[allow(dead_code)]
+pub fn get_all_applications() -> Result<Vec<ApplicationSummary>, String> {
+    catalogue(false, DISCOVERY_TIMEOUT)
+        .map(|applications| applications.iter().map(|a| a.summary.clone()).collect())
+        .map_err(|error| catalogue_error_message(&error))
+}
+
 fn unavailable_application() -> LaunchResponse {
     LaunchResponse::NotFound {
         message: "That application is no longer available. Please search again.".to_string(),
@@ -633,6 +709,101 @@ fn normalize_name(value: &str) -> String {
         .to_lowercase()
 }
 
+/// Trim a name obtained from Windows metadata or from a shortcut filename.
+/// Generic folder/shortcut placeholders are rejected so the real filename can
+/// be used instead. Nothing here invents an application identity.
+#[cfg(any(target_os = "windows", test))]
+fn clean_application_name(value: &str) -> Option<String> {
+    let trimmed = value.trim().trim_matches('"').trim();
+    // `.lnk` is ASCII, so a case-insensitive suffix match guarantees that the
+    // byte index before it is a valid UTF-8 character boundary. Slicing based
+    // on length alone panics for names ending in a multi-byte character.
+    let without_extension = if trimmed.to_ascii_lowercase().ends_with(".lnk") {
+        &trimmed[..trimmed.len().saturating_sub(4)]
+    } else {
+        trimmed
+    };
+
+    let collapsed = without_extension
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let normalized = normalize_name(&collapsed);
+    if GENERIC_APPLICATION_NAMES.contains(&normalized.as_str()) {
+        return None;
+    }
+    Some(collapsed)
+}
+
+/// Prefer the shell display name, then the genuine shortcut filename. A generic
+/// category label (for example the parent folder "Games") is never promoted to
+/// an application name.
+#[cfg(any(target_os = "windows", test))]
+fn choose_application_name(
+    display_name: Option<&str>,
+    file_stem: &str,
+    category: Option<&str>,
+) -> Option<String> {
+    let category_normalized = category
+        .and_then(clean_application_name)
+        .map(|value| normalize_name(&value));
+
+    for candidate in [display_name, Some(file_stem)].into_iter().flatten() {
+        let Some(clean) = clean_application_name(candidate) else {
+            continue;
+        };
+        let normalized = normalize_name(&clean);
+        if category_normalized.as_ref() == Some(&normalized) {
+            continue;
+        }
+        return Some(clean);
+    }
+
+    None
+}
+
+/// Build a browser data URI only from verified PNG metadata and valid base64.
+/// This keeps the contract explicit for the UI and rejects malformed data.
+#[cfg(any(target_os = "windows", test))]
+fn icon_data_uri(base64_data: Option<&str>, mime_type: Option<&str>) -> Option<String> {
+    let data = base64_data?;
+    let mime = mime_type?;
+    if mime != ICON_MIME_TYPE_PNG || !is_valid_base64_data(data) {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{data}"))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_valid_base64_data(data: &str) -> bool {
+    if data.is_empty() {
+        return false;
+    }
+    match base64::engine::general_purpose::STANDARD.decode(data) {
+        Ok(decoded) => !decoded.is_empty(),
+        Err(_) => false,
+    }
+}
+
+/// Allocate a stable, de-duplicated catalogue id without touching the OS.
+#[cfg(any(target_os = "windows", test))]
+fn allocate_unique_id(base_id: String, seen_ids: &mut HashSet<String>) -> String {
+    if seen_ids.insert(base_id.clone()) {
+        return base_id;
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("{base_id}-{suffix}");
+        if seen_ids.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 fn clean_query(value: &str) -> String {
     value
         .trim()
@@ -675,6 +846,10 @@ fn add_builtin_calculator(applications: &mut Vec<ApplicationEntry>) {
             summary: ApplicationSummary {
                 id: BUILTIN_CALCULATOR_ID.to_string(),
                 name: "Calculator".to_string(),
+                icon_base64: None,
+                icon_mime_type: None,
+                publisher: None,
+                category: None,
             },
             normalized_name: "calculator".to_string(),
             target: LaunchTarget::BuiltinCalculator,
@@ -917,7 +1092,14 @@ fn desktop_application(path: &Path, id: String) -> Option<ApplicationEntry> {
     let normalized_name = normalize_name(&name);
 
     Some(ApplicationEntry {
-        summary: ApplicationSummary { id, name },
+        summary: ApplicationSummary {
+            id,
+            name,
+            icon_base64: None,
+            icon_mime_type: None,
+            publisher: None,
+            category: None,
+        },
         normalized_name,
         target: LaunchTarget::LinuxCommand { program, args },
     })
@@ -1169,9 +1351,18 @@ fn windows_catalogue(directories: &[PathBuf]) -> Result<Vec<ApplicationEntry>, S
     let mut errors = Vec::new();
     let mut readable_directories = 0;
     let mut seen_ids = HashSet::new();
+    let mut icon_cache: HashMap<String, Option<String>> = HashMap::new();
 
     for directory in directories {
-        match scan_shortcut_directory(directory, 0, &mut seen_ids, &mut applications, &mut errors) {
+        match scan_shortcut_directory(
+            directory,
+            directory,
+            0,
+            &mut seen_ids,
+            &mut icon_cache,
+            &mut applications,
+            &mut errors,
+        ) {
             Ok(()) => readable_directories += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => errors.push(format!(
@@ -1196,9 +1387,11 @@ fn windows_catalogue(directories: &[PathBuf]) -> Result<Vec<ApplicationEntry>, S
 
 #[cfg(target_os = "windows")]
 fn scan_shortcut_directory(
+    root: &Path,
     directory: &Path,
     depth: usize,
     seen_ids: &mut HashSet<String>,
+    icon_cache: &mut HashMap<String, Option<String>>,
     applications: &mut Vec<ApplicationEntry>,
     errors: &mut Vec<String>,
 ) -> io::Result<()> {
@@ -1227,9 +1420,15 @@ fn scan_shortcut_directory(
         };
 
         if file_type.is_dir() {
-            if let Err(error) =
-                scan_shortcut_directory(&path, depth + 1, seen_ids, applications, errors)
-            {
+            if let Err(error) = scan_shortcut_directory(
+                root,
+                &path,
+                depth + 1,
+                seen_ids,
+                icon_cache,
+                applications,
+                errors,
+            ) {
                 errors.push(format!("Could not read {}: {}.", path.display(), error));
             }
             continue;
@@ -1248,41 +1447,329 @@ fn scan_shortcut_directory(
             continue;
         }
 
-        let Some(name) = path
+        let file_stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .map(str::trim)
-            .filter(|name| !name.is_empty())
-        else {
-            continue;
-        };
+            .unwrap_or("");
 
         let Ok(canonical_path) = fs::canonicalize(&path) else {
             continue;
         };
 
-        let base_id = format!(
-            "lnk-{:016x}",
-            fnv1a(&canonical_path.to_string_lossy().to_lowercase())
-        );
-        let mut id = base_id.clone();
-        let mut suffix = 2;
-        while !seen_ids.insert(id.clone()) {
-            id = format!("{base_id}-{suffix}");
-            suffix += 1;
-        }
+        let category = shortcut_category(root, &path);
+        let display_name = windows_display_name(&path);
+        let Some(name) =
+            choose_application_name(display_name.as_deref(), file_stem, category.as_deref())
+        else {
+            continue;
+        };
+        let normalized_name = normalize_name(&name);
+
+        let cache_key = canonical_path.to_string_lossy().to_lowercase();
+        let id = allocate_unique_id(format!("lnk-{:016x}", fnv1a(&cache_key)), seen_ids);
+
+        // Icons are stored in the cached catalogue summary, so repeated
+        // get_all_applications calls reuse them. This map additionally avoids
+        // extracting the same shortcut icon twice within one discovery pass.
+        let icon_base64 = match icon_cache.get(&cache_key) {
+            Some(cached) => cached.clone(),
+            None => {
+                let extracted = windows_shortcut_icon_base64(&path);
+                icon_cache.insert(cache_key, extracted.clone());
+                extracted
+            }
+        };
+        let icon_mime_type = icon_base64.as_ref().map(|_| ICON_MIME_TYPE_PNG.to_string());
 
         applications.push(ApplicationEntry {
             summary: ApplicationSummary {
                 id,
-                name: name.to_string(),
+                name,
+                icon_base64,
+                icon_mime_type,
+                // Publisher is left unset rather than guessed. The Start Menu
+                // folder is verified metadata and is exposed as a category.
+                publisher: None,
+                category,
             },
-            normalized_name: normalize_name(name),
+            normalized_name,
             target: LaunchTarget::WindowsShortcut { path },
         });
     }
 
     Ok(())
+}
+
+/// Use the Start Menu subfolder as a category only when it came from the
+/// scanned root. It is metadata, never an application identity.
+#[cfg(target_os = "windows")]
+fn shortcut_category(root: &Path, shortcut: &Path) -> Option<String> {
+    let parent = shortcut.parent()?;
+    let relative = parent.strip_prefix(root).ok()?;
+    let component = relative.components().next()?;
+    let label = component.as_os_str().to_string_lossy();
+    clean_application_name(&label).filter(|value| !value.eq_ignore_ascii_case("programs"))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_display_name(path: &Path) -> Option<String> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let path_pointer = PCWSTR::from_raw(wide.as_ptr());
+
+    unsafe {
+        let mut info = SHFILEINFOW::default();
+        let result = SHGetFileInfoW(
+            path_pointer,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_DISPLAYNAME,
+        );
+        if result == 0 {
+            return None;
+        }
+        let length = info
+            .szDisplayName
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(info.szDisplayName.len());
+        if length == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&info.szDisplayName[..length]))
+    }
+}
+
+/// Extract the icon that Windows associates with the Start Menu shortcut
+/// (including a declared icon resource), then fall back to ExtractIconExW.
+/// No icon is downloaded or synthesised; failures simply return None.
+#[cfg(target_os = "windows")]
+fn windows_shortcut_icon_base64(path: &Path) -> Option<String> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let path_pointer = PCWSTR::from_raw(wide.as_ptr());
+
+    unsafe {
+        let mut shell_info = SHFILEINFOW::default();
+        let result = SHGetFileInfoW(
+            path_pointer,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut shell_info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if result != 0 && !shell_info.hIcon.is_invalid() {
+            let _guard = IconResource(shell_info.hIcon);
+            if let Some(encoded) = icon_handle_to_base64(shell_info.hIcon) {
+                return Some(encoded);
+            }
+        }
+
+        let mut large = HICON::default();
+        let mut small = HICON::default();
+        let count = ExtractIconExW(path_pointer, 0, Some(&mut large), Some(&mut small), 1);
+        if count > 0 {
+            let _large_guard = IconResource(large);
+            let _small_guard = IconResource(small);
+            let icon = if !large.is_invalid() { large } else { small };
+            if !icon.is_invalid() {
+                return icon_handle_to_base64(icon);
+            }
+        }
+
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct IconResource(HICON);
+
+#[cfg(target_os = "windows")]
+impl Drop for IconResource {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DestroyIcon(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct BitmapResource(HBITMAP);
+
+#[cfg(target_os = "windows")]
+impl Drop for BitmapResource {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ::from(self.0));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct DcResource(HDC);
+
+#[cfg(target_os = "windows")]
+impl Drop for DcResource {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseDC(None, self.0);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn icon_handle_to_base64(icon: HICON) -> Option<String> {
+    let png = png_from_icon(icon)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    icon_data_uri(Some(&encoded), Some(ICON_MIME_TYPE_PNG))?;
+    Some(encoded)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn png_from_icon(icon: HICON) -> Option<Vec<u8>> {
+    let mut icon_info = ICONINFO::default();
+    GetIconInfo(icon, &mut icon_info).ok()?;
+    let _mask_guard = BitmapResource(icon_info.hbmMask);
+    let _color_guard = BitmapResource(icon_info.hbmColor);
+
+    // Monochrome icons encode colour and mask in one bitmap; skip them rather
+    // than showing a malformed image. The UI fallback handles these cases.
+    if icon_info.hbmColor.is_invalid() {
+        return None;
+    }
+
+    let hdc = GetDC(None);
+    if hdc.0.is_null() {
+        return None;
+    }
+    let _dc_guard = DcResource(hdc);
+
+    let mut bitmap = BITMAP::default();
+    if GetObjectW(
+        HGDIOBJ::from(icon_info.hbmColor),
+        size_of::<BITMAP>() as i32,
+        Some(&mut bitmap as *mut BITMAP as *mut c_void),
+    ) <= 0
+    {
+        return None;
+    }
+    if bitmap.bmWidth <= 0
+        || bitmap.bmHeight <= 0
+        || bitmap.bmWidth as u32 > MAX_ICON_DIMENSION
+        || bitmap.bmHeight as u32 > MAX_ICON_DIMENSION
+    {
+        return None;
+    }
+
+    let width = bitmap.bmWidth as u32;
+    let height = bitmap.bmHeight as u32;
+    let pixel_count = width as usize * height as usize;
+
+    let mut header = BITMAPINFO::default();
+    header.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    header.bmiHeader.biWidth = width as i32;
+    header.bmiHeader.biHeight = height as i32;
+    header.bmiHeader.biPlanes = 1;
+    header.bmiHeader.biBitCount = 32;
+    header.bmiHeader.biCompression = 0; // BI_RGB
+
+    let mut bgra = vec![0u8; pixel_count * 4];
+    if GetDIBits(
+        hdc,
+        icon_info.hbmColor,
+        0,
+        height,
+        Some(bgra.as_mut_ptr() as *mut c_void),
+        &mut header,
+        DIB_RGB_COLORS,
+    ) <= 0
+    {
+        return None;
+    }
+
+    let mask = if icon_info.hbmMask.is_invalid() {
+        None
+    } else {
+        read_icon_mask(hdc, icon_info.hbmMask, width, height)
+    };
+    let has_alpha = bgra.chunks_exact(4).any(|pixel| pixel[3] != 0);
+
+    let mut rgba = vec![0u8; pixel_count * 4];
+    let row_stride = width as usize * 4;
+    for y in 0..height as usize {
+        // GetDIBits returns bottom-up rows for a positive biHeight.
+        let source_row = (height as usize - 1 - y) * row_stride;
+        let target_row = y * row_stride;
+        for x in 0..width as usize {
+            let source = source_row + x * 4;
+            let target = target_row + x * 4;
+            rgba[target] = bgra[source + 2];
+            rgba[target + 1] = bgra[source + 1];
+            rgba[target + 2] = bgra[source];
+            rgba[target + 3] = if has_alpha {
+                bgra[source + 3]
+            } else {
+                mask_alpha(mask.as_deref(), width, height, x, y)
+            };
+        }
+    }
+
+    let image = RgbaImage::from_raw(width, height, rgba)?;
+    let mut png = Vec::new();
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn read_icon_mask(hdc: HDC, mask: HBITMAP, width: u32, height: u32) -> Option<Vec<u8>> {
+    let mut header = BITMAPINFO::default();
+    header.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    header.bmiHeader.biWidth = width as i32;
+    header.bmiHeader.biHeight = height as i32;
+    header.bmiHeader.biPlanes = 1;
+    header.bmiHeader.biBitCount = 1;
+    header.bmiHeader.biCompression = 0; // BI_RGB
+
+    let row_stride = (width as usize + 31) / 32 * 4;
+    let mut bits = vec![0u8; row_stride * height as usize];
+    if GetDIBits(
+        hdc,
+        mask,
+        0,
+        height,
+        Some(bits.as_mut_ptr() as *mut c_void),
+        &mut header,
+        DIB_RGB_COLORS,
+    ) <= 0
+    {
+        return None;
+    }
+    Some(bits)
+}
+
+#[cfg(target_os = "windows")]
+fn mask_alpha(mask: Option<&[u8]>, width: u32, height: u32, x: usize, y: usize) -> u8 {
+    let Some(bits) = mask else {
+        return 255;
+    };
+    let row_stride = (width as usize + 31) / 32 * 4;
+    let source_row = height as usize - 1 - y;
+    let Some(byte) = bits.get(source_row * row_stride + x / 8) else {
+        return 255;
+    };
+    if byte & (0x80 >> (x % 8)) != 0 {
+        0
+    } else {
+        255
+    }
 }
 
 /// Check if a candidate path is a strict descendant of any of the given directories.
@@ -1432,6 +1919,10 @@ mod tests {
             summary: ApplicationSummary {
                 id: id.to_string(),
                 name: name.to_string(),
+                icon_base64: None,
+                icon_mime_type: None,
+                publisher: None,
+                category: None,
             },
             normalized_name: normalize_name(name),
             target: LaunchTarget::BuiltinCalculator,
@@ -1446,6 +1937,132 @@ mod tests {
             "Visual Studio Code"
         );
         assert_eq!(clean_query("..."), "");
+    }
+
+    #[test]
+    fn normalize_name_collapses_whitespace_and_lowercases() {
+        assert_eq!(
+            normalize_name("  Visual   Studio  Code "),
+            "visual studio code"
+        );
+    }
+
+    #[test]
+    fn application_names_prefer_display_name_then_real_filename() {
+        assert_eq!(
+            choose_application_name(Some("  Mozilla Firefox.lnk "), "Firefox", Some("Internet")),
+            Some("Mozilla Firefox".to_string())
+        );
+        assert_eq!(
+            choose_application_name(Some("Application"), "Firefox", None),
+            Some("Firefox".to_string())
+        );
+        assert_eq!(
+            choose_application_name(None, "Google Chrome", None),
+            Some("Google Chrome".to_string())
+        );
+    }
+
+    #[test]
+    fn application_names_never_use_a_generic_category() {
+        assert_eq!(
+            choose_application_name(Some("Games"), "Solitaire", Some("Games")),
+            Some("Solitaire".to_string())
+        );
+        assert_eq!(
+            choose_application_name(Some("Shortcut"), "Program", Some("Programs")),
+            None
+        );
+        assert_eq!(choose_application_name(Some("   "), "", None), None);
+    }
+
+    #[test]
+    fn icon_data_uri_requires_png_and_valid_base64() {
+        use base64::Engine as _;
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode("png-bytes");
+        let uri = icon_data_uri(Some(&encoded), Some(ICON_MIME_TYPE_PNG)).expect("data uri");
+        assert_eq!(uri, format!("data:image/png;base64,{encoded}"));
+
+        assert!(icon_data_uri(Some(&encoded), Some("image/jpeg")).is_none());
+        assert!(icon_data_uri(Some("not base64!!"), Some(ICON_MIME_TYPE_PNG)).is_none());
+        assert!(icon_data_uri(Some(""), Some(ICON_MIME_TYPE_PNG)).is_none());
+        assert!(icon_data_uri(None, Some(ICON_MIME_TYPE_PNG)).is_none());
+        assert!(icon_data_uri(Some(&encoded), None).is_none());
+    }
+
+    #[test]
+    fn duplicate_shortcut_ids_get_stable_suffixes() {
+        let mut seen = HashSet::new();
+        assert_eq!(
+            allocate_unique_id("lnk-abc".to_string(), &mut seen),
+            "lnk-abc"
+        );
+        assert_eq!(
+            allocate_unique_id("lnk-abc".to_string(), &mut seen),
+            "lnk-abc-2"
+        );
+        assert_eq!(
+            allocate_unique_id("lnk-abc-2".to_string(), &mut seen),
+            "lnk-abc-2-2"
+        );
+        assert_eq!(
+            allocate_unique_id("lnk-abc".to_string(), &mut seen),
+            "lnk-abc-3"
+        );
+    }
+
+    #[test]
+    fn application_summary_serializes_icon_fields_in_camel_case() {
+        let summary = ApplicationSummary {
+            id: "test".to_string(),
+            name: "Test App".to_string(),
+            icon_base64: Some("aGVsbG8=".to_string()),
+            icon_mime_type: Some(ICON_MIME_TYPE_PNG.to_string()),
+            publisher: None,
+            category: Some("Games".to_string()),
+        };
+        let json = serde_json::to_value(summary).expect("serialize summary");
+        assert_eq!(json["iconBase64"], "aGVsbG8=");
+        assert_eq!(json["iconMimeType"], "image/png");
+        assert_eq!(json["category"], "Games");
+        assert!(json.get("publisher").is_none());
+        assert!(json.get("icon_base64").is_none());
+    }
+
+    #[test]
+    fn empty_or_nonexistent_search_is_not_found() {
+        match find_by_name("   ") {
+            FindResponse::NotFound { query, message } => {
+                assert_eq!(query, "");
+                assert!(message.contains("Please include an application name"));
+            }
+            other => panic!("expected not_found, got {other:?}"),
+        }
+
+        match find_by_name("AuraOS_Nonexistent_App_98731") {
+            FindResponse::NotFound { query, message } => {
+                assert_eq!(query, "AuraOS_Nonexistent_App_98731");
+                assert!(message.contains("couldn't find AuraOS_Nonexistent_App_98731"));
+            }
+            other => panic!("expected not_found, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stale_or_empty_id_launch_is_not_found() {
+        for id in ["", "   ", "auraos-stale-id-98731"] {
+            match launch_by_id(id) {
+                LaunchResponse::NotFound { message, query } => {
+                    assert_eq!(query, "");
+                    assert_eq!(
+                        message,
+                        "That application is no longer available. Please search again."
+                    );
+                }
+                other => panic!("expected not_found for {id:?}, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1737,6 +2354,10 @@ mod tests {
         let summary = ApplicationSummary {
             id: "test".to_string(),
             name: "Test App".to_string(),
+            icon_base64: None,
+            icon_mime_type: None,
+            publisher: None,
+            category: None,
         };
         let responses = vec![
             (
@@ -1787,6 +2408,10 @@ mod tests {
         let summary = ApplicationSummary {
             id: "test".to_string(),
             name: "Test App".to_string(),
+            icon_base64: None,
+            icon_mime_type: None,
+            publisher: None,
+            category: None,
         };
         let responses = vec![
             (

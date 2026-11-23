@@ -141,6 +141,8 @@ export function consumePendingOAuth(
         'received',
         state
       );
+      // Clear the stored state on mismatch to prevent replay attacks
+      storageRemoveItem(PENDING_OAUTH_KEY);
       return null;
     }
 

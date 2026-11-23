@@ -68,6 +68,30 @@ export async function readDir(params: ReadDirParams): Promise<ReadDirResult> {
   }
 }
 
+export async function readFile(path: string): Promise<string> {
+  try {
+    return await invoke<string>('fs_read_file', { path });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to read file: ${path}`);
+  }
+}
+
+export async function writeFile(path: string, content: string): Promise<void> {
+  try {
+    await invoke<void>('fs_write_file', { path, content });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to write file: ${path}`);
+  }
+}
+
+export async function createDir(path: string): Promise<void> {
+  try {
+    await invoke<void>('fs_create_dir', { path });
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to create directory: ${path}`);
+  }
+}
+
 export async function stat(path: string): Promise<FileMetadata> {
   try {
     return await invoke<FileMetadata>('fs_stat', { path });
@@ -223,7 +247,13 @@ export interface FileOperationExecutionResult {
 
 export async function createFileOperationPlan(request: CreateFileOperationPlanRequest): Promise<FileOperationPlan> {
   try {
-    return await invoke<FileOperationPlan>('fs_create_file_operation_plan', { request });
+    return await invoke<FileOperationPlan>('fs_create_file_operation_plan', {
+      request: {
+        source: request.source,
+        rules: request.rules,
+        unmatched_policy: request.unmatchedPolicy,
+      },
+    });
   } catch (error) {
     throw handleInvokeError(error, 'Failed to create file operation plan');
   }
@@ -231,7 +261,7 @@ export async function createFileOperationPlan(request: CreateFileOperationPlanRe
 
 export async function executeFileOperationPlan(planId: string): Promise<FileOperationExecutionResult> {
   try {
-    return await invoke<FileOperationExecutionResult>('fs_execute_file_operation_plan', { plan_id: planId });
+    return await invoke<FileOperationExecutionResult>('fs_execute_file_operation_plan', { planId });
   } catch (error) {
     throw handleInvokeError(error, 'Failed to execute file operation plan');
   }
@@ -239,7 +269,7 @@ export async function executeFileOperationPlan(planId: string): Promise<FileOper
 
 export async function cancelFileOperationPlan(planId: string): Promise<void> {
   try {
-    await invoke<void>('fs_cancel_file_operation_plan', { plan_id: planId });
+    await invoke<void>('fs_cancel_file_operation_plan', { planId });
   } catch (error) {
     throw handleInvokeError(error, 'Failed to cancel file operation plan');
   }
@@ -273,7 +303,7 @@ export async function moveFile(source: string, destination: string): Promise<Fil
 
 export async function renameFile(path: string, newName: string): Promise<FileRenameResult> {
   try {
-    return await invoke<FileRenameResult>('fs_rename_file', { path, new_name: newName });
+    return await invoke<FileRenameResult>('fs_rename_file', { path, newName });
   } catch (error) {
     throw handleInvokeError(error, `Failed to rename ${path} to ${newName}`);
   }
@@ -291,7 +321,7 @@ export interface CopyToWorkspaceResult {
 
 export async function copyToWorkspace(paths: string[]): Promise<CopyToWorkspaceResult> {
   try {
-    return await invoke<CopyToWorkspaceResult>('fs_copy_to_workspace', { paths });
+    return await invoke<CopyToWorkspaceResult>('fs_copy_to_workspace', { request: { paths } });
   } catch (error) {
     throw handleInvokeError(error, `Failed to copy to workspace`);
   }

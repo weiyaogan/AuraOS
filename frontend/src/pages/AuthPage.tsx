@@ -1,8 +1,9 @@
 import { PageTransition } from '../components/PageTransition';
-import { useState, FormEvent, ChangeEvent } from 'react';
+import { useState, FormEvent, ChangeEvent, useCallback, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigation } from '../context/NavigationContext';
-import { useIsAuthInitialized, useInitializationError } from '../context/AuthContext';
+import { useIsAuthInitialized, useInitializationError, useGoogleSignInPending } from '../context/AuthContext';
+import { GoogleSignInModal, GoogleSignInModalProps } from '../components/GoogleSignInModal';
 
 interface AuthFormProps {
   mode: 'login' | 'register';
@@ -12,26 +13,49 @@ interface AuthFormProps {
 type ResetFlow = 'idle' | 'sent' | 'error';
 
 export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
-  const { register, login, signInWithGoogle, signInAsGuest, sendPasswordResetEmail } = useAuth();
+  const { register, login, signInWithGoogle, signInAsGuest, sendPasswordResetEmail, cancelGoogleSignIn } = useAuth();
   const { navigate } = useNavigation();
   const isInitialized = useIsAuthInitialized();
   const initError = useInitializationError();
+  const googleSignInPending = useGoogleSignInPending();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [resetFlow, setResetFlow] = useState<ResetFlow>('idle');
   const [resetError, setResetError] = useState<string | null>(null);
+  
+  // Google Sign-In Modal state
+  const [googleModalOpen, setGoogleModalOpen] = useState(false);
+  const [googleModalStage, setGoogleModalStage] = useState<GoogleSignInModalProps['stage']>('opening-browser');
+  const [googleModalError, setGoogleModalError] = useState<string | null>(null);
 
   const validateEmail = (email: string): boolean => {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   };
 
   const validatePassword = (password: string): string | null => {
-    if (password.length < 6) return 'Password must be at least 6 characters';
+    if (password.length < 8) return 'Password must be at least 8 characters';
     return null;
   };
+
+  const validateConfirmPassword = (pwd: string, confirmPwd: string): string | null => {
+    if (!confirmPwd || !confirmPwd.trim()) return 'Please confirm your password';
+    if (pwd !== confirmPwd) return 'Passwords do not match. Please check both fields.';
+    return null;
+  };
+
+  // Reset form state when switching between login and register
+  useEffect(() => {
+    setPassword('');
+    setConfirmPassword('');
+    setShowPassword(false);
+    setError(null);
+    setResetError(null);
+    setResetFlow('idle');
+  }, [mode]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -53,9 +77,12 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
       return;
     }
 
-    if (mode === 'register' && password !== confirmPassword) {
-      setError('Passwords do not match');
-      return;
+    if (mode === 'register') {
+      const confirmError = validateConfirmPassword(password, confirmPassword);
+      if (confirmError) {
+        setError(confirmError);
+        return;
+      }
     }
 
     setIsLoading(true);
@@ -72,7 +99,8 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
       } else {
         const result = await login({ email, password });
         if (result.success) {
-          navigate('home');
+          // Navigation will happen via auth state change in App.tsx
+          // No need to navigate here - let the auth state drive the UI
         } else {
           setError(result.error || 'Login failed');
         }
@@ -84,31 +112,67 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = useCallback(async () => {
+    console.log('[AUTH_PAGE] handleGoogleSignIn called');
     setError(null);
+    setGoogleModalError(null);
 
     if (!isInitialized) {
       setError('Authentication is still initializing. Please wait.');
       return;
     }
 
-    setIsLoading(true);
+    console.log('[AUTH_PAGE] Opening Google Sign-In modal');
+    setGoogleModalOpen(true);
+    setGoogleModalStage('opening-browser');
 
     try {
+      // Stage 1: Opening browser
+      setGoogleModalStage('opening-browser');
+      
+      // The provider will open the browser and wait for callback
+      console.log('[AUTH_PAGE] Calling signInWithGoogle');
       const result = await signInWithGoogle();
+      console.log('[AUTH_PAGE] signInWithGoogle returned:', result);
+      
+      // Stage 2: Waiting for callback (handled by provider internally)
+      setGoogleModalStage('waiting-for-callback');
+      
+      // Stage 3: Exchanging token (handled by provider internally)
+      setGoogleModalStage('exchanging-token');
+      
+      // Stage 4: Completing sign-in
+      setGoogleModalStage('completing-signin');
+      
       if (result.success) {
-        // signInWithGoogle opens the system browser; the OAuth redirect
-        // comes back via the deep-link handler in AuthContext.
-        // Navigation happens after the redirect is processed.
+        // Success - modal will close automatically via auth state change
+        // Give a moment for the user to see the completing stage
+        await new Promise(resolve => setTimeout(resolve, 500));
+        setGoogleModalOpen(false);
       } else {
-        setError(result.error || 'Google Sign-In failed');
+        setGoogleModalStage('error');
+        setGoogleModalError(result.error || 'Google Sign-In failed');
       }
     } catch (err) {
-      setError('Google Sign-In failed. Please try again.');
-    } finally {
-      setIsLoading(false);
+      setGoogleModalStage('error');
+      setGoogleModalError('Google Sign-In failed. Please try again.');
     }
-  };
+  }, [isInitialized, signInWithGoogle]);
+
+  const handleGoogleModalCancel = useCallback(async () => {
+    // Cancel the sign-in flow
+    await cancelGoogleSignIn();
+    setGoogleModalStage('cancelled');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    setGoogleModalOpen(false);
+    setGoogleModalError(null);
+  }, [cancelGoogleSignIn]);
+
+  const handleGoogleModalRetry = useCallback(() => {
+    setGoogleModalError(null);
+    setGoogleModalStage('opening-browser');
+    handleGoogleSignIn();
+  }, [handleGoogleSignIn]);
 
   const handleGuestSignIn = async () => {
     setError(null);
@@ -163,14 +227,18 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
 
   const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
-    if (name === 'email') setEmail(value);
+    if (name === 'email') setEmail(value.trim());
     else if (name === 'password') setPassword(value);
     else if (name === 'confirmPassword') setConfirmPassword(value);
     if (error) setError(null);
     if (resetError) setResetError(null);
   };
 
-  const isDisabled = isLoading || !isInitialized;
+  const handlePasswordVisibilityToggle = () => {
+    setShowPassword(prev => !prev);
+  };
+
+  const isDisabled = isLoading || googleSignInPending;
 
   return (
     <div className="shell" aria-label="AuraOS sign-in page">
@@ -218,31 +286,92 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
           <div className="field">
             <div className="field-top">
               <label htmlFor="password">Password</label>
-              <button
-                type="button"
-                className="forgot"
-                onClick={handleForgotPassword}
-                disabled={isDisabled}
-              >
-                Forgot password?
-              </button>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  className="forgot"
+                  onClick={handleForgotPassword}
+                  disabled={isDisabled}
+                >
+                  Forgot password?
+                </button>
+              )}
             </div>
             <div className="password-wrap">
               <input
                 className="input"
                 id="password"
                 name="password"
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={handleInputChange}
                 placeholder="Enter your password"
                 disabled={isDisabled}
                 required
-                minLength={6}
+                minLength={8}
               />
+              <button
+                type="button"
+                className="eye-toggle"
+                onClick={handlePasswordVisibilityToggle}
+                disabled={isDisabled}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+              >
+                {showPassword ? (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+                  </svg>
+                )}
+              </button>
             </div>
           </div>
+
+          {mode === 'register' && (
+            <div className="field">
+              <div className="field-top">
+                <label htmlFor="confirmPassword">Confirm password</label>
+              </div>
+              <div className="password-wrap">
+                <input
+                  className="input"
+                  id="confirmPassword"
+                  name="confirmPassword"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={handleInputChange}
+                  placeholder="Confirm your password"
+                  disabled={isDisabled}
+                  required
+                  minLength={8}
+                />
+                <button
+                  type="button"
+                  className="eye-toggle"
+                  onClick={handlePasswordVisibilityToggle}
+                  disabled={isDisabled}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                >
+                  {showPassword ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+                    </svg>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
 
           {resetFlow === 'sent' && (
             <div className="reset-success" role="status" aria-live="polite">
@@ -348,13 +477,21 @@ export function AuthForm({ mode, onSwitchMode }: AuthFormProps) {
       </section>
 
       <footer className="footer">
-        <span className="motto">真诚才是必杀技</span>
+        <span className="motto">Sincerity is the ultimate advantage.</span>
         <nav className="footer-links" aria-label="Footer links">
           <span className="footer-link disabled">Privacy</span>
           <span className="footer-link disabled">Terms</span>
         </nav>
       </footer>
-    </div>
+    {/* Google Sign-In Modal */}
+    <GoogleSignInModal
+      isOpen={googleModalOpen}
+      onCancel={handleGoogleModalCancel}
+      onRetry={handleGoogleModalRetry}
+      error={googleModalError}
+      stage={googleModalStage}
+    />
+  </div>
   );
 }
 

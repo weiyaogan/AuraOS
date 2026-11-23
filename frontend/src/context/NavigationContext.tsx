@@ -14,12 +14,10 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   const [isTransitioning, setIsTransitioning] = useState(false);
 
   const navigate = useCallback((page: PageName) => {
-    if (page === currentPage) return;
     setIsTransitioning(true);
     setCurrentPage(page);
-    // Brief transition delay
     setTimeout(() => setIsTransitioning(false), 150);
-  }, [currentPage]);
+  }, []);
 
   const value = useMemo(() => ({ currentPage, navigate, isTransitioning }), [currentPage, navigate, isTransitioning]);
 

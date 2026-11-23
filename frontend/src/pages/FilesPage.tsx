@@ -18,10 +18,11 @@ import {
 } from '../services/workspaceImport';
 import { 
   listWorkspaces, createGroupWorkspace, readWorkspaceDir, 
-  importToWorkspace, deleteWorkspaceItem,
-  Workspace
+  importToWorkspace, deleteWorkspaceItem, moveWorkspaceFile,
+  renameWorkspaceFile, Workspace
 } from '../services/workspace';
 import { recordFileOperation } from '../services/activityHistory';
+import { useCurrentUser } from '../context/AuthContext';
 
 interface FileItem {
   id: string;
@@ -491,15 +492,6 @@ interface WorkspaceItemRowProps {
   onSelect: () => void;
   onRemove: (e: React.MouseEvent) => void;
   onKeyDown?: (e: KeyboardEvent) => void;
-}
-
-interface WorkspaceItemRowProps {
-  item: WorkspaceItem;
-  selected: boolean;
-  onClick: () => void;
-  onSelect: () => void;
-  onRemove: (e: React.MouseEvent) => void;
-  onKeyDown?: (e: KeyboardEvent) => void;
   onRename?: () => void;
   onMove?: () => void;
 }
@@ -575,6 +567,9 @@ const WorkspaceItemRow = React.memo(function WorkspaceItemRow({ item, selected, 
 });
 
 export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
+  const user = useCurrentUser();
+  const userId = user?.uid ?? null;
+  
   const [currentPath, setCurrentPath] = useState<string[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [sortBy, setSortBy] = useState<SortBy>('name');
@@ -627,25 +622,27 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const [renameState, setRenameState] = useState<{
     isOpen: boolean;
     file: FileItem | WorkspaceItem | null;
+    source: 'my-files' | 'workspace';
     newName: string;
     error: string | null;
     isProcessing: boolean;
-  }>({ isOpen: false, file: null, newName: '', error: null, isProcessing: false });
+  }>({ isOpen: false, file: null, source: 'my-files', newName: '', error: null, isProcessing: false });
 
   // Move modal state
   const [moveState, setMoveState] = useState<{
     isOpen: boolean;
     files: (FileItem | WorkspaceItem)[];
+    source: 'my-files' | 'workspace';
     destinationPath: string;
     error: string | null;
     isProcessing: boolean;
-  }>({ isOpen: false, files: [], destinationPath: '', error: null, isProcessing: false });
+  }>({ isOpen: false, files: [], source: 'my-files', destinationPath: '', error: null, isProcessing: false });
 
   // Group creation modal state
   const [createGroupError, setCreateGroupError] = useState<string | null>(null);
 
   // Load workspaces on mount
-  const loadWorkspaces = useCallback(async () => {
+  const loadWorkspaces = useCallback(async (): Promise<Workspace[]> => {
     try {
       const ws = await listWorkspaces();
       setWorkspaces(ws);
@@ -655,8 +652,10 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
         setSelectedWorkspaceId('personal');
         setSelectedWorkspace(personal);
       }
+      return ws;
     } catch (err) {
       console.error('Failed to load workspaces:', err);
+      return [];
     }
   }, [selectedWorkspace]);
 
@@ -664,12 +663,13 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     loadWorkspaces();
   }, [loadWorkspaces]);
 
-  // Load workspace items when workspace changes
-  const loadWorkspaceItems = useCallback(async () => {
-    if (!selectedWorkspace) return;
+  // Load workspace items when workspace changes. The backend already resolves
+  // the selected workspace, so the relative path starts at its root.
+  const loadWorkspaceItems = useCallback(async (workspaceId = selectedWorkspaceId) => {
+    if (!workspaceId) return;
     setWorkspaceError(null);
     try {
-      const result = await readWorkspaceDir(selectedWorkspaceId, '.auraos/workspace/');
+      const result = await readWorkspaceDir(workspaceId, '.');
       const newItems: WorkspaceItem[] = result.entries.map(toWorkspaceItem);
       setWorkspaceItems(newItems);
       if (result.errors.length > 0) {
@@ -685,7 +685,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       }
       setWorkspaceItems([]);
     }
-  }, [selectedWorkspaceId, selectedWorkspace]);
+  }, [selectedWorkspaceId]);
 
   useEffect(() => {
     if (selectedWorkspaceId) {
@@ -714,9 +714,13 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       setShowCreateGroupModal(false);
       setNewGroupName('');
       setNewGroupDescription('');
-      // Reload workspaces and select the new group
-      await loadWorkspaces();
+      // Reload workspaces and select the new group.
+      const workspacesAfterCreate = await loadWorkspaces();
+      const createdWorkspace = workspacesAfterCreate.find(w => w.id === group.id);
       setSelectedWorkspaceId(group.id);
+      if (createdWorkspace) setSelectedWorkspace(createdWorkspace);
+      setActiveSection('workspace');
+      await loadWorkspaceItems(group.id);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to create group';
       setCreateGroupError(message);
@@ -734,11 +738,14 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     setRenameState(prev => ({ ...prev, isProcessing: true, error: null }));
 
     try {
-      const result = await renameFile(renameState.file.path, renameState.newName.trim());
+      const isWorkspaceFile = renameState.source === 'workspace';
+      const result = isWorkspaceFile
+        ? await renameWorkspaceFile(selectedWorkspaceId, renameState.file.path, renameState.newName.trim())
+        : await renameFile(renameState.file.path, renameState.newName.trim());
+
       if (result.success) {
-        recordFileOperation('rename', result.source, result.destination, true);
-        // Refresh the appropriate view
-        if (renameState.file && 'type' in renameState.file && renameState.file.path.startsWith('.auraos/workspace/')) {
+        recordFileOperation(userId, 'rename', result.source, result.destination, true);
+        if (isWorkspaceFile) {
           loadWorkspaceItems();
         } else {
           loadDirectory(currentPath);
@@ -746,20 +753,21 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
         closeRenameModal();
       } else {
         setRenameState(prev => ({ ...prev, isProcessing: false, error: result.error ?? 'Rename failed' }));
-        recordFileOperation('rename', renameState.file.path, renameState.newName, false, result.error);
+        recordFileOperation(userId, 'rename', renameState.file.path, renameState.newName, false, result.error);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to rename file';
       setRenameState(prev => ({ ...prev, isProcessing: false, error: message }));
-      recordFileOperation('rename', renameState.file?.path ?? '', renameState.newName, false, message);
+      recordFileOperation(userId, 'rename', renameState.file?.path ?? '', renameState.newName, false, message);
     }
   };
 
-  const openMoveModal = (files: (FileItem | WorkspaceItem)[]) => {
+  const openMoveModal = (files: (FileItem | WorkspaceItem)[], source: 'my-files' | 'workspace') => {
     if (files.length === 0) return;
     setMoveState({
       isOpen: true,
       files,
+      source,
       destinationPath: '',
       error: null,
       isProcessing: false,
@@ -767,13 +775,14 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   };
 
   const closeMoveModal = () => {
-    setMoveState({ isOpen: false, files: [], destinationPath: '', error: null, isProcessing: false });
+    setMoveState({ isOpen: false, files: [], source: 'my-files', destinationPath: '', error: null, isProcessing: false });
   };
 
-  const openRenameModal = (file: FileItem | WorkspaceItem) => {
+  const openRenameModal = (file: FileItem | WorkspaceItem, source: 'my-files' | 'workspace') => {
     setRenameState({
       isOpen: true,
       file,
+      source,
       newName: file.name,
       error: null,
       isProcessing: false,
@@ -781,7 +790,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   };
 
   const closeRenameModal = () => {
-    setRenameState({ isOpen: false, file: null, newName: '', error: null, isProcessing: false });
+    setRenameState({ isOpen: false, file: null, source: 'my-files', newName: '', error: null, isProcessing: false });
   };
 
   const handleMoveSubmit = async () => {
@@ -794,8 +803,11 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     setMoveState(prev => ({ ...prev, isProcessing: true, error: null }));
 
     try {
+      const isWorkspaceFile = moveState.source === 'workspace';
       const results = await Promise.all(
-        moveState.files.map(file => moveFile(file.path, moveState.destinationPath.trim()))
+        moveState.files.map(file => isWorkspaceFile
+          ? moveWorkspaceFile(selectedWorkspaceId, file.path, moveState.destinationPath.trim())
+          : moveFile(file.path, moveState.destinationPath.trim()))
       );
 
       const allSuccess = results.every(r => r.status === 'success');
@@ -804,7 +816,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       if (allSuccess) {
         for (const result of results) {
           if (result.status === 'success') {
-            recordFileOperation('move', result.source, result.destination, true);
+            recordFileOperation(userId, 'move', result.source, result.destination, true);
           }
         }
         // Refresh both views since files could be from either
@@ -817,7 +829,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
         setMoveState(prev => ({ ...prev, isProcessing: false, error: firstError ?? 'Move failed' }));
         for (const result of results) {
           if (result.status === 'failed') {
-            recordFileOperation('move', result.source, result.destination, false, result.error);
+            recordFileOperation(userId, 'move', result.source, result.destination, false, result.error);
           }
         }
       }
@@ -825,7 +837,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       const message = err instanceof Error ? err.message : 'Failed to move files';
       setMoveState(prev => ({ ...prev, isProcessing: false, error: message }));
       for (const file of moveState.files) {
-        recordFileOperation('move', file.path, moveState.destinationPath, false, message);
+        recordFileOperation(userId, 'move', file.path, moveState.destinationPath, false, message);
       }
     }
   };
@@ -861,7 +873,11 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
 
   // Import paths through the backend, then reload the Workspace so all
   // metadata (size, modified date, destination path) comes from the backend.
-  const importPathsToWorkspace = useCallback(async (paths: string[], isDrop = false) => {
+  const importPathsToWorkspace = useCallback(async (
+    paths: string[],
+    isDrop = false,
+    workspaceId = selectedWorkspaceId,
+  ) => {
     const uniquePaths = normalizeImportPaths(paths);
     if (uniquePaths.length === 0) {
       setWorkspaceError('No valid file paths were provided for import.');
@@ -889,8 +905,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     setWorkspaceError(null);
 
     try {
-      const result = await importToWorkspace(selectedWorkspaceId, uniquePaths);
-      await loadWorkspaceItems();
+      const result = await importToWorkspace(workspaceId, uniquePaths);
+      await loadWorkspaceItems(workspaceId);
 
       const errorMessage = describeImportResult(result);
       if (errorMessage) {
@@ -1284,7 +1300,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     e.dataTransfer.dropEffect = 'copy';
   };
 
-  const handleDrop = async (e: DragEvent) => {
+  const handleDrop = async (e: DragEvent, workspaceId = selectedWorkspaceId) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragOverWorkspace(false);
@@ -1303,7 +1319,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     }
     if (paths.length === 0) return;
 
-    await importPathsToWorkspace(paths, true);
+    await importPathsToWorkspace(paths, true, workspaceId);
   };
 
   // Drag and drop from My Files to Workspace
@@ -1438,7 +1454,7 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                 onDrop={(e) => {
                   setActiveSection('workspace');
                   handleWorkspaceSelect(ws.id);
-                  void handleDrop(e);
+                  void handleDrop(e, ws.id);
                 }}
               />
             ))}
@@ -1602,8 +1618,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                           onDragStart={(e) => handleMyFilesDragStart(e, file.path)}
                           onDragEnd={handleMyFilesDragEnd}
                           onKeyDown={(e) => handleFileKeyDown(e, file, false)}
-                          onRename={() => openRenameModal(file)}
-                          onMove={() => openMoveModal([file])}
+                          onRename={() => openRenameModal(file, 'my-files')}
+                          onMove={() => openMoveModal([file], 'my-files')}
                         />
                       ))}
                     </div>
@@ -1642,8 +1658,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                               onDragStart={(e) => handleMyFilesDragStart(e, file.path)}
                               onDragEnd={handleMyFilesDragEnd}
                               onKeyDown={(e) => handleFileKeyDown(e, file, false)}
-                              onRename={() => openRenameModal(file)}
-                              onMove={() => openMoveModal([file])}
+                              onRename={() => openRenameModal(file, 'my-files')}
+                              onMove={() => openMoveModal([file], 'my-files')}
                             />
                           ))}
                         </tbody>
@@ -1706,8 +1722,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                           onSelect={() => toggleWorkspaceSelect(item.id)}
                           onRemove={(e) => { e.stopPropagation(); void removeWorkspaceItem(item.id); }}
                           onKeyDown={(e) => handleFileKeyDown(e, item, true)}
-                          onRename={() => openRenameModal(item)}
-                          onMove={() => openMoveModal([item])}
+                          onRename={() => openRenameModal(item, 'workspace')}
+                          onMove={() => openMoveModal([item], 'workspace')}
                         />
                       ))}
                     </div>
@@ -1744,8 +1760,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                               onSelect={() => toggleWorkspaceSelect(item.id)}
                               onRemove={(e) => { e.stopPropagation(); void removeWorkspaceItem(item.id); }}
                               onKeyDown={(e) => handleFileKeyDown(e, item, true)}
-                              onRename={() => openRenameModal(item)}
-                              onMove={() => openMoveModal([item])}
+                              onRename={() => openRenameModal(item, 'workspace')}
+                              onMove={() => openMoveModal([item], 'workspace')}
                             />
                           ))}
                         </tbody>

@@ -1,4 +1,4 @@
-import { Home, MessageSquare, Monitor, FolderOpen, CheckSquare, Settings, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Home, MessageSquare, Monitor, FolderOpen, CheckSquare, Settings, ChevronLeft, ChevronRight, Code, Users } from 'lucide-react';
 import { useNavigation } from '../context/NavigationContext';
 import { useRef, useEffect } from 'react';
 import type { PageName } from '../types';
@@ -8,6 +8,8 @@ const navItems: { id: PageName; label: string; icon: React.ComponentType<{ class
   { id: 'chat', label: 'Chat', icon: MessageSquare },
   { id: 'computer', label: 'Computer', icon: Monitor },
   { id: 'files', label: 'Files', icon: FolderOpen },
+  { id: 'coding', label: 'Coding', icon: Code },
+  { id: 'groups', label: 'Groups', icon: Users },
   { id: 'tasks', label: 'Tasks', icon: CheckSquare },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];

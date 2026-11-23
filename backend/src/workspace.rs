@@ -1,5 +1,6 @@
+use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,8 +31,8 @@ pub struct Workspace {
     pub description: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
-    pub owner_id: String,    // User ID who owns this workspace
-    pub member_count: usize, // For group workspaces
+    pub owner_id: String,
+    pub member_count: usize,
 }
 
 /// Group role definitions
@@ -41,7 +42,6 @@ pub enum GroupRole {
     Owner,
     Admin,
     Member,
-    // Viewer role reserved for future use
 }
 
 /// Group membership
@@ -71,12 +71,16 @@ pub struct GroupWorkspace {
 /// Group settings
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GroupSettings {
-    pub allow_member_invites: bool, // Members can invite others
-    pub require_approval: bool,     // New members need owner/admin approval
-    pub default_role: GroupRole,    // Default role for new members
+    pub allow_member_invites: bool,
+    pub require_approval: bool,
+    pub default_role: GroupRole,
 }
 
-/// Invitation to join a group
+/// Invitation to join a group.
+///
+/// `invitee_id` is the stable AuraOS account UID. Display names are never used
+/// for authorization. `invitee_email` is retained only for older on-disk data;
+/// AuraOS does not send email or external notifications for invitations.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GroupInvitation {
     pub id: String,
@@ -84,11 +88,11 @@ pub struct GroupInvitation {
     pub group_name: String,
     pub inviter_id: String,
     pub inviter_name: String,
-    pub invitee_id: Option<String>,    // If known (for existing users)
-    pub invitee_name: Option<String>,  // Name of invitee (for matching)
-    pub invitee_email: Option<String>, // For future email invitations
+    pub invitee_id: Option<String>,
+    pub invitee_name: Option<String>,
+    pub invitee_email: Option<String>,
     pub role: GroupRole,
-    pub token: String, // Secure random token
+    pub token: String,
     pub created_at: u64,
     pub expires_at: u64,
     pub status: InvitationStatus,
@@ -105,7 +109,19 @@ pub enum InvitationStatus {
     Expired,
 }
 
-/// Local user identity
+/// A persisted, group-scoped audit event.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GroupActivityEvent {
+    pub id: String,
+    pub group_id: String,
+    pub actor_id: String,
+    pub actor_name: String,
+    pub kind: String,
+    pub summary: String,
+    pub timestamp: u64,
+}
+
+/// Local user identity. For authenticated accounts `id` is the frontend UID.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct LocalUser {
     pub id: String,
@@ -133,9 +149,24 @@ const GROUPS_DIR: &str = "groups";
 const GROUPS_INDEX_FILE: &str = "groups_index.json";
 const IDENTITY_FILE: &str = "identity/local_user.json";
 const INVITATIONS_FILE: &str = "invitations.json";
+const ACTIVITY_DIR: &str = "group_activity";
+const ACCOUNTS_DIR: &str = "accounts";
+const MAX_ACTIVITY_EVENTS: usize = 500;
 
 const INVITATION_EXPIRY_DAYS: u64 = 7;
 const INVITATION_TOKEN_BYTES: usize = 32;
+const MAX_USER_ID_BYTES: usize = 128;
+
+/// An explicit, request-scoped identity. `root` isolates group data per AuraOS
+/// account; `auraos_root` is shared only for uid-indexed invitations and audit
+/// events. Display names are used for labels, never for authorization.
+#[derive(Clone, Debug)]
+struct UserContext {
+    user_id: String,
+    display_name: String,
+    auraos_root: PathBuf,
+    root: PathBuf,
+}
 
 // ============================================================================
 // Helper Functions
@@ -146,52 +177,117 @@ fn get_auraos_root() -> Result<PathBuf, String> {
     Ok(home.join(".auraos"))
 }
 
-fn get_workspaces_root() -> Result<PathBuf, String> {
-    Ok(get_auraos_root()?.join(WORKSPACES_DIR))
+fn validate_user_id(user_id: &str) -> Result<(), String> {
+    if user_id.trim().is_empty() {
+        return Err("AuraOS user ID cannot be empty".to_string());
+    }
+    if user_id.len() > MAX_USER_ID_BYTES {
+        return Err("AuraOS user ID is too long".to_string());
+    }
+    if user_id.chars().any(|c| c.is_control()) {
+        return Err("AuraOS user ID contains invalid characters".to_string());
+    }
+    Ok(())
 }
 
-fn get_personal_workspace_root() -> Result<PathBuf, String> {
-    let root = get_workspaces_root()?.join(PERSONAL_DIR);
-    if !root.exists() {
-        fs::create_dir_all(&root)
-            .map_err(|e| format!("Failed to create personal workspace: {}", e))?;
-    }
+/// Encode an arbitrary account UID into a safe, stable directory component.
+fn safe_user_dir(user_id: &str) -> Result<String, String> {
+    validate_user_id(user_id)?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(user_id.as_bytes()))
+}
+
+fn resolve_user_context(user_id: Option<String>) -> Result<UserContext, String> {
+    let auraos_root = get_auraos_root()?;
+    let (id, root) = match user_id {
+        Some(uid) => {
+            let uid = uid.trim().to_string();
+            let dir = safe_user_dir(&uid)?;
+            (uid, auraos_root.join(ACCOUNTS_DIR).join(dir))
+        }
+        None => {
+            // Backward compatibility for callers that have not supplied an
+            // authenticated UID yet. New group UI calls always supply one.
+            let user = get_or_create_legacy_user(&auraos_root)?;
+            (user.id, auraos_root.clone())
+        }
+    };
+
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("Failed to create user workspace root: {}", e))?;
+
+    let ctx = UserContext {
+        user_id: id,
+        display_name: String::new(),
+        auraos_root,
+        root,
+    };
+    let identity = get_or_create_local_user_in(&ctx)?;
+    Ok(UserContext {
+        display_name: identity.name,
+        ..ctx
+    })
+}
+
+fn get_workspaces_root_for(ctx: &UserContext) -> Result<PathBuf, String> {
+    let root = ctx.root.join(WORKSPACES_DIR);
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("Failed to create workspaces directory: {}", e))?;
     Ok(root)
 }
 
-fn get_groups_root() -> Result<PathBuf, String> {
-    let root = get_workspaces_root()?.join(GROUPS_DIR);
-    if !root.exists() {
-        fs::create_dir_all(&root)
-            .map_err(|e| format!("Failed to create groups directory: {}", e))?;
-    }
+fn get_personal_workspace_root_for(ctx: &UserContext) -> Result<PathBuf, String> {
+    let root = get_workspaces_root_for(ctx)?.join(PERSONAL_DIR);
+    fs::create_dir_all(&root).map_err(|e| format!("Failed to create personal workspace: {}", e))?;
     Ok(root)
 }
 
-fn get_group_workspace_root(group_id: &str) -> Result<PathBuf, String> {
-    let root = get_groups_root()?.join(group_id);
-    if !root.exists() {
-        fs::create_dir_all(&root)
-            .map_err(|e| format!("Failed to create group workspace: {}", e))?;
-    }
+fn get_groups_root_for(ctx: &UserContext) -> Result<PathBuf, String> {
+    let root = get_workspaces_root_for(ctx)?.join(GROUPS_DIR);
+    fs::create_dir_all(&root).map_err(|e| format!("Failed to create groups directory: {}", e))?;
     Ok(root)
 }
 
-fn get_groups_index_path() -> Result<PathBuf, String> {
-    Ok(get_groups_root()?.join(GROUPS_INDEX_FILE))
-}
-
-fn get_identity_path() -> Result<PathBuf, String> {
-    let root = get_auraos_root()?.join("identity");
-    if !root.exists() {
-        fs::create_dir_all(&root)
-            .map_err(|e| format!("Failed to create identity directory: {}", e))?;
+fn validate_group_id(group_id: &str) -> Result<(), String> {
+    if Uuid::parse_str(group_id).is_ok() {
+        Ok(())
+    } else {
+        Err("Invalid group workspace id".to_string())
     }
-    Ok(root.join(IDENTITY_FILE.split('/').last().unwrap()))
 }
 
-fn get_invitations_path() -> Result<PathBuf, String> {
-    Ok(get_auraos_root()?.join(INVITATIONS_FILE))
+fn get_group_workspace_root_for(ctx: &UserContext, group_id: &str) -> Result<PathBuf, String> {
+    validate_group_id(group_id)?;
+    let root = get_groups_root_for(ctx)?.join(group_id);
+    fs::create_dir_all(&root).map_err(|e| format!("Failed to create group workspace: {}", e))?;
+    Ok(root)
+}
+
+fn get_groups_index_path_for(ctx: &UserContext) -> Result<PathBuf, String> {
+    Ok(get_groups_root_for(ctx)?.join(GROUPS_INDEX_FILE))
+}
+
+fn get_invitations_path_for(ctx: &UserContext) -> Result<PathBuf, String> {
+    Ok(ctx.auraos_root.join(INVITATIONS_FILE))
+}
+
+fn get_activity_path_for(ctx: &UserContext, group_id: &str) -> Result<PathBuf, String> {
+    validate_group_id(group_id)?;
+    Ok(ctx
+        .auraos_root
+        .join(ACTIVITY_DIR)
+        .join(format!("{group_id}.json")))
+}
+
+fn get_identity_path_in(ctx: &UserContext) -> Result<PathBuf, String> {
+    let root = ctx.root.join("identity");
+    fs::create_dir_all(&root).map_err(|e| format!("Failed to create identity directory: {}", e))?;
+    Ok(root.join("local_user.json"))
+}
+
+fn get_legacy_identity_path(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("identity");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create identity directory: {}", e))?;
+    Ok(dir.join("local_user.json"))
 }
 
 fn current_timestamp() -> u64 {
@@ -213,17 +309,35 @@ fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
 }
 
 fn save_json<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create data directory: {}", e))?;
+    }
     let content = serde_json::to_string_pretty(data)
         .map_err(|e| format!("Failed to serialize JSON: {}", e))?;
     fs::write(path, content).map_err(|e| format!("Failed to write file: {}", e))
+}
+
+fn path_is_inside_auraos_workspace_tree(path: &Path, auraos_root: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(auraos_root) else {
+        return false;
+    };
+    let parts: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .collect();
+
+    parts.windows(3).any(|window| {
+        window[0] == WORKSPACES_DIR && (window[1] == GROUPS_DIR || window[1] == PERSONAL_DIR)
+    })
 }
 
 // ============================================================================
 // Local User Identity
 // ============================================================================
 
-fn get_or_create_local_user() -> Result<LocalUser, String> {
-    let path = get_identity_path()?;
+fn get_or_create_legacy_user(auraos_root: &Path) -> Result<LocalUser, String> {
+    let path = get_legacy_identity_path(auraos_root)?;
     if path.exists() {
         load_json(&path)
     } else {
@@ -238,9 +352,24 @@ fn get_or_create_local_user() -> Result<LocalUser, String> {
     }
 }
 
-fn update_local_user(user: &LocalUser) -> Result<(), String> {
-    let path = get_identity_path()?;
-    save_json(&path, user)
+fn get_or_create_local_user_in(ctx: &UserContext) -> Result<LocalUser, String> {
+    let path = get_identity_path_in(ctx)?;
+    if path.exists() {
+        let user: LocalUser = load_json(&path)?;
+        if user.id != ctx.user_id {
+            return Err("Local identity does not match the authenticated account".to_string());
+        }
+        Ok(user)
+    } else {
+        let user = LocalUser {
+            id: ctx.user_id.clone(),
+            name: "AuraOS User".to_string(),
+            email: None,
+            created_at: current_timestamp(),
+        };
+        save_json(&path, &user)?;
+        Ok(user)
+    }
 }
 
 // ============================================================================
@@ -252,8 +381,8 @@ struct GroupsIndex {
     groups: HashMap<String, GroupWorkspace>,
 }
 
-fn load_groups_index() -> Result<GroupsIndex, String> {
-    let path = get_groups_index_path()?;
+fn load_groups_index_for(ctx: &UserContext) -> Result<GroupsIndex, String> {
+    let path = get_groups_index_path_for(ctx)?;
     if path.exists() {
         load_json(&path)
     } else {
@@ -261,13 +390,13 @@ fn load_groups_index() -> Result<GroupsIndex, String> {
     }
 }
 
-fn save_groups_index(index: &GroupsIndex) -> Result<(), String> {
-    let path = get_groups_index_path()?;
+fn save_groups_index_for(ctx: &UserContext, index: &GroupsIndex) -> Result<(), String> {
+    let path = get_groups_index_path_for(ctx)?;
     save_json(&path, index)
 }
 
 // ============================================================================
-// Invitations Storage
+// Invitations Storage (uid-indexed, local only)
 // ============================================================================
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -275,8 +404,8 @@ struct InvitationsStore {
     invitations: HashMap<String, GroupInvitation>,
 }
 
-fn load_invitations() -> Result<InvitationsStore, String> {
-    let path = get_invitations_path()?;
+fn load_invitations_for(ctx: &UserContext) -> Result<InvitationsStore, String> {
+    let path = get_invitations_path_for(ctx)?;
     if path.exists() {
         load_json(&path)
     } else {
@@ -284,9 +413,60 @@ fn load_invitations() -> Result<InvitationsStore, String> {
     }
 }
 
-fn save_invitations(store: &InvitationsStore) -> Result<(), String> {
-    let path = get_invitations_path()?;
+fn save_invitations_for(ctx: &UserContext, store: &InvitationsStore) -> Result<(), String> {
+    let path = get_invitations_path_for(ctx)?;
     save_json(&path, store)
+}
+
+// ============================================================================
+// Group Activity Storage
+// ============================================================================
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+struct ActivityStore {
+    events: Vec<GroupActivityEvent>,
+}
+
+fn load_activity_for(ctx: &UserContext, group_id: &str) -> Result<ActivityStore, String> {
+    let path = get_activity_path_for(ctx, group_id)?;
+    if path.exists() {
+        load_json(&path)
+    } else {
+        Ok(ActivityStore::default())
+    }
+}
+
+fn record_activity_for(
+    ctx: &UserContext,
+    group_id: &str,
+    kind: &str,
+    summary: impl Into<String>,
+) -> Result<(), String> {
+    let mut store = load_activity_for(ctx, group_id)?;
+    store.events.push(GroupActivityEvent {
+        id: Uuid::new_v4().to_string(),
+        group_id: group_id.to_string(),
+        actor_id: ctx.user_id.clone(),
+        actor_name: ctx.display_name.clone(),
+        kind: kind.to_string(),
+        summary: summary.into(),
+        timestamp: current_timestamp(),
+    });
+    store.events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    store.events.truncate(MAX_ACTIVITY_EVENTS);
+    let path = get_activity_path_for(ctx, group_id)?;
+    save_json(&path, &store)
+}
+
+fn get_activity_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+) -> Result<Vec<GroupActivityEvent>, String> {
+    let _group = get_group_for(ctx, workspace_id)?;
+    let store = load_activity_for(ctx, workspace_id)?;
+    let mut events = store.events;
+    events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    Ok(events.into_iter().take(MAX_ACTIVITY_EVENTS).collect())
 }
 
 // ============================================================================
@@ -303,29 +483,46 @@ fn role_allows(user_role: &GroupRole, required_role: &GroupRole) -> bool {
     }
 }
 
-/// Check if user can manage group (owner or admin)
 fn can_manage_group(user_role: &GroupRole) -> bool {
     matches!(user_role, GroupRole::Owner | GroupRole::Admin)
 }
 
-/// Check if user can manage members (owner or admin)
-fn can_manage_members(user_role: &GroupRole) -> bool {
-    matches!(user_role, GroupRole::Owner | GroupRole::Admin)
-}
-
-/// Check if user can change roles (owner only for owner/admin changes)
 fn can_change_role(actor_role: &GroupRole, target_role: &GroupRole, new_role: &GroupRole) -> bool {
     match (actor_role, target_role, new_role) {
-        // Owner can do anything
+        (GroupRole::Owner, _, GroupRole::Owner) => false,
         (GroupRole::Owner, _, _) => true,
-        // Admin can only promote/demote members to Member or Admin
         (GroupRole::Admin, GroupRole::Member, GroupRole::Member) => true,
         (GroupRole::Admin, GroupRole::Member, GroupRole::Admin) => true,
         _ => false,
     }
 }
 
-/// Get user's role in a group
+fn validate_ownership_transfer(
+    group: &GroupWorkspace,
+    user_id: &str,
+    new_owner_id: &str,
+) -> Result<usize, String> {
+    if group.owner_id != user_id {
+        return Err("Only the current owner can transfer ownership".to_string());
+    }
+    if new_owner_id == user_id {
+        return Err("You are already the owner of this group".to_string());
+    }
+
+    group
+        .members
+        .iter()
+        .position(|m| m.user_id == new_owner_id)
+        .ok_or_else(|| "New owner must be a current member of the group".to_string())
+}
+
+fn validate_group_settings(settings: &GroupSettings) -> Result<(), String> {
+    if settings.default_role == GroupRole::Owner {
+        return Err("Owner cannot be assigned as a default role".to_string());
+    }
+    Ok(())
+}
+
 fn get_user_role(group: &GroupWorkspace, user_id: &str) -> Option<GroupRole> {
     group
         .members
@@ -334,14 +531,12 @@ fn get_user_role(group: &GroupWorkspace, user_id: &str) -> Option<GroupRole> {
         .map(|m| m.role.clone())
 }
 
-/// Check workspace access permission
 fn check_workspace_permission(
     group: &GroupWorkspace,
     user_id: &str,
     required_role: GroupRole,
 ) -> PermissionCheck {
     let user_role = get_user_role(group, user_id);
-
     let allowed = user_role
         .as_ref()
         .map(|r| role_allows(r, &required_role))
@@ -359,17 +554,125 @@ fn check_workspace_permission(
     }
 }
 
+/// All account-local copies of group metadata currently present on this device.
+fn account_contexts(ctx: &UserContext) -> Result<Vec<UserContext>, String> {
+    let mut contexts = Vec::new();
+
+    let legacy_identity_path = ctx.auraos_root.join(IDENTITY_FILE);
+    if legacy_identity_path.exists() {
+        if let Ok(user) = load_json::<LocalUser>(&legacy_identity_path) {
+            contexts.push(UserContext {
+                user_id: user.id,
+                display_name: user.name,
+                auraos_root: ctx.auraos_root.clone(),
+                root: ctx.auraos_root.clone(),
+            });
+        }
+    }
+
+    let accounts_root = ctx.auraos_root.join(ACCOUNTS_DIR);
+    if accounts_root.exists() {
+        let entries = fs::read_dir(&accounts_root)
+            .map_err(|e| format!("Failed to read account workspaces: {}", e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Failed to read account workspace: {}", e))?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let identity_path = path.join(IDENTITY_FILE);
+            if !identity_path.exists() {
+                continue;
+            }
+            if let Ok(user) = load_json::<LocalUser>(&identity_path) {
+                contexts.push(UserContext {
+                    user_id: user.id,
+                    display_name: user.name,
+                    auraos_root: ctx.auraos_root.clone(),
+                    root: path,
+                });
+            }
+        }
+    }
+
+    if !contexts
+        .iter()
+        .any(|candidate| candidate.root == ctx.root && candidate.user_id == ctx.user_id)
+    {
+        contexts.push(ctx.clone());
+    }
+
+    Ok(contexts)
+}
+
+fn group_copies_for(
+    ctx: &UserContext,
+    group_id: &str,
+) -> Result<Vec<(UserContext, GroupsIndex, GroupWorkspace)>, String> {
+    let mut copies = Vec::new();
+    for account in account_contexts(ctx)? {
+        let index = match load_groups_index_for(&account) {
+            Ok(index) => index,
+            Err(_) => continue,
+        };
+        if let Some(group) = index.groups.get(group_id).cloned() {
+            copies.push((account, index, group));
+        }
+    }
+    Ok(copies)
+}
+
+/// Prefer the owner's copy; otherwise use the most recently updated replica.
+fn authoritative_group_for(ctx: &UserContext, group_id: &str) -> Result<GroupWorkspace, String> {
+    let mut best: Option<(bool, u64, GroupWorkspace)> = None;
+    for (account, _, group) in group_copies_for(ctx, group_id)? {
+        let owner_copy = group.owner_id == account.user_id;
+        let better = best
+            .as_ref()
+            .map(|(best_owner, best_updated, _)| {
+                (owner_copy, group.updated_at) > (*best_owner, *best_updated)
+            })
+            .unwrap_or(true);
+        if better {
+            best = Some((owner_copy, group.updated_at, group));
+        }
+    }
+    best.map(|(_, _, group)| group)
+        .ok_or_else(|| "Group workspace not found".to_string())
+}
+
+fn get_group_for(ctx: &UserContext, workspace_id: &str) -> Result<GroupWorkspace, String> {
+    let group = authoritative_group_for(ctx, workspace_id)?;
+
+    if !group.members.iter().any(|m| m.user_id == ctx.user_id) {
+        return Err("Access denied: not a member of this group".to_string());
+    }
+    Ok(group)
+}
+
+fn require_group_role(
+    ctx: &UserContext,
+    workspace_id: &str,
+    required: GroupRole,
+) -> Result<GroupWorkspace, String> {
+    let group = get_group_for(ctx, workspace_id)?;
+    let check = check_workspace_permission(&group, &ctx.user_id, required);
+    if !check.allowed {
+        return Err(check
+            .reason
+            .unwrap_or("Insufficient permissions".to_string()));
+    }
+    Ok(group)
+}
+
 // ============================================================================
 // Workspace Commands
 // ============================================================================
 
-#[command]
-pub async fn ws_list_workspaces() -> Result<Vec<Workspace>, String> {
-    let user = get_or_create_local_user()?;
+fn list_workspaces_for(ctx: &UserContext) -> Result<Vec<Workspace>, String> {
     let mut workspaces = Vec::new();
 
-    // Personal workspace
-    let personal_root = get_personal_workspace_root()?;
+    let personal_root = get_personal_workspace_root_for(ctx)?;
     workspaces.push(Workspace {
         id: "personal".to_string(),
         name: "Personal".to_string(),
@@ -382,15 +685,13 @@ pub async fn ws_list_workspaces() -> Result<Vec<Workspace>, String> {
             .map(|d| d.as_secs())
             .unwrap_or_else(current_timestamp),
         updated_at: current_timestamp(),
-        owner_id: user.id.clone(),
+        owner_id: ctx.user_id.clone(),
         member_count: 1,
     });
 
-    // Group workspaces
-    let index = load_groups_index()?;
+    let index = load_groups_index_for(ctx)?;
     for group in index.groups.values() {
-        // Only show groups where user is a member
-        if group.members.iter().any(|m| m.user_id == user.id) {
+        if group.members.iter().any(|m| m.user_id == ctx.user_id) {
             workspaces.push(Workspace {
                 id: group.id.clone(),
                 name: group.name.clone(),
@@ -408,11 +709,14 @@ pub async fn ws_list_workspaces() -> Result<Vec<Workspace>, String> {
 }
 
 #[command]
-pub async fn ws_get_workspace(workspace_id: String) -> Result<Workspace, String> {
-    let user = get_or_create_local_user()?;
+pub async fn ws_list_workspaces(user_id: Option<String>) -> Result<Vec<Workspace>, String> {
+    let ctx = resolve_user_context(user_id)?;
+    list_workspaces_for(&ctx)
+}
 
+fn get_workspace_for(ctx: &UserContext, workspace_id: &str) -> Result<Workspace, String> {
     if workspace_id == "personal" {
-        let personal_root = get_personal_workspace_root()?;
+        let personal_root = get_personal_workspace_root_for(ctx)?;
         return Ok(Workspace {
             id: "personal".to_string(),
             name: "Personal".to_string(),
@@ -425,21 +729,12 @@ pub async fn ws_get_workspace(workspace_id: String) -> Result<Workspace, String>
                 .map(|d| d.as_secs())
                 .unwrap_or_else(current_timestamp),
             updated_at: current_timestamp(),
-            owner_id: user.id.clone(),
+            owner_id: ctx.user_id.clone(),
             member_count: 1,
         });
     }
 
-    let index = load_groups_index()?;
-    let group = index
-        .groups
-        .get(&workspace_id)
-        .ok_or("Group workspace not found")?;
-
-    if !group.members.iter().any(|m| m.user_id == user.id) {
-        return Err("Access denied: not a member of this group".to_string());
-    }
-
+    let group = get_group_for(ctx, workspace_id)?;
     Ok(Workspace {
         id: group.id.clone(),
         name: group.name.clone(),
@@ -453,33 +748,39 @@ pub async fn ws_get_workspace(workspace_id: String) -> Result<Workspace, String>
 }
 
 #[command]
-pub async fn ws_create_group_workspace(
-    name: String,
+pub async fn ws_get_workspace(
+    user_id: Option<String>,
+    workspace_id: String,
+) -> Result<Workspace, String> {
+    let ctx = resolve_user_context(user_id)?;
+    get_workspace_for(&ctx, &workspace_id)
+}
+
+fn create_group_for(
+    ctx: &UserContext,
+    name: &str,
     description: Option<String>,
 ) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-
     if name.trim().is_empty() {
         return Err("Group name cannot be empty".to_string());
     }
 
     let group_id = Uuid::new_v4().to_string();
     let now = current_timestamp();
-
     let group = GroupWorkspace {
         id: group_id.clone(),
         name: name.trim().to_string(),
         description: description
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty()),
-        owner_id: user.id.clone(),
-        owner_name: user.name.clone(),
+        owner_id: ctx.user_id.clone(),
+        owner_name: ctx.display_name.clone(),
         members: vec![GroupMember {
-            user_id: user.id.clone(),
-            user_name: user.name.clone(),
+            user_id: ctx.user_id.clone(),
+            user_name: ctx.display_name.clone(),
             role: GroupRole::Owner,
             joined_at: now,
-            invited_by: user.id.clone(),
+            invited_by: ctx.user_id.clone(),
         }],
         created_at: now,
         updated_at: now,
@@ -490,718 +791,946 @@ pub async fn ws_create_group_workspace(
         },
     };
 
-    // Create group workspace directory
-    get_group_workspace_root(&group_id)?;
-
-    // Save to index
-    let mut index = load_groups_index()?;
+    get_group_workspace_root_for(ctx, &group_id)?;
+    let mut index = load_groups_index_for(ctx)?;
     index.groups.insert(group_id.clone(), group.clone());
-    save_groups_index(&index)?;
-
-    // Record activity
-    // TODO: integrate with activity history
+    save_groups_index_for(ctx, &index)?;
+    record_activity_for(
+        ctx,
+        &group_id,
+        "group_created",
+        format!("Created group \"{}\"", group.name),
+    )?;
 
     Ok(group)
 }
 
 #[command]
-pub async fn ws_get_group(workspace_id: String) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-    let index = load_groups_index()?;
+pub async fn ws_create_group_workspace(
+    user_id: Option<String>,
+    name: String,
+    description: Option<String>,
+) -> Result<GroupWorkspace, String> {
+    let ctx = resolve_user_context(user_id)?;
+    create_group_for(&ctx, &name, description)
+}
 
-    let group = index
-        .groups
-        .get(&workspace_id)
-        .ok_or("Group workspace not found")?;
+#[command]
+pub async fn ws_get_group(
+    user_id: Option<String>,
+    workspace_id: String,
+) -> Result<GroupWorkspace, String> {
+    let ctx = resolve_user_context(user_id)?;
+    get_group_for(&ctx, &workspace_id)
+}
 
-    if !group.members.iter().any(|m| m.user_id == user.id) {
-        return Err("Access denied: not a member of this group".to_string());
+#[command]
+pub async fn ws_list_members(
+    user_id: Option<String>,
+    workspace_id: String,
+) -> Result<Vec<GroupMember>, String> {
+    let ctx = resolve_user_context(user_id)?;
+    let group = get_group_for(&ctx, &workspace_id)?;
+    Ok(group.members)
+}
+
+#[command]
+pub async fn ws_get_activity(
+    user_id: Option<String>,
+    workspace_id: String,
+) -> Result<Vec<GroupActivityEvent>, String> {
+    let ctx = resolve_user_context(user_id)?;
+    get_activity_for(&ctx, &workspace_id)
+}
+
+fn rename_group_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    name: &str,
+) -> Result<GroupWorkspace, String> {
+    if name.trim().is_empty() {
+        return Err("Group name cannot be empty".to_string());
+    }
+    let authoritative = authoritative_group_for(ctx, workspace_id)?;
+    let check = check_workspace_permission(&authoritative, &ctx.user_id, GroupRole::Admin);
+    if !check.allowed {
+        return Err(check
+            .reason
+            .unwrap_or("Only owners and admins can rename a group".to_string()));
     }
 
-    Ok(group.clone())
+    let old_name = authoritative.name.clone();
+    let new_name = name.trim().to_string();
+    let updated_at = current_timestamp();
+    let mut updated = None;
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        if let Some(group) = index.groups.get_mut(workspace_id) {
+            group.name = new_name.clone();
+            group.updated_at = updated_at;
+            if account.user_id == authoritative.owner_id {
+                updated = Some(group.clone());
+            }
+        }
+        save_groups_index_for(&account, &index)?;
+    }
+    let updated = updated.ok_or("Group workspace not found")?;
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "group_renamed",
+        format!("Renamed group \"{old_name}\" to \"{new_name}\""),
+    )?;
+    Ok(updated)
+}
+
+#[command]
+pub async fn ws_rename_group(
+    user_id: Option<String>,
+    workspace_id: String,
+    name: String,
+) -> Result<GroupWorkspace, String> {
+    let ctx = resolve_user_context(user_id)?;
+    rename_group_for(&ctx, &workspace_id, &name)
+}
+
+fn update_group_settings_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    settings: GroupSettings,
+) -> Result<GroupWorkspace, String> {
+    validate_group_settings(&settings)?;
+    let authoritative = authoritative_group_for(ctx, workspace_id)?;
+    let check = check_workspace_permission(&authoritative, &ctx.user_id, GroupRole::Owner);
+    if !check.allowed {
+        return Err("Only the owner can change group settings".to_string());
+    }
+
+    let updated_at = current_timestamp();
+    let mut updated = None;
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        if let Some(group) = index.groups.get_mut(workspace_id) {
+            group.settings = settings.clone();
+            group.updated_at = updated_at;
+            if account.user_id == authoritative.owner_id {
+                updated = Some(group.clone());
+            }
+        }
+        save_groups_index_for(&account, &index)?;
+    }
+    let updated = updated.ok_or("Group workspace not found")?;
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "settings_updated",
+        "Updated group settings",
+    )?;
+    Ok(updated)
 }
 
 #[command]
 pub async fn ws_update_group_settings(
+    user_id: Option<String>,
     workspace_id: String,
     settings: GroupSettings,
 ) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-    let mut index = load_groups_index()?;
-    let group_id = workspace_id.clone();
-
-    {
-        let group = index
-            .groups
-            .get_mut(&group_id)
-            .ok_or("Group workspace not found")?;
-
-        // Check permission - only owner can change settings
-        let check = check_workspace_permission(group, &user.id, GroupRole::Owner);
-        if !check.allowed {
-            return Err(check
-                .reason
-                .unwrap_or("Only the owner can change group settings".to_string()));
-        }
-
-        group.settings = settings;
-        group.updated_at = current_timestamp();
-    }
-
-    save_groups_index(&index)?;
-
-    // Return updated group
-    let index = load_groups_index()?;
-    Ok(index.groups.get(&group_id).unwrap().clone())
+    let ctx = resolve_user_context(user_id)?;
+    update_group_settings_for(&ctx, &workspace_id, settings)
 }
 
-#[command]
-pub async fn ws_delete_group(workspace_id: String, confirm: bool) -> Result<(), String> {
-    let user = get_or_create_local_user()?;
-
+fn delete_group_for(ctx: &UserContext, workspace_id: &str, confirm: bool) -> Result<(), String> {
     if !confirm {
         return Err("Deletion requires explicit confirmation".to_string());
     }
 
-    let mut index = load_groups_index()?;
-    let group = index
-        .groups
-        .get(&workspace_id)
-        .ok_or("Group workspace not found")?;
-
-    // Only owner can delete
-    if group.owner_id != user.id {
+    let group = authoritative_group_for(ctx, workspace_id)?;
+    if group.owner_id != ctx.user_id {
         return Err("Only the group owner can delete the group".to_string());
     }
+    let group_name = group.name.clone();
 
-    // Remove group workspace directory
-    let group_root = get_groups_root()?.join(&workspace_id);
-    if group_root.exists() {
-        fs::remove_dir_all(&group_root)
-            .map_err(|e| format!("Failed to remove group workspace: {}", e))?;
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        let group_root = get_group_workspace_root_for(&account, workspace_id)?;
+        if group_root.exists() {
+            fs::remove_dir_all(&group_root)
+                .map_err(|e| format!("Failed to remove group workspace: {}", e))?;
+        }
+        index.groups.remove(workspace_id);
+        save_groups_index_for(&account, &index)?;
     }
 
-    // Remove from index
-    index.groups.remove(&workspace_id);
-    save_groups_index(&index)?;
-
-    // Remove pending invitations for this group
-    let mut invitations = load_invitations()?;
+    let mut invitations = load_invitations_for(ctx)?;
     invitations
         .invitations
         .retain(|_, inv| inv.group_id != workspace_id);
-    save_invitations(&invitations)?;
+    save_invitations_for(ctx, &invitations)?;
 
+    let activity_path = get_activity_path_for(ctx, workspace_id)?;
+    if activity_path.exists() {
+        let _ = fs::remove_file(&activity_path);
+    }
+
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "group_deleted",
+        format!("Deleted group \"{group_name}\""),
+    )?;
     Ok(())
+}
+
+#[command]
+pub async fn ws_delete_group(
+    user_id: Option<String>,
+    workspace_id: String,
+    confirm: bool,
+) -> Result<(), String> {
+    let ctx = resolve_user_context(user_id)?;
+    delete_group_for(&ctx, &workspace_id, confirm)
 }
 
 // ============================================================================
 // Group Membership Commands
 // ============================================================================
 
-#[command]
-pub async fn ws_invite_member(
-    workspace_id: String,
-    invitee_name: String,
+fn invite_member_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    invitee_id: &str,
     role: GroupRole,
 ) -> Result<GroupInvitation, String> {
-    let user = get_or_create_local_user()?;
-    let mut index = load_groups_index()?;
-
-    let group = index
-        .groups
-        .get_mut(&workspace_id)
-        .ok_or("Group workspace not found")?;
-
-    // Check permission
-    let check = check_workspace_permission(group, &user.id, GroupRole::Admin);
-    if !check.allowed {
-        return Err(check
-            .reason
-            .unwrap_or("Only admins and owners can invite members".to_string()));
+    validate_user_id(invitee_id)?;
+    if role == GroupRole::Owner {
+        return Err("Owner role cannot be assigned through an invitation".to_string());
+    }
+    if invitee_id == ctx.user_id {
+        return Err("You are already a member of this group".to_string());
     }
 
-    // Check if user is already a member
-    if group.members.iter().any(|m| m.user_name == invitee_name) {
+    let group = authoritative_group_for(ctx, workspace_id)?;
+    let actor_role =
+        get_user_role(&group, &ctx.user_id).ok_or("Access denied: not a member of this group")?;
+    if !can_manage_group(&actor_role) {
+        return Err("Only owners and admins can invite members".to_string());
+    }
+    if actor_role != GroupRole::Owner && !group.settings.allow_member_invites {
+        return Err("Group settings do not allow admins to invite members".to_string());
+    }
+    if group.members.iter().any(|m| m.user_id == invitee_id) {
         return Err("User is already a member of this group".to_string());
     }
 
-    // Check if there's already a pending invitation
-    let invitations = load_invitations()?;
+    let mut invitations = load_invitations_for(ctx)?;
     if invitations.invitations.values().any(|inv| {
         inv.group_id == workspace_id
-            && inv.invitee_name.as_ref() == Some(&invitee_name)
+            && inv.invitee_id.as_deref() == Some(invitee_id)
             && inv.status == InvitationStatus::Pending
     }) {
-        return Err("A pending invitation already exists for this user".to_string());
+        return Err("A pending local invitation already exists for this user".to_string());
     }
 
+    let now = current_timestamp();
     let invitation = GroupInvitation {
         id: Uuid::new_v4().to_string(),
-        group_id: workspace_id.clone(),
+        group_id: workspace_id.to_string(),
         group_name: group.name.clone(),
-        inviter_id: user.id.clone(),
-        inviter_name: user.name.clone(),
-        invitee_id: None, // Would be resolved if user exists
-        invitee_name: Some(invitee_name.clone()),
+        inviter_id: ctx.user_id.clone(),
+        inviter_name: ctx.display_name.clone(),
+        invitee_id: Some(invitee_id.to_string()),
+        invitee_name: None,
         invitee_email: None,
         role: role.clone(),
         token: generate_secure_token(),
-        created_at: current_timestamp(),
-        expires_at: current_timestamp() + INVITATION_EXPIRY_DAYS * 24 * 60 * 60,
+        created_at: now,
+        expires_at: now + INVITATION_EXPIRY_DAYS * 24 * 60 * 60,
         status: InvitationStatus::Pending,
     };
 
-    // Save invitation
-    let mut store = load_invitations()?;
-    store
+    invitations
         .invitations
         .insert(invitation.id.clone(), invitation.clone());
-    save_invitations(&store)?;
-
-    // TODO: Send notification to invitee (if they exist locally)
-    // For now, invitation is stored locally and can be accepted if the user runs the same app
+    save_invitations_for(ctx, &invitations)?;
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "invitation_created",
+        format!("Created a local {role:?} invitation for account {invitee_id}"),
+    )?;
 
     Ok(invitation)
 }
 
 #[command]
-pub async fn ws_accept_invitation(invitation_id: String) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-    let mut invitations = load_invitations()?;
+#[allow(clippy::too_many_arguments)]
+pub async fn ws_invite_member(
+    user_id: Option<String>,
+    workspace_id: String,
+    invitee_id: Option<String>,
+    invitee_name: Option<String>,
+    role: GroupRole,
+) -> Result<GroupInvitation, String> {
+    let ctx = resolve_user_context(user_id)?;
+    // `invitee_name` is a wire-compatible legacy alias. Its value is treated
+    // strictly as an account UID, never as a display name for authorization.
+    let invitee = invitee_id
+        .or(invitee_name)
+        .ok_or("Invitee AuraOS user ID is required")?;
+    invite_member_for(&ctx, &workspace_id, &invitee, role)
+}
 
-    let invitation = invitations
+fn require_invitation_for(
+    ctx: &UserContext,
+    invitation_id: &str,
+) -> Result<GroupInvitation, String> {
+    let store = load_invitations_for(ctx)?;
+    let invitation = store
         .invitations
-        .get_mut(&invitation_id)
+        .get(invitation_id)
+        .cloned()
         .ok_or("Invitation not found")?;
-
+    if invitation.invitee_id.as_deref() != Some(ctx.user_id.as_str()) {
+        return Err("This invitation is not for your AuraOS account".to_string());
+    }
     if invitation.status != InvitationStatus::Pending {
         return Err(format!(
             "Invitation is no longer valid: {:?}",
             invitation.status
         ));
     }
-
     if invitation.expires_at < current_timestamp() {
-        invitation.status = InvitationStatus::Expired;
-        save_invitations(&invitations)?;
+        let mut store = load_invitations_for(ctx)?;
+        if let Some(inv) = store.invitations.get_mut(invitation_id) {
+            inv.status = InvitationStatus::Expired;
+        }
+        save_invitations_for(ctx, &store)?;
         return Err("Invitation has expired".to_string());
     }
+    if invitation.role == GroupRole::Owner {
+        return Err("Owner role cannot be assigned through an invitation".to_string());
+    }
+    Ok(invitation)
+}
 
-    // Add user to group
-    let mut index = load_groups_index()?;
-    let group_id = invitation.group_id.clone();
-    let role = invitation.role.clone();
-    let inviter_id = invitation.inviter_id.clone();
+fn accept_invitation_for(ctx: &UserContext, invitation_id: &str) -> Result<GroupWorkspace, String> {
+    let invitation = require_invitation_for(ctx, invitation_id)?;
+    let joined_at = current_timestamp();
+    let mut shared_group = authoritative_group_for(ctx, &invitation.group_id)?;
 
+    // Add the invitee to the authoritative snapshot first. Group metadata is
+    // account-scoped, so every existing replica must then receive the same
+    // membership change; otherwise the owner's copy stays stale and denies the
+    // new member even after they accept.
+    if let Some(member) = shared_group
+        .members
+        .iter_mut()
+        .find(|m| m.user_id == ctx.user_id)
     {
-        let group = index
-            .groups
-            .get_mut(&group_id)
-            .ok_or("Group workspace not found")?;
-
-        // Check if already a member
-        if group.members.iter().any(|m| m.user_id == user.id) {
-            invitation.status = InvitationStatus::Accepted;
-            save_invitations(&invitations)?;
-            return Ok(group.clone());
-        }
-
-        group.members.push(GroupMember {
-            user_id: user.id.clone(),
-            user_name: user.name.clone(),
-            role: role.clone(),
-            joined_at: current_timestamp(),
-            invited_by: inviter_id.clone(),
+        member.role = invitation.role.clone();
+    } else {
+        shared_group.members.push(GroupMember {
+            user_id: ctx.user_id.clone(),
+            user_name: ctx.display_name.clone(),
+            role: invitation.role.clone(),
+            joined_at,
+            invited_by: invitation.inviter_id.clone(),
         });
-        group.updated_at = current_timestamp();
     }
+    shared_group.updated_at = joined_at;
 
-    invitation.status = InvitationStatus::Accepted;
-    invitation.invitee_id = Some(user.id.clone());
-
-    save_invitations(&invitations)?;
-    save_groups_index(&index)?;
-
-    // Return updated group
-    let index = load_groups_index()?;
-    Ok(index.groups.get(&group_id).unwrap().clone())
-}
-
-#[command]
-pub async fn ws_reject_invitation(invitation_id: String) -> Result<(), String> {
-    let user = get_or_create_local_user()?;
-    let mut invitations = load_invitations()?;
-
-    let invitation = invitations
-        .invitations
-        .get_mut(&invitation_id)
-        .ok_or("Invitation not found")?;
-
-    if invitation.status != InvitationStatus::Pending {
-        return Err("Invitation is no longer valid".to_string());
-    }
-
-    // Verify the invitation is for this user (by name matching)
-    if invitation.invitee_name.as_ref() != Some(&user.name) {
-        return Err("This invitation is not for you".to_string());
-    }
-
-    invitation.status = InvitationStatus::Rejected;
-    save_invitations(&invitations)?;
-
-    Ok(())
-}
-
-#[command]
-pub async fn ws_revoke_invitation(invitation_id: String) -> Result<(), String> {
-    let user = get_or_create_local_user()?;
-    let mut invitations = load_invitations()?;
-
-    let invitation = invitations
-        .invitations
-        .get_mut(&invitation_id)
-        .ok_or("Invitation not found")?;
-
-    // Only inviter or group admin/owner can revoke
-    let index = load_groups_index()?;
-    let group = index
-        .groups
-        .get(&invitation.group_id)
-        .ok_or("Group workspace not found")?;
-
-    let is_inviter = invitation.inviter_id == user.id;
-    let user_role = get_user_role(group, &user.id);
-    let can_revoke = is_inviter
-        || user_role
-            .as_ref()
-            .map(|r| can_manage_group(r))
-            .unwrap_or(false);
-
-    if !can_revoke {
-        return Err("Only the inviter or group admins/owner can revoke invitations".to_string());
-    }
-
-    if invitation.status != InvitationStatus::Pending {
-        return Err("Invitation is no longer pending".to_string());
-    }
-
-    invitation.status = InvitationStatus::Revoked;
-    save_invitations(&invitations)?;
-
-    Ok(())
-}
-
-#[command]
-pub async fn ws_list_invitations() -> Result<Vec<GroupInvitation>, String> {
-    let user = get_or_create_local_user()?;
-    let invitations = load_invitations()?;
-
-    let mut result = Vec::new();
-    for inv in invitations.invitations.values() {
-        // Show invitations sent by user or received by user (by name match)
-        if inv.inviter_id == user.id || inv.invitee_name.as_ref() == Some(&user.name) {
-            // Don't expose token in list view
-            let mut inv_clone = inv.clone();
-            inv_clone.token = String::new(); // Hide token
-            result.push(inv_clone);
+    for (account, mut index, _) in group_copies_for(ctx, &invitation.group_id)? {
+        let Some(group) = index.groups.get_mut(&invitation.group_id) else {
+            continue;
+        };
+        if let Some(member) = group.members.iter_mut().find(|m| m.user_id == ctx.user_id) {
+            member.role = invitation.role.clone();
+        } else {
+            group.members.push(GroupMember {
+                user_id: ctx.user_id.clone(),
+                user_name: ctx.display_name.clone(),
+                role: invitation.role.clone(),
+                joined_at,
+                invited_by: invitation.inviter_id.clone(),
+            });
         }
+        group.updated_at = joined_at;
+        save_groups_index_for(&account, &index)?;
     }
 
-    // Sort by created_at descending
-    result.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    // Ensure the invitee has their own usable copy even when no replica was
+    // discovered (for example, a first-time account in a fresh test root).
+    get_group_workspace_root_for(ctx, &invitation.group_id)?;
+    let mut own_index = load_groups_index_for(ctx)?;
+    own_index
+        .groups
+        .insert(invitation.group_id.clone(), shared_group.clone());
+    save_groups_index_for(ctx, &own_index)?;
 
+    let result = shared_group;
+
+    let mut store = load_invitations_for(ctx)?;
+    if let Some(inv) = store.invitations.get_mut(invitation_id) {
+        inv.status = InvitationStatus::Accepted;
+        inv.invitee_id = Some(ctx.user_id.clone());
+    }
+    save_invitations_for(ctx, &store)?;
+    record_activity_for(
+        ctx,
+        &invitation.group_id,
+        "invitation_accepted",
+        format!("Accepted local invitation to \"{}\"", invitation.group_name),
+    )?;
     Ok(result)
 }
 
 #[command]
-pub async fn ws_remove_member(
-    workspace_id: String,
-    target_user_id: String,
+pub async fn ws_accept_invitation(
+    user_id: Option<String>,
+    invitation_id: String,
 ) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-    let mut index = load_groups_index()?;
-
-    let group = index
-        .groups
-        .get_mut(&workspace_id)
-        .ok_or("Group workspace not found")?;
-
-    // Check permission - owner or admin can remove members
-    let check = check_workspace_permission(group, &user.id, GroupRole::Admin);
-    if !check.allowed {
-        return Err(check
-            .reason
-            .unwrap_or("Only admins and owners can remove members".to_string()));
-    }
-
-    // Cannot remove owner
-    if target_user_id == group.owner_id {
-        return Err("Cannot remove the group owner".to_string());
-    }
-
-    // Cannot remove self unless leaving
-    if target_user_id == user.id {
-        return Err("Use 'leave group' instead".to_string());
-    }
-
-    // Check actor has higher role than target
-    let actor_role = get_user_role(group, &user.id).unwrap_or(GroupRole::Member);
-    let target_member = group
-        .members
-        .iter()
-        .find(|m| m.user_id == target_user_id)
-        .ok_or("Member not found")?;
-
-    if !can_change_role(&actor_role, &target_member.role, &target_member.role) {
-        return Err("Cannot remove a member with equal or higher role".to_string());
-    }
-
-    let group_id = workspace_id.clone();
-    let target_id = target_user_id.clone();
-
-    {
-        let group = index
-            .groups
-            .get_mut(&group_id)
-            .ok_or("Group workspace not found")?;
-
-        group.members.retain(|m| m.user_id != target_id);
-        group.updated_at = current_timestamp();
-    }
-
-    save_groups_index(&index)?;
-
-    // Return updated group
-    let index = load_groups_index()?;
-    Ok(index.groups.get(&group_id).unwrap().clone())
+    let ctx = resolve_user_context(user_id)?;
+    accept_invitation_for(&ctx, &invitation_id)
 }
 
-#[command]
-pub async fn ws_change_member_role(
-    workspace_id: String,
-    target_user_id: String,
-    new_role: GroupRole,
-) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-    let mut index = load_groups_index()?;
-
-    let group = index
-        .groups
-        .get_mut(&workspace_id)
-        .ok_or("Group workspace not found")?;
-
-    // Check permission - only owner can change roles
-    if group.owner_id != user.id {
-        return Err("Only the group owner can change member roles".to_string());
+fn reject_invitation_for(ctx: &UserContext, invitation_id: &str) -> Result<(), String> {
+    let invitation = require_invitation_for(ctx, invitation_id)?;
+    let mut store = load_invitations_for(ctx)?;
+    if let Some(inv) = store.invitations.get_mut(invitation_id) {
+        inv.status = InvitationStatus::Rejected;
     }
-
-    // Cannot change owner's role
-    if target_user_id == group.owner_id {
-        return Err("Cannot change the owner's role".to_string());
-    }
-
-    let group_id = workspace_id.clone();
-    let target_id = target_user_id.clone();
-
-    {
-        let group = index
-            .groups
-            .get_mut(&group_id)
-            .ok_or("Group workspace not found")?;
-
-        let target_index = group
-            .members
-            .iter()
-            .position(|m| m.user_id == target_id)
-            .ok_or("Member not found")?;
-
-        let target_member = group.members[target_index].clone();
-        let actor_role = GroupRole::Owner; // We already checked owner
-
-        if !can_change_role(&actor_role, &target_member.role, &new_role) {
-            return Err("Cannot assign this role".to_string());
-        }
-
-        group.members[target_index].role = new_role;
-        group.updated_at = current_timestamp();
-    }
-
-    save_groups_index(&index)?;
-
-    // Return updated group
-    let index = load_groups_index()?;
-    Ok(index.groups.get(&group_id).unwrap().clone())
-}
-
-#[command]
-pub async fn ws_leave_group(workspace_id: String) -> Result<(), String> {
-    let user = get_or_create_local_user()?;
-    let mut index = load_groups_index()?;
-    let group_id = workspace_id.clone();
-    let user_id = user.id.clone();
-
-    {
-        let group = index
-            .groups
-            .get_mut(&group_id)
-            .ok_or("Group workspace not found")?;
-
-        // Owner cannot leave without transferring ownership or deleting
-        if group.owner_id == user_id {
-            return Err(
-                "Owner cannot leave the group. Transfer ownership or delete the group instead."
-                    .to_string(),
-            );
-        }
-
-        let was_member = group.members.iter().any(|m| m.user_id == user_id);
-        if !was_member {
-            return Err("You are not a member of this group".to_string());
-        }
-
-        group.members.retain(|m| m.user_id != user_id);
-        group.updated_at = current_timestamp();
-    }
-
-    save_groups_index(&index)?;
+    save_invitations_for(ctx, &store)?;
+    record_activity_for(
+        ctx,
+        &invitation.group_id,
+        "invitation_rejected",
+        format!("Rejected local invitation to \"{}\"", invitation.group_name),
+    )?;
     Ok(())
 }
 
 #[command]
+pub async fn ws_reject_invitation(
+    user_id: Option<String>,
+    invitation_id: String,
+) -> Result<(), String> {
+    let ctx = resolve_user_context(user_id)?;
+    reject_invitation_for(&ctx, &invitation_id)
+}
+
+fn revoke_invitation_for(ctx: &UserContext, invitation_id: &str) -> Result<(), String> {
+    let mut store = load_invitations_for(ctx)?;
+    let invitation = store
+        .invitations
+        .get(invitation_id)
+        .cloned()
+        .ok_or("Invitation not found")?;
+    if invitation.status != InvitationStatus::Pending {
+        return Err("Invitation is no longer pending".to_string());
+    }
+
+    let index = load_groups_index_for(ctx)?;
+    let user_role = index
+        .groups
+        .get(&invitation.group_id)
+        .and_then(|group| get_user_role(group, &ctx.user_id));
+    let can_revoke = invitation.inviter_id == ctx.user_id
+        || user_role.as_ref().map(can_manage_group).unwrap_or(false);
+    if !can_revoke {
+        return Err("Only the inviter or group admins/owner can revoke invitations".to_string());
+    }
+
+    if let Some(inv) = store.invitations.get_mut(invitation_id) {
+        inv.status = InvitationStatus::Revoked;
+    }
+    save_invitations_for(ctx, &store)?;
+    record_activity_for(
+        ctx,
+        &invitation.group_id,
+        "invitation_revoked",
+        format!(
+            "Revoked local invitation for account {:?}",
+            invitation.invitee_id
+        ),
+    )?;
+    Ok(())
+}
+
+#[command]
+pub async fn ws_revoke_invitation(
+    user_id: Option<String>,
+    invitation_id: String,
+) -> Result<(), String> {
+    let ctx = resolve_user_context(user_id)?;
+    revoke_invitation_for(&ctx, &invitation_id)
+}
+
+fn list_invitations_for(
+    ctx: &UserContext,
+    workspace_id: Option<&str>,
+) -> Result<Vec<GroupInvitation>, String> {
+    let store = load_invitations_for(ctx)?;
+    let mut result = Vec::new();
+    for inv in store.invitations.values() {
+        let is_recipient = inv.invitee_id.as_deref() == Some(ctx.user_id.as_str());
+        let is_sender = inv.inviter_id == ctx.user_id;
+        if !is_recipient && !is_sender {
+            continue;
+        }
+        if let Some(expected) = workspace_id {
+            if inv.group_id != expected {
+                continue;
+            }
+        }
+        let mut clone = inv.clone();
+        clone.token = String::new();
+        result.push(clone);
+    }
+    result.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(result)
+}
+
+#[command]
+pub async fn ws_list_invitations(
+    user_id: Option<String>,
+    workspace_id: Option<String>,
+) -> Result<Vec<GroupInvitation>, String> {
+    let ctx = resolve_user_context(user_id)?;
+    list_invitations_for(&ctx, workspace_id.as_deref())
+}
+
+fn remove_member_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    target_user_id: &str,
+) -> Result<GroupWorkspace, String> {
+    let group = require_group_role(ctx, workspace_id, GroupRole::Admin)?;
+    if target_user_id == group.owner_id {
+        return Err("Cannot remove the group owner".to_string());
+    }
+    if target_user_id == ctx.user_id {
+        return Err("Use 'leave group' instead".to_string());
+    }
+
+    let actor_role =
+        get_user_role(&group, &ctx.user_id).ok_or("Access denied: not a member of this group")?;
+    let target = group
+        .members
+        .iter()
+        .find(|m| m.user_id == target_user_id)
+        .ok_or("Member not found")?;
+    if !can_change_role(&actor_role, &target.role, &target.role) {
+        return Err("Cannot remove a member with equal or higher role".to_string());
+    }
+    let target_name = target.user_name.clone();
+    let updated_at = current_timestamp();
+
+    let mut updated = group.clone();
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        if let Some(group) = index.groups.get_mut(workspace_id) {
+            group.members.retain(|m| m.user_id != target_user_id);
+            group.updated_at = updated_at;
+            if account.user_id == group.owner_id {
+                updated = group.clone();
+            }
+        }
+        save_groups_index_for(&account, &index)?;
+    }
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "member_removed",
+        format!("Removed {target_name} from the group"),
+    )?;
+    Ok(updated)
+}
+
+#[command]
+pub async fn ws_remove_member(
+    user_id: Option<String>,
+    workspace_id: String,
+    target_user_id: String,
+) -> Result<GroupWorkspace, String> {
+    let ctx = resolve_user_context(user_id)?;
+    remove_member_for(&ctx, &workspace_id, &target_user_id)
+}
+
+fn change_member_role_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    target_user_id: &str,
+    new_role: GroupRole,
+) -> Result<GroupWorkspace, String> {
+    if new_role == GroupRole::Owner {
+        return Err("Use transfer ownership to change the group owner".to_string());
+    }
+    let group = require_group_role(ctx, workspace_id, GroupRole::Owner)?;
+    if target_user_id == group.owner_id {
+        return Err("Cannot change the owner's role".to_string());
+    }
+    if target_user_id == ctx.user_id {
+        return Err("Use transfer ownership to change your own role".to_string());
+    }
+
+    let target = group
+        .members
+        .iter()
+        .find(|m| m.user_id == target_user_id)
+        .cloned()
+        .ok_or("Member not found")?;
+    if !can_change_role(&GroupRole::Owner, &target.role, &new_role) {
+        return Err("Cannot assign this role".to_string());
+    }
+
+    let updated_at = current_timestamp();
+    let mut updated = group.clone();
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        if let Some(group) = index.groups.get_mut(workspace_id) {
+            if let Some(member) = group
+                .members
+                .iter_mut()
+                .find(|m| m.user_id == target_user_id)
+            {
+                member.role = new_role.clone();
+            }
+            group.updated_at = updated_at;
+            if account.user_id == group.owner_id {
+                updated = group.clone();
+            }
+        }
+        save_groups_index_for(&account, &index)?;
+    }
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "member_role_changed",
+        format!("Changed {target:?} role to {new_role:?}"),
+    )?;
+    Ok(updated)
+}
+
+#[command]
+pub async fn ws_change_member_role(
+    user_id: Option<String>,
+    workspace_id: String,
+    target_user_id: String,
+    new_role: GroupRole,
+) -> Result<GroupWorkspace, String> {
+    let ctx = resolve_user_context(user_id)?;
+    change_member_role_for(&ctx, &workspace_id, &target_user_id, new_role)
+}
+
+fn leave_group_for(ctx: &UserContext, workspace_id: &str) -> Result<(), String> {
+    let group = get_group_for(ctx, workspace_id)?;
+    if group.owner_id == ctx.user_id {
+        return Err(
+            "Owner cannot leave the group. Transfer ownership or delete the group instead."
+                .to_string(),
+        );
+    }
+
+    let updated_at = current_timestamp();
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        if let Some(group) = index.groups.get_mut(workspace_id) {
+            group.members.retain(|m| m.user_id != ctx.user_id);
+            group.updated_at = updated_at;
+        }
+        save_groups_index_for(&account, &index)?;
+    }
+    record_activity_for(ctx, workspace_id, "member_left", "Left the group")?;
+    Ok(())
+}
+
+#[command]
+pub async fn ws_leave_group(user_id: Option<String>, workspace_id: String) -> Result<(), String> {
+    let ctx = resolve_user_context(user_id)?;
+    leave_group_for(&ctx, &workspace_id)
+}
+
+fn transfer_ownership_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    new_owner_id: &str,
+) -> Result<GroupWorkspace, String> {
+    let group = get_group_for(ctx, workspace_id)?;
+    let member_index = validate_ownership_transfer(&group, &ctx.user_id, new_owner_id)?;
+    let new_owner_name = group.members[member_index].user_name.clone();
+    let updated_at = current_timestamp();
+
+    let mut updated = group.clone();
+    for (account, mut index, _) in group_copies_for(ctx, workspace_id)? {
+        if let Some(group) = index.groups.get_mut(workspace_id) {
+            for member in group.members.iter_mut() {
+                if member.user_id == new_owner_id {
+                    member.role = GroupRole::Owner;
+                    member.user_name = new_owner_name.clone();
+                } else if member.role == GroupRole::Owner {
+                    member.role = GroupRole::Admin;
+                }
+            }
+            group.owner_id = new_owner_id.to_string();
+            group.owner_name = new_owner_name.clone();
+            group.updated_at = updated_at;
+            if account.user_id == new_owner_id {
+                updated = group.clone();
+            }
+        }
+        save_groups_index_for(&account, &index)?;
+    }
+    record_activity_for(
+        ctx,
+        workspace_id,
+        "ownership_transferred",
+        format!("Transferred ownership to {new_owner_name}"),
+    )?;
+    Ok(updated)
+}
+
+#[command]
 pub async fn ws_transfer_ownership(
+    user_id: Option<String>,
     workspace_id: String,
     new_owner_id: String,
 ) -> Result<GroupWorkspace, String> {
-    let user = get_or_create_local_user()?;
-    let mut index = load_groups_index()?;
-    let group_id = workspace_id.clone();
-    let user_id = user.id.clone();
-
-    {
-        let group = index
-            .groups
-            .get_mut(&group_id)
-            .ok_or("Group workspace not found")?;
-
-        // Only current owner can transfer
-        if group.owner_id != user_id {
-            return Err("Only the current owner can transfer ownership".to_string());
-        }
-
-        // New owner must be a member
-        let member_index = group
-            .members
-            .iter()
-            .position(|m| m.user_id == new_owner_id)
-            .ok_or("New owner must be a current member of the group".to_string())?;
-
-        // Swap roles
-        group.members[member_index].role = GroupRole::Owner;
-        group.owner_id = new_owner_id.clone();
-        group.owner_name = group.members[member_index].user_name.clone();
-
-        // Former owner becomes admin
-        let former_owner_index = group
-            .members
-            .iter()
-            .position(|m| m.user_id == user_id)
-            .ok_or("Former owner not found in members".to_string())?;
-        group.members[former_owner_index].role = GroupRole::Admin;
-
-        group.updated_at = current_timestamp();
-    }
-
-    save_groups_index(&index)?;
-
-    // Return updated group
-    let index = load_groups_index()?;
-    Ok(index.groups.get(&group_id).unwrap().clone())
+    let ctx = resolve_user_context(user_id)?;
+    transfer_ownership_for(&ctx, &workspace_id, &new_owner_id)
 }
 
 // ============================================================================
 // Workspace File Operations
 // ============================================================================
 
-fn get_workspace_root(workspace_id: &str) -> Result<PathBuf, String> {
+fn get_workspace_root_for(ctx: &UserContext, workspace_id: &str) -> Result<PathBuf, String> {
     if workspace_id == "personal" {
-        get_personal_workspace_root()
+        get_personal_workspace_root_for(ctx)
     } else {
-        get_group_workspace_root(workspace_id)
+        get_group_workspace_root_for(ctx, workspace_id)
     }
+}
+
+fn check_file_permission(ctx: &UserContext, workspace_id: &str) -> Result<GroupWorkspace, String> {
+    if workspace_id == "personal" {
+        return Ok(GroupWorkspace {
+            id: "personal".to_string(),
+            name: "Personal".to_string(),
+            description: None,
+            owner_id: ctx.user_id.clone(),
+            owner_name: ctx.display_name.clone(),
+            members: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+            settings: GroupSettings {
+                allow_member_invites: false,
+                require_approval: false,
+                default_role: GroupRole::Member,
+            },
+        });
+    }
+    require_group_role(ctx, workspace_id, GroupRole::Member)
+}
+
+fn validate_import_sources(
+    ctx: &UserContext,
+    home_root: &Path,
+    workspace_root: &Path,
+    paths: &[String],
+    source_workspace_id: Option<&str>,
+) -> Result<(), String> {
+    let auraos_root = fs::canonicalize(&ctx.auraos_root)
+        .map_err(|e| format!("Failed to canonicalize AuraOS root: {}", e))?;
+    let allowed_root = match source_workspace_id {
+        Some(id) => {
+            check_file_permission(ctx, id)?;
+            Some(
+                fs::canonicalize(get_workspace_root_for(ctx, id)?)
+                    .map_err(|e| format!("Failed to canonicalize source workspace: {}", e))?,
+            )
+        }
+        None => None,
+    };
+    let _ = workspace_root;
+
+    for requested in paths {
+        let (_, resolved) = match internal::resolve_path_within_base(home_root, requested) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        if !resolved.exists() {
+            continue;
+        }
+        let canonical = match fs::canonicalize(&resolved) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+
+        if let Some(allowed) = &allowed_root {
+            if canonical.starts_with(allowed) {
+                continue;
+            }
+            if path_is_inside_auraos_workspace_tree(&canonical, &auraos_root) {
+                return Err(format!(
+                    "{requested}: source belongs to a different AuraOS workspace"
+                ));
+            }
+            return Err(format!(
+                "{requested}: source is not inside the authorized workspace"
+            ));
+        }
+
+        if path_is_inside_auraos_workspace_tree(&canonical, &auraos_root) {
+            return Err(format!(
+                "{requested}: importing AuraOS workspace files requires an explicit source workspace id"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn get_home_root() -> Result<PathBuf, String> {
+    dirs::home_dir().ok_or("Could not determine home directory".to_string())
+}
+
+fn import_to_workspace_for(
+    ctx: &UserContext,
+    workspace_id: &str,
+    paths: Vec<String>,
+    source_workspace_id: Option<&str>,
+    home_root: &Path,
+) -> Result<crate::filesystem::ImportResult, String> {
+    check_file_permission(ctx, workspace_id)?;
+    let workspace_root = get_workspace_root_for(ctx, workspace_id)?;
+    validate_import_sources(ctx, home_root, &workspace_root, &paths, source_workspace_id)?;
+
+    let result = internal::import_to_workspace_impl(home_root, &workspace_root, paths)?;
+    if result.imported_count > 0 && workspace_id != "personal" {
+        record_activity_for(
+            ctx,
+            workspace_id,
+            "files_imported",
+            format!(
+                "Imported {} item(s) ({} bytes)",
+                result.imported_count, result.total_size
+            ),
+        )?;
+    }
+    Ok(result)
 }
 
 #[command]
 pub async fn ws_read_dir(
+    user_id: Option<String>,
     workspace_id: String,
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<crate::filesystem::ReadDirResult, String> {
-    let user = get_or_create_local_user()?;
-
-    // Verify workspace access
-    if workspace_id != "personal" {
-        let index = load_groups_index()?;
-        let group = index
-            .groups
-            .get(&workspace_id)
-            .ok_or("Group workspace not found")?;
-
-        if !group.members.iter().any(|m| m.user_id == user.id) {
-            return Err("Access denied: not a member of this workspace".to_string());
-        }
-    }
-
-    let workspace_root = get_workspace_root(&workspace_id)?;
+    let ctx = resolve_user_context(user_id)?;
+    check_file_permission(&ctx, &workspace_id)?;
+    let workspace_root = get_workspace_root_for(&ctx, &workspace_id)?;
     let relative_path = path.trim_start_matches('/');
-
-    // Use existing filesystem read_dir logic
     internal::read_dir_impl(workspace_root, relative_path, offset, limit)
 }
 
 #[command]
 pub async fn ws_import_to_workspace(
+    user_id: Option<String>,
     workspace_id: String,
     paths: Vec<String>,
+    source_workspace_id: Option<String>,
 ) -> Result<crate::filesystem::ImportResult, String> {
-    let user = get_or_create_local_user()?;
+    let ctx = resolve_user_context(user_id)?;
+    let home = get_home_root()?;
+    import_to_workspace_for(
+        &ctx,
+        &workspace_id,
+        paths,
+        source_workspace_id.as_deref(),
+        &home,
+    )
+}
 
-    // Verify workspace access
+#[command]
+pub async fn ws_create_folder(
+    user_id: Option<String>,
+    workspace_id: String,
+    path: String,
+    name: String,
+) -> Result<crate::filesystem::FileEntry, String> {
+    let ctx = resolve_user_context(user_id)?;
+    check_file_permission(&ctx, &workspace_id)?;
+    let workspace_root = get_workspace_root_for(&ctx, &workspace_id)?;
+    let result = internal::create_folder_impl(workspace_root.clone(), &path, &name)?;
     if workspace_id != "personal" {
-        let index = load_groups_index()?;
-        let group = index
-            .groups
-            .get(&workspace_id)
-            .ok_or("Group workspace not found")?;
-
-        if !group.members.iter().any(|m| m.user_id == user.id) {
-            return Err("Access denied: not a member of this workspace".to_string());
-        }
-
-        // Check if user has at least Member role (can add files)
-        let check = check_workspace_permission(group, &user.id, GroupRole::Member);
-        if !check.allowed {
-            return Err(check
-                .reason
-                .unwrap_or("Insufficient permissions to add files".to_string()));
-        }
+        record_activity_for(
+            &ctx,
+            &workspace_id,
+            "folder_created",
+            format!("Created folder \"{}\"", result.name),
+        )?;
     }
-
-    let workspace_root = get_workspace_root(&workspace_id)?;
-
-    // Use existing import logic
-    internal::import_to_workspace_impl(&get_home_root()?, &workspace_root, paths)
+    Ok(result)
 }
 
 #[command]
 pub async fn ws_delete_workspace_item(
+    user_id: Option<String>,
     workspace_id: String,
     path: String,
 ) -> Result<crate::filesystem::DeleteResult, String> {
-    let user = get_or_create_local_user()?;
-
-    // Verify workspace access
+    let ctx = resolve_user_context(user_id)?;
+    check_file_permission(&ctx, &workspace_id)?;
+    let workspace_root = get_workspace_root_for(&ctx, &workspace_id)?;
+    let result = internal::delete_workspace_item_impl(&workspace_root, &path)?;
     if workspace_id != "personal" {
-        let index = load_groups_index()?;
-        let group = index
-            .groups
-            .get(&workspace_id)
-            .ok_or("Group workspace not found")?;
-
-        if !group.members.iter().any(|m| m.user_id == user.id) {
-            return Err("Access denied: not a member of this workspace".to_string());
-        }
-
-        // Check if user has at least Member role (can delete files)
-        let check = check_workspace_permission(group, &user.id, GroupRole::Member);
-        if !check.allowed {
-            return Err(check
-                .reason
-                .unwrap_or("Insufficient permissions to delete files".to_string()));
-        }
+        record_activity_for(
+            &ctx,
+            &workspace_id,
+            "file_deleted",
+            format!("Deleted \"{}\"", result.path),
+        )?;
     }
-
-    let workspace_root = get_workspace_root(&workspace_id)?;
-
-    // Use existing delete logic
-    internal::delete_workspace_item_impl(&workspace_root, &path)
+    Ok(result)
 }
 
 #[command]
 pub async fn ws_move_file(
+    user_id: Option<String>,
     workspace_id: String,
     source: String,
     destination: String,
 ) -> Result<crate::filesystem::FileMoveResult, String> {
-    let user = get_or_create_local_user()?;
-
-    // Verify workspace access
+    let ctx = resolve_user_context(user_id)?;
+    check_file_permission(&ctx, &workspace_id)?;
+    let workspace_root = get_workspace_root_for(&ctx, &workspace_id)?;
+    let result = internal::move_file_impl(&workspace_root, &source, &destination).await?;
     if workspace_id != "personal" {
-        let index = load_groups_index()?;
-        let group = index
-            .groups
-            .get(&workspace_id)
-            .ok_or("Group workspace not found")?;
-
-        if !group.members.iter().any(|m| m.user_id == user.id) {
-            return Err("Access denied: not a member of this workspace".to_string());
-        }
-
-        let check = check_workspace_permission(group, &user.id, GroupRole::Member);
-        if !check.allowed {
-            return Err(check
-                .reason
-                .unwrap_or("Insufficient permissions".to_string()));
-        }
+        record_activity_for(
+            &ctx,
+            &workspace_id,
+            "file_moved",
+            format!("Moved \"{source}\" to \"{destination}\""),
+        )?;
     }
-
-    let workspace_root = get_workspace_root(&workspace_id)?;
-
-    // Use existing move logic
-    internal::move_file_impl(&workspace_root, &source, &destination).await
+    Ok(result)
 }
 
 #[command]
 pub async fn ws_rename_file(
+    user_id: Option<String>,
     workspace_id: String,
     path: String,
     new_name: String,
 ) -> Result<crate::filesystem::FileRenameResult, String> {
-    let user = get_or_create_local_user()?;
-
-    // Verify workspace access
-    if workspace_id != "personal" {
-        let index = load_groups_index()?;
-        let group = index
-            .groups
-            .get(&workspace_id)
-            .ok_or("Group workspace not found")?;
-
-        if !group.members.iter().any(|m| m.user_id == user.id) {
-            return Err("Access denied: not a member of this workspace".to_string());
-        }
-
-        let check = check_workspace_permission(group, &user.id, GroupRole::Member);
-        if !check.allowed {
-            return Err(check
-                .reason
-                .unwrap_or("Insufficient permissions".to_string()));
-        }
+    let ctx = resolve_user_context(user_id)?;
+    check_file_permission(&ctx, &workspace_id)?;
+    let workspace_root = get_workspace_root_for(&ctx, &workspace_id)?;
+    let result = internal::rename_file_impl(&workspace_root, &path, &new_name)?;
+    if workspace_id != "personal" && result.success {
+        record_activity_for(
+            &ctx,
+            &workspace_id,
+            "file_renamed",
+            format!("Renamed \"{path}\" to \"{new_name}\""),
+        )?;
     }
-
-    let workspace_root = get_workspace_root(&workspace_id)?;
-
-    // Use existing rename logic
-    internal::rename_file_impl(&workspace_root, &path, &new_name)
-}
-
-// ============================================================================
-// Helper functions for filesystem module
-// ============================================================================
-
-fn get_home_root() -> Result<PathBuf, String> {
-    dirs::home_dir().ok_or("Could not determine home directory".to_string())
+    Ok(result)
 }
 
 // Re-export filesystem types for use in commands
@@ -1213,8 +1742,6 @@ pub use crate::filesystem::{
 pub mod internal {
     use super::*;
     use std::collections::HashSet;
-    use std::fs;
-    use std::path::Path;
 
     pub fn read_dir_impl(
         workspace_root: PathBuf,
@@ -1222,14 +1749,12 @@ pub mod internal {
         offset: Option<usize>,
         limit: Option<usize>,
     ) -> Result<ReadDirResult, String> {
-        // Reuse existing read_dir logic from filesystem module
         let full_path = if relative_path.is_empty() || relative_path == "." {
             workspace_root.clone()
         } else {
             workspace_root.join(relative_path)
         };
 
-        // Validate path is within workspace
         let workspace_canonical = fs::canonicalize(&workspace_root)
             .map_err(|e| format!("Failed to canonicalize workspace: {}", e))?;
         let target_canonical = fs::canonicalize(&full_path)
@@ -1239,62 +1764,70 @@ pub mod internal {
             return Err("Access denied: path resolves outside workspace".to_string());
         }
 
-        // Read directory entries
-        let entries =
-            fs::read_dir(&full_path).map_err(|e| format!("Failed to read directory: {}", e))?;
+        let entries: Vec<_> = fs::read_dir(&full_path)
+            .map_err(|e| format!("Failed to read directory: {}", e))?
+            .collect();
+        let total_count = entries.len();
 
         let mut results = Vec::new();
         let mut errors = Vec::new();
-        let mut count = 0;
         let offset = offset.unwrap_or(0);
-        let limit = limit.unwrap_or(2000);
+        let limit = limit.unwrap_or(2000).min(2000);
 
-        for entry in entries {
-            if count >= offset + limit {
+        for (index, entry) in entries.into_iter().enumerate() {
+            if index < offset {
+                continue;
+            }
+            if results.len() >= limit {
                 break;
             }
 
             let entry = match entry {
-                Ok(e) => e,
-                Err(e) => {
-                    errors.push(format!("Failed to read entry: {}", e));
+                Ok(entry) => entry,
+                Err(error) => {
+                    errors.push(format!("Failed to read entry: {}", error));
                     continue;
                 }
             };
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    errors.push(format!(
+                        "Failed to read metadata for '{}': {}",
+                        entry.file_name().to_string_lossy(),
+                        error
+                    ));
+                    continue;
+                }
+            };
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64);
 
-            if count >= offset {
-                let metadata = entry.metadata().map_err(|e| e.to_string())?;
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-
-                results.push(crate::filesystem::FileEntry {
-                    name: entry.file_name().to_string_lossy().to_string(),
-                    path: entry
-                        .path()
-                        .strip_prefix(&workspace_root)
-                        .unwrap_or(&entry.path())
-                        .to_string_lossy()
-                        .to_string(),
-                    is_dir: metadata.is_dir(),
-                    is_file: metadata.is_file(),
-                    is_symlink: metadata.file_type().is_symlink(),
-                    size: metadata.len(),
-                    modified,
-                    extension: entry
-                        .path()
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_string()),
-                });
-            }
-            count += 1;
+            results.push(crate::filesystem::FileEntry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                path: entry
+                    .path()
+                    .strip_prefix(&workspace_root)
+                    .unwrap_or(&entry.path())
+                    .to_string_lossy()
+                    .to_string(),
+                is_dir: metadata.is_dir(),
+                is_file: metadata.is_file(),
+                is_symlink: metadata.file_type().is_symlink(),
+                size: metadata.len(),
+                modified,
+                extension: entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| extension.to_string()),
+            });
         }
 
-        let total_count = fs::read_dir(&full_path).map(|d| d.count()).unwrap_or(0);
-        let truncated = count > offset + limit;
+        let truncated = total_count.saturating_sub(offset) > limit;
 
         Ok(ReadDirResult {
             entries: results,
@@ -1304,12 +1837,60 @@ pub mod internal {
         })
     }
 
+    pub fn create_folder_impl(
+        workspace_root: PathBuf,
+        path: &str,
+        name: &str,
+    ) -> Result<crate::filesystem::FileEntry, String> {
+        validate_filename(name)?;
+        let parent = if path.trim().is_empty() || path.trim() == "." {
+            workspace_root.clone()
+        } else {
+            workspace_root.join(path.trim_start_matches('/'))
+        };
+
+        let workspace_canonical = fs::canonicalize(&workspace_root)
+            .map_err(|e| format!("Failed to canonicalize workspace: {}", e))?;
+        let parent_canonical =
+            fs::canonicalize(&parent).map_err(|e| format!("Folder path does not exist: {}", e))?;
+        if !parent_canonical.starts_with(&workspace_canonical) {
+            return Err("Access denied: path resolves outside workspace".to_string());
+        }
+
+        let destination = parent_canonical.join(name);
+        if destination.exists() {
+            return Err("A file or folder with that name already exists".to_string());
+        }
+        fs::create_dir(&destination).map_err(|e| format!("Failed to create folder: {}", e))?;
+        let metadata = fs::metadata(&destination)
+            .map_err(|e| format!("Failed to read folder metadata: {}", e))?;
+        let relative = destination
+            .strip_prefix(&workspace_canonical)
+            .unwrap_or(&destination)
+            .to_string_lossy()
+            .to_string();
+
+        Ok(crate::filesystem::FileEntry {
+            name: name.to_string(),
+            path: relative,
+            is_dir: true,
+            is_file: false,
+            is_symlink: false,
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64),
+            extension: None,
+        })
+    }
+
     pub fn import_to_workspace_impl(
         home: &Path,
         workspace_root: &Path,
         paths: Vec<String>,
     ) -> Result<ImportResult, String> {
-        // Reuse existing import logic
         let home_canonical =
             fs::canonicalize(home).map_err(|e| format!("Failed to canonicalize home: {}", e))?;
 
@@ -1342,7 +1923,6 @@ pub mod internal {
                 continue;
             }
 
-            // Prevent copying workspace into itself
             if canonical.starts_with(&workspace_canonical) {
                 errors.push(format!("{}: cannot copy workspace into itself", requested));
                 continue;
@@ -1361,7 +1941,6 @@ pub mod internal {
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| format!("{}: invalid filename", requested))?;
 
-            // Validate filename
             validate_filename(name)?;
 
             let final_dst = unique_workspace_destination(workspace_root, name);
@@ -1398,7 +1977,6 @@ pub mod internal {
     ) -> Result<DeleteResult, String> {
         let target = workspace_root.join(path);
 
-        // Validate target is within workspace
         let workspace_canonical = fs::canonicalize(workspace_root)
             .map_err(|e| format!("Failed to canonicalize workspace: {}", e))?;
         let target_canonical =
@@ -1408,7 +1986,6 @@ pub mod internal {
             return Err("Access denied: path resolves outside workspace".to_string());
         }
 
-        // Cannot delete workspace root
         if target_canonical == workspace_canonical {
             return Err("Cannot delete workspace root".to_string());
         }
@@ -1452,7 +2029,6 @@ pub mod internal {
             return Err("Destination already exists".to_string());
         }
 
-        // Use safe move
         crate::filesystem::safe_ops::safe_move(&src, &dst)
             .await
             .map_err(|e| format!("Failed to move: {}", e))?;
@@ -1501,8 +2077,7 @@ pub mod internal {
         })
     }
 
-    // Reuse existing helpers from filesystem module
-    fn resolve_path_within_base(
+    pub fn resolve_path_within_base(
         base: &Path,
         requested: &str,
     ) -> Result<(PathBuf, PathBuf), String> {
@@ -1533,5 +2108,369 @@ pub mod internal {
 
     fn validate_filename(name: &str) -> Result<(), String> {
         crate::filesystem::validate_filename(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_ctx(root: &Path, user_id: &str) -> UserContext {
+        let dir = root
+            .join(ACCOUNTS_DIR)
+            .join(safe_user_dir(user_id).unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        let ctx = UserContext {
+            user_id: user_id.to_string(),
+            display_name: user_id.to_string(),
+            auraos_root: root.to_path_buf(),
+            root: dir,
+        };
+        get_or_create_local_user_in(&ctx).unwrap();
+        ctx
+    }
+
+    fn add_member(ctx: &UserContext, group_id: &str, user_id: &str, role: GroupRole) {
+        let invitation = invite_member_for(ctx, group_id, user_id, role).unwrap();
+        let invitee_ctx = test_ctx(&ctx.auraos_root, user_id);
+        accept_invitation_for(&invitee_ctx, &invitation.id).unwrap();
+    }
+
+    #[test]
+    fn read_dir_impl_reports_truncation_and_millisecond_timestamps() {
+        let root =
+            std::env::temp_dir().join(format!("auraos_workspace_read_dir_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..3 {
+            fs::write(root.join(format!("file-{index}.txt")), b"content").unwrap();
+        }
+
+        let result = internal::read_dir_impl(root.clone(), ".", Some(0), Some(2)).unwrap();
+
+        assert_eq!(result.entries.len(), 2);
+        assert_eq!(result.total_count, 3);
+        assert!(
+            result.truncated,
+            "a partial listing must be marked truncated"
+        );
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        for entry in &result.entries {
+            let modified = entry
+                .modified
+                .expect("modified timestamp should be present");
+            assert!(
+                modified > 1_000_000_000_000 && modified <= now_ms + 60_000,
+                "modified timestamp must be milliseconds, got {modified}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_path_like_group_ids_and_user_ids() {
+        assert!(validate_group_id("../outside").is_err());
+        assert!(validate_group_id("..\\outside").is_err());
+        assert!(validate_group_id("personal").is_err());
+        assert!(validate_group_id("550e8400-e29b-41d4-a716-446655440000").is_ok());
+
+        assert!(validate_user_id("").is_err());
+        assert!(validate_user_id("../other-account").is_ok()); // encoded, not used as a path
+        assert!(safe_user_dir("../other-account").unwrap().contains("..") == false);
+        assert!(validate_user_id("line\nbreak").is_err());
+        assert!(validate_user_id(&"x".repeat(129)).is_err());
+    }
+
+    fn sample_group() -> GroupWorkspace {
+        let member = |id: &str, name: &str, role: GroupRole| GroupMember {
+            user_id: id.to_string(),
+            user_name: name.to_string(),
+            role,
+            joined_at: 1,
+            invited_by: "owner".to_string(),
+        };
+
+        GroupWorkspace {
+            id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            name: "Test Group".to_string(),
+            description: None,
+            owner_id: "owner".to_string(),
+            owner_name: "Owner".to_string(),
+            members: vec![
+                member("owner", "Owner", GroupRole::Owner),
+                member("admin", "Admin", GroupRole::Admin),
+                member("member", "Member", GroupRole::Member),
+            ],
+            created_at: 1,
+            updated_at: 1,
+            settings: GroupSettings {
+                allow_member_invites: false,
+                require_approval: true,
+                default_role: GroupRole::Member,
+            },
+        }
+    }
+
+    #[test]
+    fn role_helpers_allow_approved_paths_and_reject_denied_paths() {
+        assert!(role_allows(&GroupRole::Owner, &GroupRole::Admin));
+        assert!(role_allows(&GroupRole::Admin, &GroupRole::Member));
+        assert!(role_allows(&GroupRole::Member, &GroupRole::Member));
+        assert!(!role_allows(&GroupRole::Member, &GroupRole::Admin));
+        assert!(!role_allows(&GroupRole::Admin, &GroupRole::Owner));
+
+        assert!(can_manage_group(&GroupRole::Owner));
+        assert!(can_manage_group(&GroupRole::Admin));
+        assert!(!can_manage_group(&GroupRole::Member));
+
+        assert!(can_change_role(
+            &GroupRole::Owner,
+            &GroupRole::Admin,
+            &GroupRole::Member
+        ));
+        assert!(can_change_role(
+            &GroupRole::Admin,
+            &GroupRole::Member,
+            &GroupRole::Admin
+        ));
+        assert!(!can_change_role(
+            &GroupRole::Admin,
+            &GroupRole::Admin,
+            &GroupRole::Member
+        ));
+        assert!(!can_change_role(
+            &GroupRole::Owner,
+            &GroupRole::Admin,
+            &GroupRole::Owner
+        ));
+
+        let group = sample_group();
+        assert!(check_workspace_permission(&group, "admin", GroupRole::Admin).allowed);
+        assert!(!check_workspace_permission(&group, "member", GroupRole::Admin).allowed);
+        assert!(!check_workspace_permission(&group, "outsider", GroupRole::Member).allowed);
+    }
+
+    #[test]
+    fn ownership_transfer_validation_allows_owner_and_rejects_invalid_transfers() {
+        let group = sample_group();
+        assert_eq!(
+            validate_ownership_transfer(&group, "owner", "admin").unwrap(),
+            1
+        );
+        assert_eq!(
+            validate_ownership_transfer(&group, "owner", "member").unwrap(),
+            2
+        );
+        assert!(validate_ownership_transfer(&group, "admin", "member").is_err());
+        assert!(validate_ownership_transfer(&group, "owner", "owner").is_err());
+        assert!(validate_ownership_transfer(&group, "owner", "outsider").is_err());
+    }
+
+    #[test]
+    fn rename_records_activity_and_denies_members() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = test_ctx(temp.path(), "owner-a");
+        let group = create_group_for(&owner, "Team", None).unwrap();
+        add_member(&owner, &group.id, "admin-a", GroupRole::Admin);
+        add_member(&owner, &group.id, "member-a", GroupRole::Member);
+
+        let admin = test_ctx(temp.path(), "admin-a");
+        let renamed = rename_group_for(&admin, &group.id, "Renamed by admin").unwrap();
+        assert_eq!(renamed.name, "Renamed by admin");
+
+        let member = test_ctx(temp.path(), "member-a");
+        let denied = rename_group_for(&member, &group.id, "Should fail");
+        assert!(denied.is_err(), "members must not rename groups");
+
+        let activity = get_activity_for(&owner, &group.id).unwrap();
+        assert!(
+            activity.iter().any(|event| event.kind == "group_renamed"),
+            "rename must be persisted in group activity"
+        );
+    }
+
+    #[test]
+    fn settings_are_owner_only_and_activity_is_member_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = test_ctx(temp.path(), "owner-b");
+        let group = create_group_for(&owner, "Settings", None).unwrap();
+        add_member(&owner, &group.id, "admin-b", GroupRole::Admin);
+        add_member(&owner, &group.id, "member-b", GroupRole::Member);
+
+        let settings = GroupSettings {
+            allow_member_invites: false,
+            require_approval: true,
+            default_role: GroupRole::Admin,
+        };
+        let admin = test_ctx(temp.path(), "admin-b");
+        assert!(update_group_settings_for(&admin, &group.id, settings.clone()).is_err());
+
+        let updated = update_group_settings_for(&owner, &group.id, settings).unwrap();
+        assert!(!updated.settings.allow_member_invites);
+
+        let bad_settings = GroupSettings {
+            default_role: GroupRole::Owner,
+            ..settings_for_test()
+        };
+        assert!(update_group_settings_for(&owner, &group.id, bad_settings).is_err());
+
+        let outsider = test_ctx(temp.path(), "outsider-b");
+        assert!(get_activity_for(&outsider, &group.id).is_err());
+        let member = test_ctx(temp.path(), "member-b");
+        let events = get_activity_for(&member, &group.id).unwrap();
+        assert!(
+            events.iter().any(|event| event.kind == "settings_updated"),
+            "settings changes must be audited"
+        );
+    }
+
+    fn settings_for_test() -> GroupSettings {
+        GroupSettings {
+            allow_member_invites: true,
+            require_approval: false,
+            default_role: GroupRole::Member,
+        }
+    }
+
+    #[test]
+    fn owner_cannot_leave_but_non_owner_can() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = test_ctx(temp.path(), "owner-c");
+        let group = create_group_for(&owner, "Leave", None).unwrap();
+        add_member(&owner, &group.id, "admin-c", GroupRole::Admin);
+
+        assert!(leave_group_for(&owner, &group.id).is_err());
+        let admin = test_ctx(temp.path(), "admin-c");
+        leave_group_for(&admin, &group.id).unwrap();
+
+        let members = list_workspaces_for(&admin)
+            .unwrap()
+            .into_iter()
+            .find(|workspace| workspace.id == group.id);
+        assert!(
+            members.is_none(),
+            "leaving must remove the group from the user's list"
+        );
+        let events = get_activity_for(&owner, &group.id).unwrap();
+        assert!(events.iter().any(|event| event.kind == "member_left"));
+    }
+
+    #[test]
+    fn owner_role_cannot_be_assigned_or_invited() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = test_ctx(temp.path(), "owner-d");
+        let group = create_group_for(&owner, "Roles", None).unwrap();
+        add_member(&owner, &group.id, "member-d", GroupRole::Member);
+
+        assert!(invite_member_for(&owner, &group.id, "new-d", GroupRole::Owner).is_err());
+        assert!(change_member_role_for(&owner, &group.id, "member-d", GroupRole::Owner).is_err());
+        let changed =
+            change_member_role_for(&owner, &group.id, "member-d", GroupRole::Admin).unwrap();
+        assert_eq!(get_user_role(&changed, "member-d"), Some(GroupRole::Admin));
+    }
+
+    #[test]
+    fn membership_and_ownership_changes_propagate_to_account_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = test_ctx(temp.path(), "owner-e");
+        let group = create_group_for(&owner, "Propagation", None).unwrap();
+        add_member(&owner, &group.id, "admin-e", GroupRole::Admin);
+        add_member(&owner, &group.id, "member-e", GroupRole::Member);
+
+        let admin = test_ctx(temp.path(), "admin-e");
+        let member = test_ctx(temp.path(), "member-e");
+        assert!(get_group_for(&admin, &group.id).is_ok());
+
+        change_member_role_for(&owner, &group.id, "member-e", GroupRole::Admin).unwrap();
+        let member_group = get_group_for(&member, &group.id).unwrap();
+        assert_eq!(
+            get_user_role(&member_group, "member-e"),
+            Some(GroupRole::Admin)
+        );
+
+        remove_member_for(&owner, &group.id, "admin-e").unwrap();
+        assert!(get_group_for(&admin, &group.id).is_err());
+
+        transfer_ownership_for(&owner, &group.id, "member-e").unwrap();
+        let transferred = get_group_for(&member, &group.id).unwrap();
+        assert_eq!(transferred.owner_id, "member-e");
+        assert_eq!(
+            get_user_role(&transferred, "owner-e"),
+            Some(GroupRole::Admin)
+        );
+    }
+
+    #[test]
+    fn cross_group_import_is_denied_without_explicit_authorization() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = test_ctx(temp.path(), "import-user");
+        let source_group = create_group_for(&ctx, "Source", None).unwrap();
+        let destination_group = create_group_for(&ctx, "Destination", None).unwrap();
+
+        let source_root = get_group_workspace_root_for(&ctx, &source_group.id).unwrap();
+        fs::write(source_root.join("notes.txt"), b"hello").unwrap();
+        let source_path = source_root.join("notes.txt").to_string_lossy().to_string();
+
+        let denied = import_to_workspace_for(
+            &ctx,
+            &destination_group.id,
+            vec![source_path.clone()],
+            None,
+            temp.path(),
+        );
+        assert!(
+            denied.is_err(),
+            "sources inside the AuraOS group tree must be denied by default"
+        );
+
+        let allowed = import_to_workspace_for(
+            &ctx,
+            &destination_group.id,
+            vec![source_path],
+            Some(&source_group.id),
+            temp.path(),
+        )
+        .unwrap();
+        assert_eq!(allowed.imported_count, 1);
+    }
+
+    #[test]
+    fn user_a_and_user_b_group_data_are_isolated() {
+        let temp = tempfile::tempdir().unwrap();
+        let user_a = test_ctx(temp.path(), "user-a");
+        let user_b = test_ctx(temp.path(), "user-b");
+
+        let group = create_group_for(&user_a, "Private to A", None).unwrap();
+        let group_a = list_workspaces_for(&user_a)
+            .unwrap()
+            .into_iter()
+            .any(|workspace| workspace.id == group.id);
+        assert!(group_a);
+
+        let groups_b = list_workspaces_for(&user_b).unwrap();
+        assert!(
+            !groups_b.iter().any(|workspace| workspace.id == group.id),
+            "user B must not see user A's groups"
+        );
+        assert!(get_group_for(&user_b, &group.id).is_err());
+        assert!(get_activity_for(&user_b, &group.id).is_err());
+
+        let invitation =
+            invite_member_for(&user_a, &group.id, "user-b", GroupRole::Member).unwrap();
+        let visible = list_invitations_for(&user_b, Some(&group.id)).unwrap();
+        assert_eq!(visible.len(), 1);
+        let other_user = test_ctx(temp.path(), "not-user-b");
+        assert!(require_invitation_for(&other_user, &invitation.id).is_err());
+        accept_invitation_for(&user_b, &invitation.id).unwrap();
+        let accepted = get_group_for(&user_b, &group.id).unwrap();
+        assert_eq!(get_user_role(&accepted, "user-b"), Some(GroupRole::Member));
+        assert!(list_workspaces_for(&user_b)
+            .unwrap()
+            .iter()
+            .any(|workspace| workspace.id == group.id));
     }
 }

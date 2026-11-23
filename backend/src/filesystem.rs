@@ -178,8 +178,7 @@ mod safe_ops_unix {
 // ============================================================================
 
 pub mod safe_ops {
-    use super::*;
-    use std::collections::HashSet;
+    use super::HashSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -591,6 +590,10 @@ lazy_static::lazy_static! {
 
 const PLAN_TTL_SECS: u64 = 300; // 5 minutes
 
+fn prune_expired_plans(plans: &mut HashMap<String, PendingPlan>) {
+    plans.retain(|_, pending| pending.created_at.elapsed().as_secs() <= PLAN_TTL_SECS);
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct ReadDirParams {
     pub path: String,
@@ -602,15 +605,29 @@ fn get_home_root() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "Could not determine home directory".to_string())
 }
 
+fn component_matches(left: &str, right: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        left.eq_ignore_ascii_case(right)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        left == right
+    }
+}
+
 fn is_blocked_dir(name: &str) -> bool {
-    if BLOCKED_DIRS.iter().any(|b| *b == name) {
+    if BLOCKED_DIRS
+        .iter()
+        .any(|blocked| !blocked.contains('/') && component_matches(blocked, name))
+    {
         return true;
     }
     #[cfg(target_os = "windows")]
     {
         if WINDOWS_BLOCKED_DIRS
             .iter()
-            .any(|b| b.eq_ignore_ascii_case(name))
+            .any(|blocked| !blocked.contains('/') && component_matches(blocked, name))
         {
             return true;
         }
@@ -618,15 +635,52 @@ fn is_blocked_dir(name: &str) -> bool {
     false
 }
 
+fn matches_blocked_pattern(components: &[String], pattern: &str) -> bool {
+    let pattern_parts: Vec<&str> = pattern
+        .split(|c| c == '/' || c == '\\')
+        .filter(|part| !part.is_empty())
+        .collect();
+
+    if pattern_parts.is_empty() || pattern_parts.len() > components.len() {
+        return false;
+    }
+
+    components.windows(pattern_parts.len()).any(|window| {
+        window
+            .iter()
+            .zip(pattern_parts.iter())
+            .all(|(component, pattern_part)| component_matches(component, pattern_part))
+    })
+}
+
 fn has_blocked_component(path: &Path, home_canonical: &Path) -> bool {
-    if let Ok(relative) = path.strip_prefix(home_canonical) {
-        for component in relative.components() {
-            let name = component.as_os_str().to_string_lossy();
-            if is_blocked_dir(&name) {
-                return true;
-            }
+    let relative = match path.strip_prefix(home_canonical) {
+        Ok(relative) => relative,
+        Err(_) => return false,
+    };
+
+    let components: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .collect();
+
+    if BLOCKED_DIRS
+        .iter()
+        .any(|pattern| matches_blocked_pattern(&components, pattern))
+    {
+        return true;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if WINDOWS_BLOCKED_DIRS
+            .iter()
+            .any(|pattern| matches_blocked_pattern(&components, pattern))
+        {
+            return true;
         }
     }
+
     false
 }
 
@@ -1134,6 +1188,116 @@ pub async fn fs_stat(path: String) -> Result<FileMetadata, String> {
 pub async fn fs_exists(path: String) -> Result<bool, String> {
     let (original, _) = validate_path_for_exists(&path)?;
     Ok(original.exists())
+}
+
+#[command]
+pub async fn fs_read_file(path: String) -> Result<String, String> {
+    let (original, _) = validate_path_for_exists(&path)?;
+
+    if !original.exists() {
+        return Err("File does not exist".to_string());
+    }
+
+    if !original.is_file() {
+        return Err("Path is not a file".to_string());
+    }
+
+    // Read file with size limit (10MB)
+    const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
+    let metadata =
+        fs::metadata(&original).map_err(|e| format!("Failed to read file metadata: {}", e))?;
+
+    if metadata.len() > MAX_FILE_SIZE {
+        return Err(format!(
+            "File too large (max {} MB)",
+            MAX_FILE_SIZE / (1024 * 1024)
+        ));
+    }
+
+    fs::read_to_string(&original).map_err(|e| format!("Failed to read file: {}", e))
+}
+
+#[command]
+pub async fn fs_write_file(path: String, content: String) -> Result<(), String> {
+    // Validate filename
+    let path_obj = Path::new(&path);
+    let file_name = path_obj
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid path: missing filename".to_string())?;
+
+    // Validate filename
+    crate::filesystem::validate_filename(file_name)?;
+
+    // Check content size limit (10MB)
+    const MAX_FILE_SIZE: usize = 10 * 1024 * 1024;
+    if content.len() > MAX_FILE_SIZE {
+        return Err(format!(
+            "File content too large (max {} MB)",
+            MAX_FILE_SIZE / (1024 * 1024)
+        ));
+    }
+
+    // Resolve path relative to home
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let requested = path.trim();
+    let (_, canonical) = if requested.is_empty() || requested == "." {
+        return Err("Invalid path: empty".to_string());
+    } else {
+        resolve_path_within_base(&home, &path)?
+    };
+
+    // Validate path is within home directory
+    if !canonical.starts_with(&home_canonical) {
+        return Err("Access denied: path resolves outside home directory".to_string());
+    }
+
+    // Check for blocked directories
+    crate::filesystem::validate_blocked_dirs(&PathBuf::from(path), &canonical, &home_canonical)?;
+
+    // Ensure parent directory exists
+    if let Some(parent) = canonical.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create parent directory: {}", e))?;
+    }
+
+    // Write file
+    fs::write(&canonical, content).map_err(|e| format!("Failed to write file: {}", e))
+}
+
+#[command]
+pub async fn fs_create_dir(path: String) -> Result<(), String> {
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let requested = path.trim();
+    if requested.is_empty() || requested == "." {
+        return Err("Invalid path: empty".to_string());
+    }
+
+    let (_, canonical) = resolve_path_within_base(&home, &path)?;
+
+    // Validate path is within home directory
+    if !canonical.starts_with(&home_canonical) {
+        return Err("Access denied: path resolves outside home directory".to_string());
+    }
+
+    // Check for blocked directories
+    crate::filesystem::validate_blocked_dirs(&PathBuf::from(path), &canonical, &home_canonical)?;
+
+    // Validate filename
+    let file_name = canonical
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid path: missing directory name".to_string())?;
+    crate::filesystem::validate_filename(file_name)?;
+
+    // Create directory
+    fs::create_dir_all(&canonical).map_err(|e| format!("Failed to create directory: {}", e))
 }
 
 #[command]
@@ -2100,6 +2264,34 @@ mod tests {
             assert!(is_blocked_dir("Windows"));
             assert!(is_blocked_dir("Program Files"));
         }
+    }
+
+    #[test]
+    fn test_multi_component_blocked_dirs_are_detected() {
+        #[cfg(target_os = "windows")]
+        let home = Path::new(r"C:\Users\test");
+        #[cfg(not(target_os = "windows"))]
+        let home = Path::new("/home/test");
+
+        assert!(has_blocked_component(
+            &home.join(".config").join("gcloud").join("credentials.json"),
+            home
+        ));
+        assert!(has_blocked_component(
+            &home
+                .join("AppData")
+                .join("Local")
+                .join("Packages")
+                .join("app.txt"),
+            home
+        ));
+        assert!(!has_blocked_component(
+            &home
+                .join("Documents")
+                .join(".config-backup")
+                .join("notes.txt"),
+            home
+        ));
     }
 
     #[test]
@@ -4029,8 +4221,6 @@ pub async fn fs_create_file_operation_plan(
             let dest_dir = dest_dirs.get(&rule.destination).unwrap();
             let dest_path = dest_dir.join(entry.file_name());
 
-            let operation_id = Uuid::new_v4().to_string();
-
             // Check for existing destination
             if dest_path.exists() {
                 warnings.push(format!(
@@ -4064,6 +4254,7 @@ pub async fn fs_create_file_operation_plan(
     // Store pending plan with TTL
     {
         let mut plans = PENDING_PLANS.lock().unwrap();
+        prune_expired_plans(&mut plans);
         plans.insert(
             plan_id.clone(),
             PendingPlan {
@@ -4087,6 +4278,7 @@ pub async fn fs_execute_file_operation_plan(
 ) -> Result<FileOperationExecutionResult, String> {
     let plan = {
         let mut plans = PENDING_PLANS.lock().unwrap();
+        prune_expired_plans(&mut plans);
         plans
             .remove(&plan_id)
             .ok_or_else(|| "Plan not found or already used".to_string())?
@@ -4101,7 +4293,7 @@ pub async fn fs_execute_file_operation_plan(
     let mut results = Vec::new();
     let mut successful_count = 0;
     let mut failed_count = 0;
-    let mut skipped_count = 0;
+    let skipped_count = 0;
 
     for operation in plan.operations {
         let result = execute_file_operation(&operation).await;
@@ -4138,6 +4330,7 @@ pub async fn fs_execute_file_operation_plan(
 #[command]
 pub async fn fs_cancel_file_operation_plan(plan_id: String) -> Result<(), String> {
     let mut plans = PENDING_PLANS.lock().unwrap();
+    prune_expired_plans(&mut plans);
     if plans.remove(&plan_id).is_none() {
         return Err("Plan not found".to_string());
     }
@@ -4340,7 +4533,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<u64, String> {
 #[command]
 pub async fn fs_move_file(source: String, destination: String) -> Result<FileMoveResult, String> {
     let (source_original, source_canonical) = resolve_path_for_move(&source)?;
-    let (dest_original, dest_canonical) = resolve_destination_dir(&destination)?;
+    let (_dest_original, dest_canonical) = resolve_destination_dir(&destination)?;
 
     // Build the full destination path with the source filename
     let filename = source_canonical
@@ -4425,7 +4618,7 @@ pub async fn fs_copy_to_workspace(
     let home_canonical = fs::canonicalize(&home)
         .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
 
-    let workspace_canonical = fs::canonicalize(&workspace_root)
+    let _workspace_canonical = fs::canonicalize(&workspace_root)
         .map_err(|e| format!("Failed to canonicalize workspace directory: {}", e))?;
 
     let mut copied_count = 0usize;

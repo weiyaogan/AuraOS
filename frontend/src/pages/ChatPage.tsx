@@ -1,8 +1,7 @@
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  Image,
+  History,
   Info,
   Loader2,
   MessageSquare,
@@ -16,9 +15,11 @@ import {
   FolderOpen,
   FileText,
   Image as ImageIcon,
+  Plus,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { useNavigation } from '../context/NavigationContext';
 import { Tooltip, DisabledButton as DisabledBtn } from '../components/Tooltip';
 import { getDeterministicResponse } from '../services/deterministicResponses';
 import {
@@ -35,6 +36,10 @@ import {
   FileOperationPlan,
   PlannedFileOperation,
 } from '../services/files';
+import { chatStore, generateConversationTitle, type Conversation } from '../services/chat';
+import { useAuth } from '../context/AuthContext';
+import { AuthState } from '../services/authProvider';
+import { orchestrate } from '../services/appOrchestrator';
 
 type MessageTone = 'loading' | 'success' | 'info' | 'error';
 
@@ -85,6 +90,17 @@ class TauriInvokeUnavailableError extends Error {
   }
 }
 
+function toUiMessages(conversation: Conversation): Message[] {
+  return conversation.messages.map((message) => ({
+    id: message.id,
+    role: message.role === 'user' ? 'user' : 'assistant',
+    content: message.content,
+    timestamp: new Date(message.timestamp),
+    tone: message.tone,
+    candidates: message.candidates,
+  }));
+}
+
 function invokeWithTimeout<T>(
   command: string,
   args: Record<string, unknown>,
@@ -116,22 +132,19 @@ function invokeWithTimeout<T>(
   });
 }
 
-const initialMessages: Message[] = [
-  {
-    id: '1',
-    role: 'assistant',
-    content: "Hello! I'm your AuraOS assistant. How can I help you today?",
-    timestamp: new Date(Date.now() - 300000),
-  },
-];
-
 export function ChatPage() {
-  const [messages, setMessages] = useState<Message[]>(initialMessages);
+  const { user, authState } = useAuth();
+  const { currentPage, navigate } = useNavigation();
+  const userId = user?.uid ?? null;
+
+  const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [isComposing, setIsComposing] = useState(false);
   const [launchPending, setLaunchPending] = useState(false);
   const [conversationContext, setConversationContext] = useState<ConversationContext>(() => createContext());
-  
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [isWelcomeMounted, setIsWelcomeMounted] = useState(false);
+
   // File operation plan state
   const [pendingFilePlan, setPendingFilePlan] = useState<{
     plan: FileOperationPlan;
@@ -140,9 +153,110 @@ export function ChatPage() {
     originalRules: Array<{ category: 'pdf' | 'image'; destination: 'documents' | 'pictures' }>;
   } | null>(null);
 
+  // Load the active conversation on mount and when the signed-in user changes.
+  useEffect(() => {
+    if (!userId) {
+      setMessages([]);
+      setActiveConversationId(null);
+      setIsWelcomeMounted(false);
+      setConversationContext(createContext());
+      return;
+    }
+
+    const summaries = chatStore.loadConversationSummaries(userId);
+    const activeId = chatStore.getActiveConversationId(userId);
+    const activeConversation = activeId
+      ? chatStore.getConversation(userId, activeId)
+      : null;
+    const latestConversation = activeConversation
+      ?? (summaries.length > 0
+        ? chatStore.getConversation(userId, summaries[0].id)
+        : null);
+    const conversation = latestConversation ?? chatStore.createConversation(userId);
+
+    chatStore.setActiveConversationId(userId, conversation.id);
+    setActiveConversationId(conversation.id);
+    setMessages(toUiMessages(conversation));
+    setConversationContext(createContext());
+  }, [userId]);
+
+  // Track welcome message display state
+  useEffect(() => {
+    if (messages.length === 0 && activeConversationId) {
+      setIsWelcomeMounted(true);
+    } else {
+      setIsWelcomeMounted(false);
+    }
+  }, [messages.length, activeConversationId]);
+
+  // Open a specific conversation requested by the Sessions page. Entering Chat
+  // without an explicit request reuses the active conversation.
+  useEffect(() => {
+    if (currentPage !== 'chat' || !userId) return;
+
+    const storedConvId = sessionStorage.getItem('auraos.open_conversation');
+    if (!storedConvId) return;
+    sessionStorage.removeItem('auraos.open_conversation');
+
+    const conversation = chatStore.getConversation(userId, storedConvId);
+    if (!conversation) return;
+
+    chatStore.setActiveConversationId(userId, conversation.id);
+    setActiveConversationId(conversation.id);
+    setMessages(toUiMessages(conversation));
+    setConversationContext(createContext());
+  }, [currentPage, userId]);
+
+  // Clear conversations when user logs out / switches accounts
+  useEffect(() => {
+    if (authState === AuthState.Unauthenticated) {
+      setMessages([]);
+      setActiveConversationId(null);
+      setIsWelcomeMounted(false);
+      setConversationContext(createContext());
+    }
+  }, [authState]);
+
+  // Persist the complete message list, including updates to in-flight messages.
+  useEffect(() => {
+    if (!activeConversationId || messages.length === 0) return;
+
+    try {
+      const conversation = chatStore.saveMessages(
+        userId,
+        activeConversationId,
+        messages.map((message) => ({
+          ...message,
+          timestamp: message.timestamp.getTime(),
+        })),
+      );
+
+      if (conversation?.title === 'New Conversation' || conversation?.title === '') {
+        const firstUserMessage = conversation.messages.find((message) => message.role === 'user');
+        if (firstUserMessage) {
+          chatStore.updateConversationTitle(
+            userId,
+            activeConversationId,
+            generateConversationTitle(firstUserMessage.content),
+          );
+        }
+      }
+    } catch (error) {
+      console.error('[AuraOS] Failed to persist chat messages:', error);
+    }
+  }, [messages, activeConversationId, userId]);
+
+  // Conversation management handlers
+  const handleNewConversation = useCallback(() => {
+    const newConv = chatStore.createConversation(userId);
+    setActiveConversationId(newConv.id);
+    setMessages([]);
+  }, [userId]);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const launchInProgressRef = useRef(false);
+  const submitInFlightRef = useRef(false);
   const messageCounterRef = useRef(0);
 
   useEffect(() => {
@@ -319,19 +433,15 @@ export function ChatPage() {
     });
   };
 
-  // ============================================================================
   // File Operation Handling
-  // ============================================================================
-
   const handleFileCommand = async (command: {
     type: 'organize_files';
     source: 'downloads';
     rules: Array<{ category: 'pdf' | 'image'; destination: 'documents' | 'pictures' }>;
-    unmatchedPolicy: 'leave_untouched';
+    unmatched_policy: 'leave_untouched';
   }) => {
     const assistantId = nextMessageId();
-    
-    // Show loading message while creating plan
+
     const loadingMessage: Message = {
       id: assistantId,
       role: 'assistant',
@@ -346,20 +456,18 @@ export function ChatPage() {
         type: 'organize_files',
         source: 'downloads',
         rules: command.rules,
-        unmatchedPolicy: command.unmatchedPolicy,
+        unmatchedPolicy: command.unmatched_policy,
       });
 
-      // Update message with plan preview
       updateMessage(assistantId, {
         content: '',
         tone: 'info',
       });
 
-      // Store pending plan for approval
       setPendingFilePlan({ plan, messageId: assistantId, isExecuting: false, originalRules: command.rules });
     } catch (error) {
       updateMessage(assistantId, {
-        content: error instanceof Error 
+        content: error instanceof Error
           ? `Failed to create file organization plan: ${error.message}`
           : 'Failed to create file organization plan. Please try again.',
         tone: 'error',
@@ -369,10 +477,9 @@ export function ChatPage() {
 
   const approveFilePlan = async () => {
     if (!pendingFilePlan) return;
-    
+
     const { plan, messageId } = pendingFilePlan;
-    
-    // Update state to executing
+
     setPendingFilePlan(prev => prev ? { ...prev, isExecuting: true } : null);
     updateMessage(messageId, {
       content: 'Executing file organization plan...',
@@ -381,15 +488,13 @@ export function ChatPage() {
 
     try {
       const result = await executeFileOperationPlan(plan.plan_id);
-      
-      // Clear pending plan
+
       setPendingFilePlan(null);
-      
-      // Show results
+
       const { successful_count, failed_count, skipped_count } = result;
       let message = '';
       let tone: MessageTone = 'success';
-      
+
       if (failed_count === 0 && skipped_count === 0) {
         message = `Organization completed. ${successful_count} file${successful_count !== 1 ? 's' : ''} moved successfully. ${plan.untouched_files.length} file${plan.untouched_files.length !== 1 ? 's' : ''} left untouched.`;
       } else if (failed_count > 0 && successful_count === 0) {
@@ -399,21 +504,20 @@ export function ChatPage() {
         message = `Organization partially completed. ${successful_count} file${successful_count !== 1 ? 's' : ''} moved successfully. ${failed_count} operation${failed_count !== 1 ? 's' : ''} failed. ${plan.untouched_files.length} file${plan.untouched_files.length !== 1 ? 's' : ''} left untouched.`;
         tone = 'info';
       }
-      
+
       updateMessage(messageId, {
         content: message,
         tone,
       });
-      
-      // Record in activity history
+
       try {
         const { loadActivities, saveActivities, generateId } = await import('../services/activityHistory');
         type ActivityStatus = import('../services/activityHistory').ActivityStatus;
-        const activities = loadActivities();
+        const activities = loadActivities(userId);
         const now = Date.now();
-        
+
         const status: ActivityStatus = failed_count === 0 ? 'completed' : 'failed';
-        
+
         const activity = {
           id: generateId(),
           timestamp: now,
@@ -435,21 +539,20 @@ export function ChatPage() {
           error: failed_count > 0 ? `${failed_count} operations failed` : undefined,
           durationMs: 0,
         };
-        
+
         activities.unshift(activity);
         if (activities.length > 1000) {
           activities.length = 1000;
         }
-        saveActivities(activities);
+        saveActivities(userId, activities);
       } catch (e) {
         console.warn('Failed to record activity:', e);
       }
     } catch (error) {
-      // Clear pending plan on error
       setPendingFilePlan(null);
-      
+
       updateMessage(messageId, {
-        content: error instanceof Error 
+        content: error instanceof Error
           ? `Failed to execute file organization: ${error.message}`
           : 'Failed to execute file organization. Please try again.',
         tone: 'error',
@@ -459,15 +562,15 @@ export function ChatPage() {
 
   const cancelFilePlan = async () => {
     if (!pendingFilePlan) return;
-    
+
     const { plan, messageId } = pendingFilePlan;
-    
+
     try {
       await cancelFileOperationPlan(plan.plan_id);
     } catch (error) {
       console.warn('Failed to cancel plan on backend:', error);
     }
-    
+
     setPendingFilePlan(null);
     updateMessage(messageId, {
       content: 'File organization cancelled.',
@@ -477,81 +580,101 @@ export function ChatPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputValue.trim() || isComposing) return;
+    if (!inputValue.trim() || isComposing || submitInFlightRef.current) return;
 
     const content = inputValue;
     const launchCommand = parseLaunchCommand(content);
     const fileCommand = parseFileCommand(content);
 
-    // Ignore rapid repeat commands while a launch request is still running.
     if (launchCommand && launchInProgressRef.current) return;
-
-    // If there's a pending file plan, don't allow new commands until it's resolved
     if (pendingFilePlan) return;
 
-    // Process with conversation context
-    const deterministicResponse = getDeterministicResponse(content);
-    const result = processWithContext(conversationContext, content, deterministicResponse);
+    // Set synchronously: two submit events can occur before React re-renders.
+    submitInFlightRef.current = true;
 
-    // Update context
-    setConversationContext(result.newContext);
+    try {
+      const deterministicResponse = getDeterministicResponse(content);
+      const contextResult = processWithContext(conversationContext, content, deterministicResponse);
 
-    // Add user message to UI
-    const userMessage: Message = {
-      id: nextMessageId(),
-      role: 'user',
-      content,
-      timestamp: new Date(),
-    };
-    setMessages((previous) => [...previous, userMessage]);
-    setInputValue('');
+      setConversationContext(contextResult.newContext);
 
-    // Handle file commands first (before context follow-ups)
-    if (fileCommand.success) {
-      await handleFileCommand(fileCommand.command);
-      return;
-    }
-
-    if (result.handled && result.response) {
-      // Add assistant response to UI
-      const assistantId = nextMessageId();
-      const assistantMessage: Message = {
-        id: assistantId,
-        role: 'assistant',
-        content: result.response.content,
+      const userMessage: Message = {
+        id: nextMessageId(),
+        role: 'user',
+        content,
         timestamp: new Date(),
-        tone: result.response.tone,
       };
-      setMessages((previous) => [...previous, assistantMessage]);
+      setMessages((previous) => [...previous, userMessage]);
+      setInputValue('');
 
-      // If there's a pending action from the response, execute it
-      if (result.response.action) {
-        const action = result.response.action;
-        if (action.type === 'launch_application' && action.data.applicationName) {
+      if (fileCommand.success) {
+        await handleFileCommand(fileCommand.command);
+        return;
+      }
+
+      if (contextResult.handled && contextResult.response) {
+        const action = contextResult.response.action;
+        if (action?.type === 'launch_application' && action.data.applicationName) {
+          // startLaunch adds its own status message; avoid a duplicate bubble.
           await startLaunch(action.data.applicationName as string);
+          return;
         }
-        // Other action types can be handled here in the future
-      }
-      return;
-    }
 
-    // If no context follow-up handled, check for launch commands
-    if (launchCommand) {
-      for (const applicationName of launchCommand.applicationNames) {
-        await startLaunch(applicationName);
+        const assistantMessage: Message = {
+          id: nextMessageId(),
+          role: 'assistant',
+          content: contextResult.response.content,
+          timestamp: new Date(),
+          tone: contextResult.response.tone,
+        };
+        setMessages((previous) => [...previous, assistantMessage]);
+        return;
       }
-      return;
+
+      if (launchCommand) {
+        for (const applicationName of launchCommand.applicationNames) {
+          await startLaunch(applicationName);
+        }
+        return;
+      }
+
+      try {
+        const orchestratorResult = await orchestrate(content, contextResult.newContext, userId);
+        setConversationContext(orchestratorResult.newContext);
+
+        if (orchestratorResult.handled) {
+          const assistantMessage: Message = {
+            id: nextMessageId(),
+            role: 'assistant',
+            content: orchestratorResult.response.content,
+            timestamp: new Date(),
+            tone: orchestratorResult.response.tone,
+          };
+          setMessages((previous) => [...previous, assistantMessage]);
+          return;
+        }
+      } catch (error) {
+        console.error('[AuraOS] orchestrate failed', error);
+        setMessages((previous) => [...previous, {
+          id: nextMessageId(),
+          role: 'assistant',
+          content: "AuraOS couldn't complete that request. Please try again.",
+          timestamp: new Date(),
+          tone: 'error',
+        }]);
+        return;
+      }
+
+      setMessages((previous) => [...previous, {
+        id: nextMessageId(),
+        role: 'assistant',
+        content: "I'm not sure how to help with that yet. Try asking me to launch an application (e.g., 'open calculator') or ask me something else.",
+        timestamp: new Date(),
+        tone: 'info',
+      }]);
+    } finally {
+      submitInFlightRef.current = false;
     }
-    // Unknown messages are currently not handled - could be extended for AI in future
-    const assistantId = nextMessageId();
-    const assistantMessage: Message = {
-      id: assistantId,
-      role: 'assistant',
-      content: "I'm not sure how to help with that yet. Try asking me to launch an application (e.g., 'open calculator') or ask me something else.",
-      timestamp: new Date(),
-      tone: 'info',
-    };
-    setMessages((previous) => [...previous, assistantMessage]);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -561,96 +684,182 @@ export function ChatPage() {
     }
   };
 
-  const handleCompositionStart = () => setIsComposing(true);
-  const handleCompositionEnd = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
-    setIsComposing(false);
-    setInputValue(e.currentTarget.value);
-  };
+  const welcomeMessage = useMemo(() => ({
+    id: 'welcome',
+    role: 'assistant' as const,
+    content: "Hello! I'm your AuraOS assistant. How can I help you today?",
+    timestamp: new Date(),
+    tone: 'info' as MessageTone,
+  }), []);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
-      {/* Chat Header */}
-        <div className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
-              <MessageSquare className="w-5 h-5 text-[#496957]" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="text-[16px] font-semibold text-[#2e4037]">AuraOS Assistant</h2>
-              <p className="text-[11px] text-[#829087]">Ready to help • Local-first</p>
-            </div>
+      <header className="flex items-center justify-between px-[17px_16px] py-4 border-b border-[#d7dfd6] bg-[#f5f6f2] flex-shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center ml-1.5">
+            <MessageSquare className="w-5 h-5 text-[#496957]" aria-hidden="true" />
           </div>
-          <div className="flex items-center gap-2">
-            <DisabledBtn aria-label="More options" title="Chat options will be available in Phase 3">
-              <MoreVertical className="w-5 h-5" aria-hidden="true" />
-            </DisabledBtn>
+          <div>
+            <h2 className="text-[16px] font-semibold text-[#2e4037]">AuraOS Assistant</h2>
+            <p className="text-[11px] text-[#829087]">Ready to help • Local-first</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Tooltip content="New conversation" position="top">
+            <button
+              onClick={handleNewConversation}
+              className="p-2 rounded-lg text-[#7d8d82] hover:text-[#496957] hover:bg-[#e8ebe5] transition-colors flex items-center justify-center"
+              aria-label="New conversation"
+            >
+              <Plus className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </Tooltip>
+          <Tooltip content="Sessions" position="top">
+            <button
+              onClick={() => navigate('sessions')}
+              className="p-2 rounded-lg text-[#7d8d82] hover:text-[#496957] hover:bg-[#e8ebe5] transition-colors flex items-center justify-center"
+              aria-label="View all sessions"
+            >
+              <History className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </Tooltip>
+          <DisabledBtn aria-label="More options" title="Chat options will be available in Phase 3">
+            <MoreVertical className="w-5 h-5" aria-hidden="true" />
+          </DisabledBtn>
+        </div>
+      </header>
+
+      <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef] overflow-hidden">
+        <div className="flex-1 overflow-y-auto min-h-0">
+          <div className="flex flex-col items-center max-w-[800px] w-full mx-auto px-4 py-6 space-y-5 min-h-0">
+            {isWelcomeMounted && (
+              <WelcomeMessage message={welcomeMessage} />
+            )}
+            {messages.map((message) => (
+              <MessageBubble
+                key={message.id}
+                message={message}
+                launchPending={launchPending}
+                onChooseApplication={chooseApplication}
+                onCancelCandidates={cancelCandidateLaunch}
+                pendingFilePlan={pendingFilePlan}
+                onApproveFilePlan={approveFilePlan}
+                onCancelFilePlan={cancelFilePlan}
+              />
+            ))}
+            <div ref={messagesEndRef} />
           </div>
         </div>
 
-        {/* Messages Area */}
-        <div className="flex-1 overflow-y-auto p-[17px_16px] space-y-5 min-h-0">
-          {messages.map((message) => (
-            <MessageBubble
-              key={message.id}
-              message={message}
-              launchPending={launchPending}
-              onChooseApplication={chooseApplication}
-              onCancelCandidates={cancelCandidateLaunch}
-              pendingFilePlan={pendingFilePlan}
-              onApproveFilePlan={approveFilePlan}
-              onCancelFilePlan={cancelFilePlan}
-            />
-          ))}
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Input Area */}
-        <form onSubmit={handleSubmit} className="flex-shrink-0 py-[17px] px-0 bg-transparent border-t border-[#d7dfd6]">
-          <div className="relative flex items-end gap-2 mx-4 mt-4">
-            <div className="bg-white rounded-2xl border border-[#d7dfd6] p-4 shadow-xl w-full">
-              <Tooltip content="Model selection will be available in Phase 3" position="top">
-                <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg px-3 py-1.5 flex-shrink-0 opacity-50 cursor-not-allowed" tabIndex={0} role="button" aria-disabled="true" aria-label="Model selection">
-                  <MessageSquare className="w-4 h-4 text-[#496957]" aria-hidden="true" />
-                  <span className="text-sm font-medium text-[#2e4037]">Auto</span>
-                  <ChevronDown className="w-3.5 h-3.5 text-[#7d8d82] ml-1" aria-hidden="true" />
-                </div>
-              </Tooltip>
-
-              <div className="flex-1 relative">
-                <textarea
-                  ref={inputRef}
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  onCompositionStart={handleCompositionStart}
-                  onCompositionEnd={handleCompositionEnd}
-                  className="w-full bg-transparent resize-none border-none outline-none text-[#2e4037] placeholder-[#7d8d82] text-base py-2 pr-16 font-sans text-sm leading-relaxed min-h-[24px] max-h-48"
-                  placeholder="Ask AuraOS anything..."
-                  rows={1}
-                  aria-label="Message input"
-                />
-              </div>
-
-              <div className="flex items-center gap-1">
-                <DisabledBtn aria-label="Attach file" title="File attachment will be available in Phase 3">
-                  <Paperclip className="w-5 h-5" aria-hidden="true" />
-                </DisabledBtn>
-                <DisabledBtn aria-label="Add image" title="Image attachment will be available in Phase 3">
-                  <Image className="w-5 h-5" aria-hidden="true" />
-                </DisabledBtn>
-                <DisabledBtn aria-label="Voice input" title="Voice input will be available in Phase 3">
-                  <Mic className="w-5 h-5" aria-hidden="true" />
-                </DisabledBtn>
-                <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue.trim() || isComposing} aria-label="Send message">
-                  <Send className="w-5 h-5" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </div>
-        </form>
+        <ChatForm
+          inputValue={inputValue}
+          isComposing={isComposing}
+          inputRef={inputRef}
+          onInputChange={setInputValue}
+          onCompositionChange={setIsComposing}
+          handleSubmit={handleSubmit}
+          handleKeyDown={handleKeyDown}
+        />
       </div>
+    </div>
   );
 }
+
+function ChatForm({
+  inputValue,
+  isComposing,
+  inputRef,
+  onInputChange,
+  onCompositionChange,
+  handleSubmit,
+  handleKeyDown,
+}: {
+  inputValue: string;
+  isComposing: boolean;
+  inputRef: React.RefObject<HTMLTextAreaElement>;
+  onInputChange: (value: string) => void;
+  onCompositionChange: (composing: boolean) => void;
+  handleSubmit: (e: React.FormEvent) => void;
+  handleKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+}) {
+  return (
+    <form onSubmit={handleSubmit} className="flex-shrink-0 py-4 px-4 bg-transparent border-t border-[#d7dfd6]">
+      <div className="relative flex items-end gap-2 max-w-[800px] mx-auto w-full">
+        <div className="bg-white rounded-2xl border border-[#d7dfd6] p-3 shadow-xl w-full">
+          <div className="flex items-center justify-between gap-2 border-b border-[#e8ebe5] pb-2 mb-2">
+            <DisabledBtn
+              title="Model selection will be available with AI integration"
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-[#7d8d82]"
+            >
+              Default model
+            </DisabledBtn>
+            <div className="flex items-center gap-1">
+              <DisabledBtn
+                title="File attachments will be available in a future release"
+                className="p-1.5 rounded-lg text-[#7d8d82]"
+              >
+                <Paperclip className="w-4 h-4" aria-hidden="true" />
+              </DisabledBtn>
+              <DisabledBtn
+                title="Image attachments will be available in a future release"
+                className="p-1.5 rounded-lg text-[#7d8d82]"
+              >
+                <ImageIcon className="w-4 h-4" aria-hidden="true" />
+              </DisabledBtn>
+              <DisabledBtn
+                title="Voice input will be available in a future release"
+                className="p-1.5 rounded-lg text-[#7d8d82]"
+              >
+                <Mic className="w-4 h-4" aria-hidden="true" />
+              </DisabledBtn>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 max-w-full">
+            <textarea
+              ref={inputRef}
+              value={inputValue}
+              onChange={(e) => onInputChange(e.target.value)}
+              onCompositionStart={() => onCompositionChange(true)}
+              onCompositionEnd={(e) => {
+                onCompositionChange(false);
+                onInputChange(e.currentTarget.value);
+              }}
+              onKeyDown={handleKeyDown}
+              className="w-full bg-transparent resize-none border-none outline-none text-[#2e4037] placeholder-[#7d8d82] text-base py-2 pr-14 font-sans text-sm leading-relaxed min-h-[24px] max-h-48"
+              placeholder="Ask AuraOS anything..."
+              rows={1}
+              aria-label="Message input"
+            />
+            <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue || isComposing} aria-label="Send message">
+              <Send className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function WelcomeMessage({ message }: { message: Message }) {
+  return (
+    <div className="w-full max-w-[800px] flex flex-col items-center gap-4 py-8">
+      <div className="w-12 h-12 rounded-full bg-[#496957]/10 flex items-center justify-center flex-shrink-0">
+        <MessageSquare className="w-6 h-6 text-[#496957]" aria-hidden="true" />
+      </div>
+      <div className="text-center max-w-xl">
+        <h3 className="text-lg font-semibold text-[#2e4037] mb-2">Welcome to AuraOS</h3>
+        <p className="text-[#7d8d82] text-base leading-relaxed">{message.content}</p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-[#829082] opacity-70">
+        <span>Try asking me to:</span>
+        <span className="bg-[#e8ebe5] px-2 py-0.5 rounded text-[#496957] font-mono">"open calculator"</span>
+        <span className="bg-[#e8ebe5] px-2 py-0.5 rounded text-[#496957] font-mono">"organize downloads"</span>
+        <span className="bg-[#e8ebe5] px-2 py-0.5 rounded text-[#496957] font-mono">"what's my cpu usage"</span>
+      </div>
+    </div>
+  );
+}
+
 function MessageBubble({
   message,
   launchPending,
@@ -672,29 +881,27 @@ function MessageBubble({
   const tone = message.tone;
   const hasStatus = !isUser && tone !== undefined;
 
-  // Check if this message is the one with the pending file plan
   const isPendingFilePlan = pendingFilePlan && pendingFilePlan.messageId === message.id;
 
   const bubbleClassName = isUser
-    ? 'bg-[#496957] text-white rounded-tr-sm'
-    : `bg-white text-[#2e4037] border rounded-tl-sm shadow-sm ${
-        tone === 'success'
-          ? 'border-[#496957]/40'
-          : tone === 'error'
-            ? 'border-[#b45454]/40'
-            : 'border-[#d7dfd6]'
-      }`;
+    ? 'bg-[#496957] text-white rounded-2xl rounded-tr-md'
+    : 'bg-white text-[#2e4037] border rounded-2xl rounded-tl-md shadow-sm ' +
+      (tone === 'success'
+        ? 'border-[#496957]/40'
+        : tone === 'error'
+          ? 'border-[#b45454]/40'
+          : 'border-[#d7dfd6]');
 
   return (
-    <div className={`flex gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
+    <div className={`w-full flex gap-3 ${isUser ? 'flex-row-reverse' : ''} max-w-[720px] ${isUser ? 'ml-auto' : 'mr-auto'}`}>
       {!isUser && (
-        <div className="w-8 h-8 rounded-lg bg-[#496957]/10 flex items-center justify-center flex-shrink-0 mt-1">
+        <div className="w-8 h-8 rounded-full bg-[#496957]/10 flex items-center justify-center flex-shrink-0 mt-0.5 self-start">
           <MessageSquare className="w-4 h-4 text-[#496957]" aria-hidden="true" />
         </div>
       )}
-      <div className={`flex-1 max-w-[75%] ${isUser ? 'text-right' : ''}`}>
+      <div className={`flex-1 min-w-0 ${isUser ? 'text-right' : ''}`}>
         <div
-          className={`inline-block max-w-full px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${bubbleClassName}`}
+          className={`inline-block max-w-full px-4 py-3 rounded-2xl text-sm leading-relaxed ${bubbleClassName}`}
         >
           <div
             role={hasStatus ? 'status' : undefined}
@@ -724,25 +931,24 @@ function MessageBubble({
                     <Play className="w-3.5 h-3.5 flex-shrink-0 text-[#496957]" aria-hidden="true" />
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => onCancelCandidates?.(message.id)}
+                  className="mt-2 text-[11px] font-medium text-[#7d8d82] underline underline-offset-2 hover:text-[#b45454] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 rounded"
+                >
+                  No, cancel
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onCancelCandidates?.(message.id)}
-                className="mt-2 text-[11px] font-medium text-[#7d8d82] underline underline-offset-2 hover:text-[#b45454] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 rounded"
-              >
-                No, cancel
-              </button>
             </div>
           )}
 
-          {/* File Operation Plan Approval UI */}
           {isPendingFilePlan && !isUser && (
             <div className="mt-3 border-t border-[#d7dfd6] pt-3 animate-fade-in">
               <div className="flex items-center gap-2 mb-3">
                 <FolderOpen className="w-4 h-4 text-[#496957] flex-shrink-0" aria-hidden="true" />
                 <span className="text-sm font-semibold text-[#2e4037]">Proposed file changes</span>
               </div>
-              
+
               {pendingFilePlan.plan.operations.length > 0 && (
                 <div className="space-y-2 mb-3">
                   <p className="text-[10px] uppercase tracking-wide text-[#7d8d82] mb-2">
@@ -760,11 +966,11 @@ function MessageBubble({
                           <span className="truncate font-medium">{operation.file_name}</span>
                           <span className="text-[10px] text-[#7d8d82] flex items-center gap-1">
                             <span className="bg-[#e8ebe5] px-1.5 py-0.5 rounded text-xs">
-                              {operation.source.split(/[\\/]/).pop() || 'Downloads'}
+                            {operation.file_name.toLowerCase().endsWith('.pdf') ? 'documents' : 'pictures'}
                             </span>
                             <span className="text-[#496957]">→</span>
                             <span className="bg-[#e8ebe5] px-1.5 py-0.5 rounded text-xs">
-                              {operation.destination.split(/[\\/]/).pop() || operation.file_name}
+                            {operation.file_name.toLowerCase().endsWith('.pdf') ? 'documents' : 'pictures'}
                             </span>
                           </span>
                         </div>
@@ -773,7 +979,7 @@ function MessageBubble({
                   </div>
                 </div>
               )}
-              
+
               {pendingFilePlan.plan.untouched_files.length > 0 && (
                 <div className="mb-3">
                   <p className="text-[10px] uppercase tracking-wide text-[#7d8d82] mb-2">
@@ -794,7 +1000,7 @@ function MessageBubble({
                   </div>
                 </div>
               )}
-              
+
               {pendingFilePlan.plan.warnings.length > 0 && (
                 <div className="mb-3 p-2 bg-[#fff8e8] border border-[#e8d5a8] rounded-lg">
                   <p className="text-[10px] uppercase tracking-wide text-[#8a7a4a] mb-1">Warnings</p>
@@ -805,7 +1011,7 @@ function MessageBubble({
                   </ul>
                 </div>
               )}
-              
+
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#d7dfd6]">
                 <button
                   type="button"
@@ -838,7 +1044,7 @@ function MessageBubble({
             </div>
           )}
         </div>
-        <div className={`flex items-center gap-1.5 mt-1.5 text-[10px] text-[#7d8d82] ${isUser ? 'justify-end' : ''}`}>
+        <div className={`flex items-center gap-1.5 mt-1.5 text-[10px] text-[#7d8d82] ${isUser ? 'justify-end' : 'justify-start'}`}>
           <span>{message.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
           {isUser && (
             <span className="flex items-center gap-1 text-[#496957]">

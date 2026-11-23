@@ -69,21 +69,26 @@ export function useApproval(options: UseApprovalOptions = {}): UseApprovalReturn
     if (!approval || isProcessing) return;
 
     setIsProcessing(true);
-    const approved = approveAction(approval.id);
-    
-    if (approved) {
-      setPendingApproval(approved);
-      currentApprovalRef.current = approved;
-      
-      try {
-        await onApprove?.(approved);
-        markActionOutcome(approval.id, 'success');
-        onOutcome?.(approved, 'success');
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        markActionOutcome(approval.id, 'failed', errorMessage);
-        onOutcome?.(approved, 'failed', errorMessage);
+
+    try {
+      const approved = approveAction(approval.id);
+
+      if (approved) {
+        setPendingApproval(approved);
+        currentApprovalRef.current = approved;
+
+        try {
+          await onApprove?.(approved);
+          markActionOutcome(approval.id, 'success');
+          onOutcome?.(approved, 'success');
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+          markActionOutcome(approval.id, 'failed', errorMessage);
+          onOutcome?.(approved, 'failed', errorMessage);
+        }
       }
+    } finally {
+      setIsProcessing(false);
     }
   }, [onApprove, onOutcome, isProcessing]);
 

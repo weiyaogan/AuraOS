@@ -7,6 +7,7 @@
     "core:default",
     "dialog:allow-open",
     "notification:default",
-    "notification:allow-is-permission-granted"
+    "notification:allow-is-permission-granted",
+    "shell:allow-open"
   ]
 }
