@@ -23,6 +23,12 @@ export function InspectionTree({ elements }: { elements: UIElement[] }) {
           )}
           {/* Structure-only mode: Name is not fetched from backend. Show placeholder. */}
           <span className="text-[11px] text-[#a0a8a3] truncate max-w-[200px]">[label hidden]</span>
+          {element.bounding_rect && (
+            <span className="text-[10px] text-[#7d8d82] font-mono ml-2">
+              [{element.bounding_rect.left}, {element.bounding_rect.top}
+              {element.bounding_rect.width !== undefined ? ` ${element.bounding_rect.width}x${element.bounding_rect.height}` : ''}]
+            </span>
+          )}
           {element.is_password && (
             <span className="text-[11px] text-[#b45454] font-mono">[password]</span>
           )}
