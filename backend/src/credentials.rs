@@ -147,9 +147,16 @@ mod platform {
             // Extract Win32 error code from HRESULT (lower 16 bits)
             let hresult = err.code().0 as u32;
             let win32_error = (hresult & 0xFFFF) as u32;
-            // ERROR_NOT_FOUND = 1168, ERROR_NO_SUCH_LOGON_SESSION = 1312
-            if win32_error == 1168 || win32_error == 1312 {
+            // ERROR_NOT_FOUND = 1168
+            // ERROR_NO_SUCH_LOGON_SESSION = 1312 is a service issue, not "not found"
+            if win32_error == 1168 {
                 return Err(CredentialError::NotFound(provider_id.to_string()));
+            }
+            if win32_error == 1312 {
+                return Err(CredentialError::OperationFailed(format!(
+                    "Credential service unavailable (no logon session): {:?}",
+                    err
+                )));
             }
             return Err(CredentialError::OperationFailed(format!(
                 "CredReadW failed: {:?}",
@@ -192,6 +199,13 @@ mod platform {
                 // ERROR_NOT_FOUND
                 return Err(CredentialError::NotFound(provider_id.to_string()));
             }
+            if win32_error == 1312 {
+                // ERROR_NO_SUCH_LOGON_SESSION - service issue, not "not found"
+                return Err(CredentialError::OperationFailed(format!(
+                    "Credential service unavailable (no logon session): {:?}",
+                    err
+                )));
+            }
             return Err(CredentialError::OperationFailed(format!(
                 "CredDeleteW failed: {:?}",
                 err
@@ -223,9 +237,15 @@ mod platform {
             // Extract Win32 error code from HRESULT (lower 16 bits)
             let hresult = err.code().0 as u32;
             let win32_error = (hresult & 0xFFFF) as u32;
-            // ERROR_NOT_FOUND = 1168, ERROR_NO_SUCH_LOGON_SESSION = 1312
-            if win32_error == 1168 || win32_error == 1312 {
+            // ERROR_NOT_FOUND = 1168
+            // ERROR_NO_SUCH_LOGON_SESSION = 1312 is a service issue, not "not found"
+            if win32_error == 1168 {
                 Ok(false)
+            } else if win32_error == 1312 {
+                Err(CredentialError::OperationFailed(format!(
+                    "Credential service unavailable (no logon session): {:?}",
+                    err
+                )))
             } else {
                 Err(CredentialError::OperationFailed(format!(
                     "CredReadW failed: {:?}",
@@ -304,7 +324,14 @@ mod platform {
     pub fn has_credential(provider_id: &str) -> Result<bool> {
         validate_provider_id(provider_id)?;
         let entry = make_entry(provider_id)?;
-        Ok(entry.get_password().is_ok())
+        match entry.get_password() {
+            Ok(_) => Ok(true),
+            Err(KeyringError::NoEntry) => Ok(false),
+            Err(e) => Err(CredentialError::OperationFailed(format!(
+                "Failed to check credential: {}",
+                e
+            ))),
+        }
     }
 
     pub fn list_configured_providers() -> Result<Vec<CredentialStatus>> {
@@ -423,7 +450,7 @@ mod tests {
         let provider = "nonexistent_provider_xyz";
         let result = get_credential(provider);
         assert!(result.is_err());
-        matches!(result.unwrap_err(), CredentialError::NotFound(_));
+        assert!(matches!(result.unwrap_err(), CredentialError::NotFound(_)));
     }
 
     #[test]
@@ -431,7 +458,7 @@ mod tests {
         let provider = "test_empty";
         let result = save_credential(provider, "");
         assert!(result.is_err());
-        matches!(result.unwrap_err(), CredentialError::InvalidProvider(_));
+        assert!(matches!(result.unwrap_err(), CredentialError::InvalidProvider(_)));
     }
 
     #[test]
@@ -439,5 +466,61 @@ mod tests {
         assert!(validate_provider_id("").is_err());
         assert!(validate_provider_id(&"a".repeat(65)).is_err());
         assert!(validate_provider_id("invalid@provider").is_err());
+    }
+
+    #[test]
+    fn test_unicode_credential_roundtrip() {
+        // Test save -> get -> delete cycle with Unicode characters
+        let provider = "test_unicode";
+        let key = "sk-\u{1F680}\u{1F4A1}\u{03B1}\u{03B2}\u{03B3}"; // Rocket, bulb, Greek letters
+        
+        // Clean up any existing
+        let _ = delete_credential(provider);
+        
+        // Save
+        assert!(save_credential(provider, key).is_ok());
+        
+        // Retrieve
+        let retrieved = get_credential(provider).expect("Failed to get credential");
+        assert_eq!(retrieved, key, "Retrieved key should match original Unicode");
+        
+        // Has credential
+        assert!(has_credential(provider).expect("has_credential failed"));
+        
+        // Delete
+        assert!(delete_credential(provider).is_ok());
+        
+        // Verify deleted
+        assert!(!has_credential(provider).expect("has_credential failed after delete"));
+    }
+
+    #[test]
+    fn test_credential_overwrite() {
+        let provider = "test_overwrite";
+        let key1 = "first_key";
+        let key2 = "second_key";
+        
+        let _ = delete_credential(provider);
+        
+        // Save first key
+        assert!(save_credential(provider, key1).is_ok());
+        let retrieved = get_credential(provider).expect("Failed to get credential");
+        assert_eq!(retrieved, key1);
+        
+        // Overwrite with second key
+        assert!(save_credential(provider, key2).is_ok());
+        let retrieved = get_credential(provider).expect("Failed to get credential");
+        assert_eq!(retrieved, key2);
+        
+        // Clean up
+        assert!(delete_credential(provider).is_ok());
+    }
+
+    #[test]
+    fn test_credential_delete_not_found() {
+        let provider = "nonexistent_delete";
+        let result = delete_credential(provider);
+        assert!(result.is_err());
+        assert!(matches!(result.unwrap_err(), CredentialError::NotFound(_)));
     }
 }
