@@ -64,7 +64,9 @@ pub struct ConnectionResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatContentPart {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     Image {
         image_url: String,
         #[serde(default = "default_image_detail")]
@@ -86,7 +88,9 @@ impl ChatMessage {
     pub fn text(role: &str, text: &str) -> Self {
         ChatMessage {
             role: role.to_string(),
-            content: vec![ChatContentPart::Text { text: text.to_string() }],
+            content: vec![ChatContentPart::Text {
+                text: text.to_string(),
+            }],
         }
     }
 
@@ -94,7 +98,9 @@ impl ChatMessage {
         ChatMessage {
             role: role.to_string(),
             content: vec![
-                ChatContentPart::Text { text: "".to_string() },
+                ChatContentPart::Text {
+                    text: "".to_string(),
+                },
                 ChatContentPart::Image {
                     image_url: image_url.to_string(),
                     detail: detail.to_string(),
@@ -107,7 +113,9 @@ impl ChatMessage {
         ChatMessage {
             role: role.to_string(),
             content: vec![
-                ChatContentPart::Text { text: text.to_string() },
+                ChatContentPart::Text {
+                    text: text.to_string(),
+                },
                 ChatContentPart::Image {
                     image_url: image_url.to_string(),
                     detail: detail.to_string(),
@@ -130,7 +138,9 @@ impl ChatMessage {
 
     /// Check if message contains any image content
     pub fn has_image(&self) -> bool {
-        self.content.iter().any(|part| matches!(part, ChatContentPart::Image { .. }))
+        self.content
+            .iter()
+            .any(|part| matches!(part, ChatContentPart::Image { .. }))
     }
 
     /// Get image URLs from the message
@@ -267,15 +277,15 @@ fn auth_header(api_key: &str) -> String {
 pub async fn test_connection(provider_id: &str) -> Result<ConnectionResult> {
     let api_key = credentials::get_credential(provider_id)?;
     let client = get_client();
-    
+
     let response = client
         .get(&format!("{}/models", OPENAI_API_BASE))
         .header("Authorization", auth_header(&api_key))
         .send()
         .await?;
-    
+
     let status = response.status();
-    
+
     if !status.is_success() {
         let error_text = response.text().await.unwrap_or_default();
         let error_msg = parse_error_response(&error_text, status.as_u16());
@@ -286,17 +296,22 @@ pub async fn test_connection(provider_id: &str) -> Result<ConnectionResult> {
             error_code: Some(map_error_code(status.as_u16())),
         });
     }
-    
+
     let models_resp: ModelsResponse = response.json().await?;
-    
+
     // Filter for chat-compatible models (basic heuristic)
-    let chat_models: Vec<&ModelInfo> = models_resp.data.iter()
+    let chat_models: Vec<&ModelInfo> = models_resp
+        .data
+        .iter()
         .filter(|m| is_chat_model(&m.id))
         .collect();
-    
+
     Ok(ConnectionResult {
         success: true,
-        message: format!("Connected successfully. {} chat models available.", chat_models.len()),
+        message: format!(
+            "Connected successfully. {} chat models available.",
+            chat_models.len()
+        ),
         model_count: Some(chat_models.len()),
         error_code: None,
     })
@@ -306,15 +321,15 @@ pub async fn test_connection(provider_id: &str) -> Result<ConnectionResult> {
 pub async fn get_available_models(provider_id: &str) -> Result<Vec<ModelInfo>> {
     let api_key = credentials::get_credential(provider_id)?;
     let client = get_client();
-    
+
     let response = client
         .get(&format!("{}/models", OPENAI_API_BASE))
         .header("Authorization", auth_header(&api_key))
         .send()
         .await?;
-    
+
     let status = response.status();
-    
+
     if !status.is_success() {
         let error_text = response.text().await.unwrap_or_default();
         return Err(OpenAIError::Api {
@@ -322,46 +337,58 @@ pub async fn get_available_models(provider_id: &str) -> Result<Vec<ModelInfo>> {
             message: parse_error_response(&error_text, status.as_u16()),
         });
     }
-    
+
     let models_resp: ModelsResponse = response.json().await?;
-    
+
     // Filter for chat-compatible models
-    let chat_models: Vec<ModelInfo> = models_resp.data
+    let chat_models: Vec<ModelInfo> = models_resp
+        .data
         .into_iter()
         .filter(|m| is_chat_model(&m.id))
         .collect();
-    
+
     Ok(chat_models)
 }
 
 /// Generate text using OpenAI Responses API.
-pub async fn generate_text(provider_id: &str, params: GenerationParams) -> Result<GenerationResult> {
+pub async fn generate_text(
+    provider_id: &str,
+    params: GenerationParams,
+) -> Result<GenerationResult> {
     let api_key = credentials::get_credential(provider_id)?;
     let client = get_client();
-    
+
     // Convert messages to Responses API format (supports multimodal content)
-    let input: Vec<ResponseInput> = params.messages.into_iter().map(|msg| {
-        let content: Vec<ResponseContent> = msg.content.into_iter().map(|part| match part {
-            ChatContentPart::Text { text } => ResponseContent::InputText { text },
-            ChatContentPart::Image { image_url, detail } => ResponseContent::InputImage {
-                image_url,
-                detail: Some(detail),
-            },
-        }).collect();
-        
-        ResponseInput::Message {
-            role: msg.role,
-            content,
-        }
-    }).collect();
-    
+    let input: Vec<ResponseInput> = params
+        .messages
+        .into_iter()
+        .map(|msg| {
+            let content: Vec<ResponseContent> = msg
+                .content
+                .into_iter()
+                .map(|part| match part {
+                    ChatContentPart::Text { text } => ResponseContent::InputText { text },
+                    ChatContentPart::Image { image_url, detail } => ResponseContent::InputImage {
+                        image_url,
+                        detail: Some(detail),
+                    },
+                })
+                .collect();
+
+            ResponseInput::Message {
+                role: msg.role,
+                content,
+            }
+        })
+        .collect();
+
     let request = ResponsesRequest {
         model: params.model,
         input,
         temperature: params.temperature,
         max_output_tokens: params.max_output_tokens,
     };
-    
+
     let response = client
         .post(&format!("{}/responses", OPENAI_API_BASE))
         .header("Authorization", auth_header(&api_key))
@@ -369,10 +396,10 @@ pub async fn generate_text(provider_id: &str, params: GenerationParams) -> Resul
         .json(&request)
         .send()
         .await?;
-    
+
     let status = response.status();
     let response_text = response.text().await?;
-    
+
     if !status.is_success() {
         let error_msg = parse_error_response(&response_text, status.as_u16());
         return Err(OpenAIError::Api {
@@ -380,12 +407,14 @@ pub async fn generate_text(provider_id: &str, params: GenerationParams) -> Resul
             message: error_msg,
         });
     }
-    
+
     let resp: ResponsesResponse = serde_json::from_str(&response_text)
         .map_err(|e| OpenAIError::InvalidResponse(format!("Failed to parse response: {}", e)))?;
-    
+
     // Extract text from response output
-    let content = resp.output.iter()
+    let content = resp
+        .output
+        .iter()
         .filter(|o| o.output_type == "message")
         .flat_map(|o| o.content.iter().flatten())
         .filter(|c| c.content_type == "output_text")
@@ -393,17 +422,19 @@ pub async fn generate_text(provider_id: &str, params: GenerationParams) -> Resul
         .cloned()
         .collect::<Vec<_>>()
         .join("\n");
-    
+
     if content.is_empty() {
-        return Err(OpenAIError::InvalidResponse("No text content in response".to_string()));
+        return Err(OpenAIError::InvalidResponse(
+            "No text content in response".to_string(),
+        ));
     }
-    
+
     let usage = resp.usage.map(|u| Usage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         total_tokens: u.total_tokens,
     });
-    
+
     Ok(GenerationResult {
         content,
         model: resp.model,
@@ -414,7 +445,7 @@ pub async fn generate_text(provider_id: &str, params: GenerationParams) -> Resul
 /// Check if a model ID appears to be a chat-compatible model.
 fn is_chat_model(model_id: &str) -> bool {
     let id = model_id.to_lowercase();
-    
+
     // Known chat model patterns
     id.contains("gpt-4") || 
     id.contains("gpt-3.5-turbo") ||
@@ -435,10 +466,18 @@ fn is_chat_model(model_id: &str) -> bool {
 /// Parse error response from OpenAI API.
 fn parse_error_response(body: &str, status: u16) -> String {
     if let Ok(err_resp) = serde_json::from_str::<ErrorResponse>(body) {
-        let code_str = err_resp.error.code.map(|c| format!(" (code: {})", c)).unwrap_or_default();
+        let code_str = err_resp
+            .error
+            .code
+            .map(|c| format!(" (code: {})", c))
+            .unwrap_or_default();
         format!("{}: {}{}", status, err_resp.error.message, code_str)
     } else {
-        format!("HTTP {}: {}", status, body.chars().take(500).collect::<String>())
+        format!(
+            "HTTP {}: {}",
+            status,
+            body.chars().take(500).collect::<String>()
+        )
     }
 }
 
@@ -452,13 +491,14 @@ fn map_error_code(status: u16) -> String {
         429 => "rate_limited",
         500..=599 => "server_error",
         _ => "unknown_error",
-    }.to_string()
+    }
+    .to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn test_is_chat_model() {
         assert!(is_chat_model("gpt-4o"));
@@ -467,13 +507,13 @@ mod tests {
         assert!(is_chat_model("gpt-3.5-turbo"));
         assert!(is_chat_model("o1-preview"));
         assert!(is_chat_model("o3-mini"));
-        
+
         assert!(!is_chat_model("text-embedding-ada-002"));
         assert!(!is_chat_model("whisper-1"));
         assert!(!is_chat_model("tts-1"));
         assert!(!is_chat_model("dall-e-3"));
     }
-    
+
     #[test]
     fn test_parse_error_response() {
         let body = r#"{"error": {"message": "Invalid API key", "type": "invalid_request_error", "code": "invalid_api_key"}}"#;

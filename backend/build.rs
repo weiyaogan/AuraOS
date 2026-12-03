@@ -12,10 +12,7 @@ fn main() {
         for entry in entries.flatten() {
             let path = entry.path();
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if name.ends_with(".js")
-                    && !name.ends_with(".map")
-                    && name.starts_with("index-")
-                {
+                if name.ends_with(".js") && !name.ends_with(".map") && name.starts_with("index-") {
                     js_file = Some(name.to_string());
                 } else if name.ends_with(".css") && name.starts_with("index-") {
                     css_file = Some(name.to_string());
@@ -48,10 +45,7 @@ fn main() {
 
     // Write the file path to generated_assets.rs (main.rs converts to file: URL)
     let file_path = html_path.display().to_string().replace('\\', "/");
-    let generated = format!(
-        "pub const APP_PATH: &str = \"{}\";\n",
-        file_path
-    );
+    let generated = format!("pub const APP_PATH: &str = \"{}\";\n", file_path);
 
     let src_dir = manifest_dir.join("src");
     std::fs::write(src_dir.join("generated_assets.rs"), generated).unwrap();

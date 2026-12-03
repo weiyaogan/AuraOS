@@ -36,6 +36,7 @@ backend/*.app
 backend/*.dmg
 backend/*.exe
 backend/*.msi
+backend/src/generated_assets.rs
 
 # Tauri specific
 **/target/

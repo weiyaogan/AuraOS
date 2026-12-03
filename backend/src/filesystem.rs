@@ -1705,7 +1705,8 @@ pub fn read_directory_internal(path: &str, limit: usize) -> Result<Vec<FileEntry
 
     let limit = limit.min(MAX_DIR_ENTRIES);
 
-    let entries = fs::read_dir(&canonical).map_err(|e| format!("Failed to read directory: {}", e))?;
+    let entries =
+        fs::read_dir(&canonical).map_err(|e| format!("Failed to read directory: {}", e))?;
 
     let mut results = Vec::new();
     let mut count = 0;
@@ -1793,7 +1794,8 @@ pub fn delete_file_internal(path: &str, recursive: bool) -> Result<(), String> {
         if recursive {
             fs::remove_dir_all(&canonical).map_err(|e| format!("Failed to delete directory: {}", e))
         } else {
-            fs::remove_dir(&canonical).map_err(|e| format!("Failed to delete empty directory: {}", e))
+            fs::remove_dir(&canonical)
+                .map_err(|e| format!("Failed to delete empty directory: {}", e))
         }
     } else {
         fs::remove_file(&canonical).map_err(|e| format!("Failed to delete file: {}", e))

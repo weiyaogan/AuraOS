@@ -4,9 +4,12 @@
 //! All operations go through this module for validation, permission checking,
 //! execution, and activity logging.
 
-use crate::applications::{ApplicationSummary, find_by_name, launch_by_id};
+use crate::applications::{find_by_name, launch_by_id, ApplicationSummary};
 use crate::calculator::launch as launch_calculator;
-use crate::filesystem::{read_directory_internal, get_file_metadata_internal, write_file_internal, delete_file_internal, path_exists_internal};
+use crate::filesystem::{
+    delete_file_internal, get_file_metadata_internal, path_exists_internal,
+    read_directory_internal, write_file_internal,
+};
 use crate::system_info::collect_system_info;
 
 use chrono;
@@ -18,30 +21,34 @@ use uuid::Uuid;
 
 // Windows-specific imports for UI Automation
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{HWND, RECT, CloseHandle, VARIANT_FALSE};
+use windows::core::{Interface, BSTR, HRESULT, PCWSTR, PWSTR};
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::Foundation::FILETIME;
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT, VARIANT_FALSE};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::ProcessStatus::GetModuleFileNameExW;
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, GetProcessTimes, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
-    UIA_PROPERTY_ID,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker, UIA_PROPERTY_ID,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, GetWindowRect,
-    GetWindow, GW_HWNDNEXT, GW_CHILD, IsWindowVisible, IsWindow, GetWindowLongPtrW, GWL_EXSTYLE,
-    WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, GetShellWindow,
+    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_CHILD,
+    GW_HWNDNEXT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Variant::{VARIANT, VARENUM, VT_BSTR, VT_BOOL, VT_I4, VT_R8, VT_ARRAY};
-#[cfg(target_os = "windows")]
-use windows::core::{BSTR, Interface, PCWSTR, PWSTR, HRESULT};
-#[cfg(target_os = "windows")]
-use windows::Win32::Foundation::FILETIME;
 
 // ============================================================================
 // Tool Definitions
@@ -128,113 +135,143 @@ fn init_tool_registry() -> HashMap<String, ToolDefinition> {
 
     // ---- READ ONLY TOOLS ----
 
-    registry.insert("applications.list".to_string(), ToolDefinition {
-        id: "applications.list".to_string(),
-        name: "List Installed Applications".to_string(),
-        description: "Retrieve the list of installed applications from the AuraOS application catalogue".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: HashMap::new(),
-            required: vec![],
-            additional_properties: Some(false),
-        },
-        risk_level: RiskLevel::ReadOnly,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
-
-    registry.insert("system.info".to_string(), ToolDefinition {
-        id: "system.info".to_string(),
-        name: "Get System Information".to_string(),
-        description: "Retrieve current system information (CPU, memory, storage, OS, GPU)".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: HashMap::new(),
-            required: vec![],
-            additional_properties: Some(false),
-        },
-        risk_level: RiskLevel::ReadOnly,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
-
-    registry.insert("files.read_dir".to_string(), ToolDefinition {
-        id: "files.read_dir".to_string(),
-        name: "Read Directory".to_string(),
-        description: "List files and folders in a directory path".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: {
-                let mut props = HashMap::new();
-                props.insert("path".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("Directory path to read".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props.insert("limit".to_string(), PropertySchema {
-                    r#type: "number".to_string(),
-                    description: Some("Maximum entries to return (default 50)".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props
+    registry.insert(
+        "applications.list".to_string(),
+        ToolDefinition {
+            id: "applications.list".to_string(),
+            name: "List Installed Applications".to_string(),
+            description:
+                "Retrieve the list of installed applications from the AuraOS application catalogue"
+                    .to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: HashMap::new(),
+                required: vec![],
+                additional_properties: Some(false),
             },
-            required: vec!["path".to_string()],
-            additional_properties: Some(false),
+            risk_level: RiskLevel::ReadOnly,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
         },
-        risk_level: RiskLevel::ReadOnly,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
+    );
 
-    registry.insert("files.stat".to_string(), ToolDefinition {
-        id: "files.stat".to_string(),
-        name: "Get File Metadata".to_string(),
-        description: "Get metadata for a file or folder path".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: {
-                let mut props = HashMap::new();
-                props.insert("path".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("File or folder path".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props
+    registry.insert(
+        "system.info".to_string(),
+        ToolDefinition {
+            id: "system.info".to_string(),
+            name: "Get System Information".to_string(),
+            description: "Retrieve current system information (CPU, memory, storage, OS, GPU)"
+                .to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: HashMap::new(),
+                required: vec![],
+                additional_properties: Some(false),
             },
-            required: vec!["path".to_string()],
-            additional_properties: Some(false),
+            risk_level: RiskLevel::ReadOnly,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
         },
-        risk_level: RiskLevel::ReadOnly,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
+    );
 
-    registry.insert("files.exists".to_string(), ToolDefinition {
-        id: "files.exists".to_string(),
-        name: "Check Path Exists".to_string(),
-        description: "Check if a file or folder path exists".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: {
-                let mut props = HashMap::new();
-                props.insert("path".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("Path to check".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props
+    registry.insert(
+        "files.read_dir".to_string(),
+        ToolDefinition {
+            id: "files.read_dir".to_string(),
+            name: "Read Directory".to_string(),
+            description: "List files and folders in a directory path".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: {
+                    let mut props = HashMap::new();
+                    props.insert(
+                        "path".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some("Directory path to read".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props.insert(
+                        "limit".to_string(),
+                        PropertySchema {
+                            r#type: "number".to_string(),
+                            description: Some("Maximum entries to return (default 50)".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props
+                },
+                required: vec!["path".to_string()],
+                additional_properties: Some(false),
             },
-            required: vec!["path".to_string()],
-            additional_properties: Some(false),
+            risk_level: RiskLevel::ReadOnly,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
         },
-        risk_level: RiskLevel::ReadOnly,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
+    );
+
+    registry.insert(
+        "files.stat".to_string(),
+        ToolDefinition {
+            id: "files.stat".to_string(),
+            name: "Get File Metadata".to_string(),
+            description: "Get metadata for a file or folder path".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: {
+                    let mut props = HashMap::new();
+                    props.insert(
+                        "path".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some("File or folder path".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props
+                },
+                required: vec!["path".to_string()],
+                additional_properties: Some(false),
+            },
+            risk_level: RiskLevel::ReadOnly,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
+        },
+    );
+
+    registry.insert(
+        "files.exists".to_string(),
+        ToolDefinition {
+            id: "files.exists".to_string(),
+            name: "Check Path Exists".to_string(),
+            description: "Check if a file or folder path exists".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: {
+                    let mut props = HashMap::new();
+                    props.insert(
+                        "path".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some("Path to check".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props
+                },
+                required: vec!["path".to_string()],
+                additional_properties: Some(false),
+            },
+            risk_level: RiskLevel::ReadOnly,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
+        },
+    );
 
     registry.insert("desktop.list_windows".to_string(), ToolDefinition {
         id: "desktop.list_windows".to_string(),
@@ -338,106 +375,137 @@ fn init_tool_registry() -> HashMap<String, ToolDefinition> {
 
     // ---- LOW RISK TOOLS ----
 
-    registry.insert("applications.launch".to_string(), ToolDefinition {
-        id: "applications.launch".to_string(),
-        name: "Launch Application".to_string(),
-        description: "Launch an installed application by its identifier".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: {
-                let mut props = HashMap::new();
-                props.insert("app_id".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("Application identifier from the catalogue".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props
+    registry.insert(
+        "applications.launch".to_string(),
+        ToolDefinition {
+            id: "applications.launch".to_string(),
+            name: "Launch Application".to_string(),
+            description: "Launch an installed application by its identifier".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: {
+                    let mut props = HashMap::new();
+                    props.insert(
+                        "app_id".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some(
+                                "Application identifier from the catalogue".to_string(),
+                            ),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props
+                },
+                required: vec!["app_id".to_string()],
+                additional_properties: Some(false),
             },
-            required: vec!["app_id".to_string()],
-            additional_properties: Some(false),
+            risk_level: RiskLevel::LowRisk,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
         },
-        risk_level: RiskLevel::LowRisk,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
+    );
 
-    registry.insert("calculator.launch".to_string(), ToolDefinition {
-        id: "calculator.launch".to_string(),
-        name: "Launch Calculator".to_string(),
-        description: "Launch the built-in system calculator".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: HashMap::new(),
-            required: vec![],
-            additional_properties: Some(false),
+    registry.insert(
+        "calculator.launch".to_string(),
+        ToolDefinition {
+            id: "calculator.launch".to_string(),
+            name: "Launch Calculator".to_string(),
+            description: "Launch the built-in system calculator".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: HashMap::new(),
+                required: vec![],
+                additional_properties: Some(false),
+            },
+            risk_level: RiskLevel::LowRisk,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: false,
         },
-        risk_level: RiskLevel::LowRisk,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: false,
-    });
+    );
 
     // ---- SENSITIVE TOOLS ----
 
-    registry.insert("files.write".to_string(), ToolDefinition {
-        id: "files.write".to_string(),
-        name: "Write File".to_string(),
-        description: "Write content to a file (creates or overwrites)".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: {
-                let mut props = HashMap::new();
-                props.insert("path".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("File path to write".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props.insert("content".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("Content to write".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props
+    registry.insert(
+        "files.write".to_string(),
+        ToolDefinition {
+            id: "files.write".to_string(),
+            name: "Write File".to_string(),
+            description: "Write content to a file (creates or overwrites)".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: {
+                    let mut props = HashMap::new();
+                    props.insert(
+                        "path".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some("File path to write".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props.insert(
+                        "content".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some("Content to write".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props
+                },
+                required: vec!["path".to_string(), "content".to_string()],
+                additional_properties: Some(false),
             },
-            required: vec!["path".to_string(), "content".to_string()],
-            additional_properties: Some(false),
+            risk_level: RiskLevel::Sensitive,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: true,
         },
-        risk_level: RiskLevel::Sensitive,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: true,
-    });
+    );
 
-    registry.insert("files.delete".to_string(), ToolDefinition {
-        id: "files.delete".to_string(),
-        name: "Delete File or Folder".to_string(),
-        description: "Permanently delete a file or folder".to_string(),
-        input_schema: ToolSchema {
-            r#type: "object".to_string(),
-            properties: {
-                let mut props = HashMap::new();
-                props.insert("path".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: Some("Path to delete".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props.insert("recursive".to_string(), PropertySchema {
-                    r#type: "boolean".to_string(),
-                    description: Some("Recursively delete folders (default false)".to_string()),
-                    enum_values: None,
-                    items: None,
-                });
-                props
+    registry.insert(
+        "files.delete".to_string(),
+        ToolDefinition {
+            id: "files.delete".to_string(),
+            name: "Delete File or Folder".to_string(),
+            description: "Permanently delete a file or folder".to_string(),
+            input_schema: ToolSchema {
+                r#type: "object".to_string(),
+                properties: {
+                    let mut props = HashMap::new();
+                    props.insert(
+                        "path".to_string(),
+                        PropertySchema {
+                            r#type: "string".to_string(),
+                            description: Some("Path to delete".to_string()),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props.insert(
+                        "recursive".to_string(),
+                        PropertySchema {
+                            r#type: "boolean".to_string(),
+                            description: Some(
+                                "Recursively delete folders (default false)".to_string(),
+                            ),
+                            enum_values: None,
+                            items: None,
+                        },
+                    );
+                    props
+                },
+                required: vec!["path".to_string()],
+                additional_properties: Some(false),
             },
-            required: vec!["path".to_string()],
-            additional_properties: Some(false),
+            risk_level: RiskLevel::Sensitive,
+            supported_platforms: vec!["windows".to_string(), "linux".to_string()],
+            requires_approval: true,
         },
-        risk_level: RiskLevel::Sensitive,
-        supported_platforms: vec!["windows".to_string(), "linux".to_string()],
-        requires_approval: true,
-    });
+    );
 
     registry.insert("terminal.execute".to_string(), ToolDefinition {
         id: "terminal.execute".to_string(),
@@ -511,7 +579,10 @@ pub fn log_activity(
 ) {
     let entry = ActivityEntry {
         id: Uuid::new_v4().to_string(),
-        timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
+        timestamp: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
         tool_id: tool_id.to_string(),
         tool_name: tool_name.to_string(),
         arguments,
@@ -571,7 +642,10 @@ fn approval_store() -> &'static Arc<Mutex<HashMap<String, ApprovalRequest>>> {
 
 pub fn request_approval(tool_id: &str, arguments: serde_json::Value) -> ApprovalRequest {
     let tool = get_tool(tool_id).cloned();
-    let tool_name = tool.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| tool_id.to_string());
+    let tool_name = tool
+        .as_ref()
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| tool_id.to_string());
 
     let now = current_timestamp();
     let request = ApprovalRequest {
@@ -624,7 +698,10 @@ pub fn deny(approval_id: &str) -> bool {
 }
 
 fn current_timestamp() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 // ============================================================================
@@ -652,7 +729,15 @@ pub async fn execute_tool(
                 requires_approval: None,
                 approval_id: None,
             };
-            log_activity(tool_id, tool_id, arguments, &result, 0, user_id, &session_id);
+            log_activity(
+                tool_id,
+                tool_id,
+                arguments,
+                &result,
+                0,
+                user_id,
+                &session_id,
+            );
             return result;
         }
     };
@@ -666,7 +751,15 @@ pub async fn execute_tool(
             requires_approval: None,
             approval_id: None,
         };
-        log_activity(tool_id, &tool.name, arguments, &result, 0, user_id, &session_id);
+        log_activity(
+            tool_id,
+            &tool.name,
+            arguments,
+            &result,
+            0,
+            user_id,
+            &session_id,
+        );
         return result;
     }
 
@@ -680,11 +773,22 @@ pub async fn execute_tool(
         let result = ToolResult {
             success: false,
             data: None,
-            error: Some(format!("Tool '{}' not supported on {}", tool.name, platform)),
+            error: Some(format!(
+                "Tool '{}' not supported on {}",
+                tool.name, platform
+            )),
             requires_approval: None,
             approval_id: None,
         };
-        log_activity(tool_id, &tool.name, arguments, &result, start.elapsed().as_millis() as u64, user_id, &session_id);
+        log_activity(
+            tool_id,
+            &tool.name,
+            arguments,
+            &result,
+            start.elapsed().as_millis() as u64,
+            user_id,
+            &session_id,
+        );
         return result;
     }
 
@@ -707,7 +811,15 @@ pub async fn execute_tool(
                     requires_approval: Some(true),
                     approval_id: Some(approval.id),
                 };
-                log_activity(tool_id, &tool.name, arguments, &result, start.elapsed().as_millis() as u64, user_id, &session_id);
+                log_activity(
+                    tool_id,
+                    &tool.name,
+                    arguments,
+                    &result,
+                    start.elapsed().as_millis() as u64,
+                    user_id,
+                    &session_id,
+                );
                 return result;
             }
             Some(approval) if approval.status == ApprovalStatus::Expired => {
@@ -718,7 +830,15 @@ pub async fn execute_tool(
                     requires_approval: Some(true),
                     approval_id: Some(approval.id),
                 };
-                log_activity(tool_id, &tool.name, arguments, &result, start.elapsed().as_millis() as u64, user_id, &session_id);
+                log_activity(
+                    tool_id,
+                    &tool.name,
+                    arguments,
+                    &result,
+                    start.elapsed().as_millis() as u64,
+                    user_id,
+                    &session_id,
+                );
                 return result;
             }
             None => {
@@ -730,7 +850,15 @@ pub async fn execute_tool(
                     requires_approval: Some(true),
                     approval_id: Some(approval_req.id),
                 };
-                log_activity(tool_id, &tool.name, arguments, &result, start.elapsed().as_millis() as u64, user_id, &session_id);
+                log_activity(
+                    tool_id,
+                    &tool.name,
+                    arguments,
+                    &result,
+                    start.elapsed().as_millis() as u64,
+                    user_id,
+                    &session_id,
+                );
                 return result;
             }
             Some(_) => {
@@ -742,18 +870,35 @@ pub async fn execute_tool(
                     requires_approval: Some(true),
                     approval_id: None,
                 };
-                log_activity(tool_id, &tool.name, arguments, &result, start.elapsed().as_millis() as u64, user_id, &session_id);
+                log_activity(
+                    tool_id,
+                    &tool.name,
+                    arguments,
+                    &result,
+                    start.elapsed().as_millis() as u64,
+                    user_id,
+                    &session_id,
+                );
                 return result;
             }
         }
     }
 
     // 5. Execute the tool
-    let result = execute_tool_internal(tool_id, &tool.name, arguments.clone(), user_id.clone()).await;
+    let result =
+        execute_tool_internal(tool_id, &tool.name, arguments.clone(), user_id.clone()).await;
 
     // 6. Log activity
     let duration = start.elapsed().as_millis() as u64;
-    log_activity(tool_id, &tool.name, arguments, &result, duration, user_id, &session_id);
+    log_activity(
+        tool_id,
+        &tool.name,
+        arguments,
+        &result,
+        duration,
+        user_id,
+        &session_id,
+    );
 
     result
 }
@@ -766,24 +911,22 @@ async fn execute_tool_internal(
 ) -> ToolResult {
     match tool_id {
         // ---- READ ONLY ----
-        "applications.list" => {
-            match crate::applications::get_all_applications() {
-                Ok(apps) => ToolResult {
-                    success: true,
-                    data: Some(serde_json::json!({ "applications": apps, "count": apps.len() })),
-                    error: None,
-                    requires_approval: None,
-                    approval_id: None,
-                },
-                Err(e) => ToolResult {
-                    success: false,
-                    data: None,
-                    error: Some(e),
-                    requires_approval: None,
-                    approval_id: None,
-                }
-            }
-        }
+        "applications.list" => match crate::applications::get_all_applications() {
+            Ok(apps) => ToolResult {
+                success: true,
+                data: Some(serde_json::json!({ "applications": apps, "count": apps.len() })),
+                error: None,
+                requires_approval: None,
+                approval_id: None,
+            },
+            Err(e) => ToolResult {
+                success: false,
+                data: None,
+                error: Some(e),
+                requires_approval: None,
+                approval_id: None,
+            },
+        },
         "system.info" => {
             let info = collect_system_info();
             ToolResult {
@@ -795,12 +938,20 @@ async fn execute_tool_internal(
             }
         }
         "files.read_dir" => {
-            let path = arguments.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let limit = arguments.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let path = arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
+            let limit = arguments
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(50) as usize;
             match read_directory_internal(path, limit) {
                 Ok(entries) => ToolResult {
                     success: true,
-                    data: Some(serde_json::json!({ "path": path, "entries": entries, "count": entries.len() })),
+                    data: Some(
+                        serde_json::json!({ "path": path, "entries": entries, "count": entries.len() }),
+                    ),
                     error: None,
                     requires_approval: None,
                     approval_id: None,
@@ -811,11 +962,14 @@ async fn execute_tool_internal(
                     error: Some(e.to_string()),
                     requires_approval: None,
                     approval_id: None,
-                }
+                },
             }
         }
         "files.stat" => {
-            let path = arguments.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let path = arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
             match get_file_metadata_internal(path) {
                 Ok(meta) => ToolResult {
                     success: true,
@@ -830,11 +984,14 @@ async fn execute_tool_internal(
                     error: Some(e.to_string()),
                     requires_approval: None,
                     approval_id: None,
-                }
+                },
             }
         }
         "files.exists" => {
-            let path = arguments.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let path = arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
             let exists = path_exists_internal(path).await;
             ToolResult {
                 success: true,
@@ -844,27 +1001,57 @@ async fn execute_tool_internal(
                 approval_id: None,
             }
         }
-        "desktop.list_windows" => {
-            list_inspectable_windows().await
-        }
+        "desktop.list_windows" => list_inspectable_windows().await,
         "desktop.inspect_window" => {
             let hwnd = arguments.get("hwnd").and_then(|v| v.as_u64()).unwrap_or(0) as isize;
-            let process_id = arguments.get("process_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let process_creation_time = arguments.get("process_creation_time").and_then(|v| v.as_str()).unwrap_or("");
-            let executable_path = arguments.get("executable_path").and_then(|v| v.as_str()).unwrap_or("");
-            let max_depth = arguments.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
-            let max_elements = arguments.get("max_elements").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
-            inspect_window(hwnd, process_id, process_creation_time, executable_path, max_depth, max_elements).await
+            let process_id = arguments
+                .get("process_id")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let process_creation_time = arguments
+                .get("process_creation_time")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let executable_path = arguments
+                .get("executable_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let max_depth = arguments
+                .get("max_depth")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(8) as usize;
+            let max_elements = arguments
+                .get("max_elements")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200) as usize;
+            inspect_window(
+                hwnd,
+                process_id,
+                process_creation_time,
+                executable_path,
+                max_depth,
+                max_elements,
+            )
+            .await
         }
         "desktop.inspect_active_window" => {
-            let max_depth = arguments.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
-            let max_elements = arguments.get("max_elements").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
+            let max_depth = arguments
+                .get("max_depth")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(8) as usize;
+            let max_elements = arguments
+                .get("max_elements")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200) as usize;
             inspect_active_window(max_depth, max_elements).await
         }
 
         // ---- LOW RISK ----
         "applications.launch" => {
-            let app_id = arguments.get("app_id").and_then(|v| v.as_str()).unwrap_or("");
+            let app_id = arguments
+                .get("app_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if app_id.is_empty() {
                 return ToolResult {
                     success: false,
@@ -878,10 +1065,18 @@ async fn execute_tool_internal(
             let success = matches!(result, crate::applications::LaunchResponse::Launched { .. });
             let data = serde_json::to_value(&result).unwrap();
             let error = match &result {
-                crate::applications::LaunchResponse::LaunchFailed { message, .. } => Some(message.clone()),
-                crate::applications::LaunchResponse::NotFound { message, .. } => Some(message.clone()),
-                crate::applications::LaunchResponse::Ambiguous { message, .. } => Some(message.clone()),
-                crate::applications::LaunchResponse::DiscoveryFailed { message } => Some(message.clone()),
+                crate::applications::LaunchResponse::LaunchFailed { message, .. } => {
+                    Some(message.clone())
+                }
+                crate::applications::LaunchResponse::NotFound { message, .. } => {
+                    Some(message.clone())
+                }
+                crate::applications::LaunchResponse::Ambiguous { message, .. } => {
+                    Some(message.clone())
+                }
+                crate::applications::LaunchResponse::DiscoveryFailed { message } => {
+                    Some(message.clone())
+                }
                 _ => None,
             };
             ToolResult {
@@ -892,29 +1087,30 @@ async fn execute_tool_internal(
                 approval_id: None,
             }
         }
-        "calculator.launch" => {
-            match launch_calculator() {
-                Ok(msg) => ToolResult {
-                    success: true,
-                    data: Some(serde_json::json!({ "message": msg })),
-                    error: None,
-                    requires_approval: None,
-                    approval_id: None,
-                },
-                Err(e) => ToolResult {
-                    success: false,
-                    data: None,
-                    error: Some(e),
-                    requires_approval: None,
-                    approval_id: None,
-                }
-            }
-        }
+        "calculator.launch" => match launch_calculator() {
+            Ok(msg) => ToolResult {
+                success: true,
+                data: Some(serde_json::json!({ "message": msg })),
+                error: None,
+                requires_approval: None,
+                approval_id: None,
+            },
+            Err(e) => ToolResult {
+                success: false,
+                data: None,
+                error: Some(e),
+                requires_approval: None,
+                approval_id: None,
+            },
+        },
 
         // ---- SENSITIVE ----
         "files.write" => {
             let path = arguments.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let content = arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let content = arguments
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if path.is_empty() {
                 return ToolResult {
                     success: false,
@@ -938,12 +1134,15 @@ async fn execute_tool_internal(
                     error: Some(e.to_string()),
                     requires_approval: None,
                     approval_id: None,
-                }
+                },
             }
         }
         "files.delete" => {
             let path = arguments.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let recursive = arguments.get("recursive").and_then(|v| v.as_bool()).unwrap_or(false);
+            let recursive = arguments
+                .get("recursive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if path.is_empty() {
                 return ToolResult {
                     success: false,
@@ -967,18 +1166,27 @@ async fn execute_tool_internal(
                     error: Some(e.to_string()),
                     requires_approval: None,
                     approval_id: None,
-                }
+                },
             }
         }
         "terminal.execute" => {
-            let _command = arguments.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let _timeout_ms = arguments.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(30000) as u32;
+            let _command = arguments
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let _timeout_ms = arguments
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30000) as u32;
 
             // For now, return a message indicating this needs Tauri context
             ToolResult {
                 success: false,
                 data: None,
-                error: Some("Terminal execute requires Tauri context. Use frontend integration.".to_string()),
+                error: Some(
+                    "Terminal execute requires Tauri context. Use frontend integration."
+                        .to_string(),
+                ),
                 requires_approval: None,
                 approval_id: None,
             }
@@ -990,7 +1198,7 @@ async fn execute_tool_internal(
             error: Some(format!("Tool '{}' not implemented", tool_id)),
             requires_approval: None,
             approval_id: None,
-        }
+        },
     }
 }
 
@@ -1028,7 +1236,11 @@ fn validate_arguments(schema: &ToolSchema, args: &serde_json::Value) -> Result<(
     Ok(())
 }
 
-fn validate_property(schema: &PropertySchema, value: &serde_json::Value, path: &str) -> Result<(), String> {
+fn validate_property(
+    schema: &PropertySchema,
+    value: &serde_json::Value,
+    path: &str,
+) -> Result<(), String> {
     match schema.r#type.as_str() {
         "string" => {
             if !value.is_string() {
@@ -1037,7 +1249,11 @@ fn validate_property(schema: &PropertySchema, value: &serde_json::Value, path: &
             if let Some(enum_values) = &schema.enum_values {
                 let val = value.as_str().unwrap();
                 if !enum_values.contains(&val.to_string()) {
-                    return Err(format!("{} must be one of: {}", path, enum_values.join(", ")));
+                    return Err(format!(
+                        "{} must be one of: {}",
+                        path,
+                        enum_values.join(", ")
+                    ));
                 }
             }
         }
@@ -1114,7 +1330,7 @@ async fn list_inspectable_windows() -> ToolResult {
         Ok(result) => {
             eprintln!("[list_windows] Received result: success={}", result.success);
             result
-        },
+        }
         Err(e) => {
             eprintln!("[list_windows] Channel receive error: {:?}", e);
             ToolResult {
@@ -1178,7 +1394,9 @@ fn list_inspectable_windows_impl() -> ToolResult {
                     Err(_) => true,
                 };
                 if is_app_window || (!is_tool_window && has_no_children) {
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| get_window_info_detailed(hwnd))) {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        get_window_info_detailed(hwnd)
+                    })) {
                         Ok(window_info) => {
                             windows.push(window_info);
                             enumerated += 1;
@@ -1199,7 +1417,12 @@ fn list_inspectable_windows_impl() -> ToolResult {
             };
         }
 
-        eprintln!("[list_windows] Enumeration complete: enumerated={}, skipped={}, total={}", enumerated, skipped, enumerated + skipped);
+        eprintln!(
+            "[list_windows] Enumeration complete: enumerated={}, skipped={}, total={}",
+            enumerated,
+            skipped,
+            enumerated + skipped
+        );
 
         ToolResult {
             success: true,
@@ -1229,7 +1452,14 @@ async fn inspect_window(
     let expected_exe_path = expected_exe_path.to_string();
 
     std::thread::spawn(move || {
-        let result = inspect_window_impl(hwnd, expected_pid, expected_creation_time, expected_exe_path, max_depth, max_elements);
+        let result = inspect_window_impl(
+            hwnd,
+            expected_pid,
+            expected_creation_time,
+            expected_exe_path,
+            max_depth,
+            max_elements,
+        );
         let _ = tx.send(result);
     });
 
@@ -1286,7 +1516,12 @@ fn inspect_window_impl(
         let _com_guard = ComUninitializeGuard;
 
         // Re-validate window identity before inspection
-        let validation = validate_window_identity(hwnd, expected_pid, &expected_creation_time, &expected_exe_path);
+        let validation = validate_window_identity(
+            hwnd,
+            expected_pid,
+            &expected_creation_time,
+            &expected_exe_path,
+        );
         if let Err(e) = validation {
             return ToolResult {
                 success: false,
@@ -1298,18 +1533,19 @@ fn inspect_window_impl(
         }
 
         // Create UI Automation instance
-        let automation: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
-            Ok(auto) => auto,
-            Err(e) => {
-                return ToolResult {
-                    success: false,
-                    data: None,
-                    error: Some(format!("Failed to create UI Automation instance: {:?}", e)),
-                    requires_approval: None,
-                    approval_id: None,
-                };
-            }
-        };
+        let automation: IUIAutomation =
+            match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+                Ok(auto) => auto,
+                Err(e) => {
+                    return ToolResult {
+                        success: false,
+                        data: None,
+                        error: Some(format!("Failed to create UI Automation instance: {:?}", e)),
+                        requires_approval: None,
+                        approval_id: None,
+                    };
+                }
+            };
 
         // Get window info
         let window_info = get_window_info_detailed(hwnd);
@@ -1346,7 +1582,17 @@ fn inspect_window_impl(
         let mut elements = Vec::new();
         let mut truncated = false;
         let mut max_depth_reached = 0;
-        build_ui_tree_with_limits(&automation, &walker, &element, 0, max_depth, max_elements, &mut elements, &mut truncated, &mut max_depth_reached);
+        build_ui_tree_with_limits(
+            &automation,
+            &walker,
+            &element,
+            0,
+            max_depth,
+            max_elements,
+            &mut elements,
+            &mut truncated,
+            &mut max_depth_reached,
+        );
 
         // Get process info for the window
         let process_info = get_process_info(hwnd);
@@ -1389,7 +1635,10 @@ unsafe fn validate_window_identity(
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
 
     if pid != expected_pid {
-        return Err(format!("Window PID mismatch: expected {}, got {}", expected_pid, pid));
+        return Err(format!(
+            "Window PID mismatch: expected {}, got {}",
+            expected_pid, pid
+        ));
     }
 
     if pid == 0 {
@@ -1408,8 +1657,17 @@ unsafe fn validate_window_identity(
     let mut kernel_time = FILETIME::default();
     let mut user_time = FILETIME::default();
 
-    if GetProcessTimes(process_handle, &mut creation_time, &mut exit_time, &mut kernel_time, &mut user_time).is_ok() {
-        let creation_ft = (creation_time.dwHighDateTime as u64) << 32 | creation_time.dwLowDateTime as u64;
+    if GetProcessTimes(
+        process_handle,
+        &mut creation_time,
+        &mut exit_time,
+        &mut kernel_time,
+        &mut user_time,
+    )
+    .is_ok()
+    {
+        let creation_ft =
+            (creation_time.dwHighDateTime as u64) << 32 | creation_time.dwLowDateTime as u64;
         // Convert to ISO 8601 (FILETIME is 100-ns intervals since Jan 1, 1601)
         let unix_epoch = 116444736000000000u64; // 100-ns intervals from 1601 to 1970
         let creation_unix = if creation_ft > unix_epoch {
@@ -1427,7 +1685,10 @@ unsafe fn validate_window_identity(
 
         if !expected_creation_time.is_empty() && creation_iso != expected_creation_time {
             let _ = CloseHandle(process_handle);
-            return Err(format!("Process creation time mismatch: expected {}, got {}", expected_creation_time, creation_iso));
+            return Err(format!(
+                "Process creation time mismatch: expected {}, got {}",
+                expected_creation_time, creation_iso
+            ));
         }
     }
 
@@ -1443,7 +1704,10 @@ unsafe fn validate_window_identity(
     };
 
     if !expected_exe_path.is_empty() && !path_str.eq_ignore_ascii_case(expected_exe_path) {
-        return Err(format!("Executable path mismatch: expected {}, got {}", expected_exe_path, path_str));
+        return Err(format!(
+            "Executable path mismatch: expected {}, got {}",
+            expected_exe_path, path_str
+        ));
     }
 
     Ok(())
@@ -1476,8 +1740,17 @@ unsafe fn get_window_info_detailed(hwnd: HWND) -> serde_json::Value {
             let mut kernel_time = FILETIME::default();
             let mut user_time = FILETIME::default();
 
-            if GetProcessTimes(process_handle, &mut creation_time, &mut exit_time, &mut kernel_time, &mut user_time).is_ok() {
-                let creation_ft = (creation_time.dwHighDateTime as u64) << 32 | creation_time.dwLowDateTime as u64;
+            if GetProcessTimes(
+                process_handle,
+                &mut creation_time,
+                &mut exit_time,
+                &mut kernel_time,
+                &mut user_time,
+            )
+            .is_ok()
+            {
+                let creation_ft = (creation_time.dwHighDateTime as u64) << 32
+                    | creation_time.dwLowDateTime as u64;
                 let unix_epoch = 116444736000000000u64;
                 let creation_unix = if creation_ft > unix_epoch {
                     (creation_ft - unix_epoch) / 10_000_000
@@ -1485,9 +1758,10 @@ unsafe fn get_window_info_detailed(hwnd: HWND) -> serde_json::Value {
                     0
                 };
                 if creation_unix > 0 {
-                    process_creation_time = chrono::DateTime::from_timestamp(creation_unix as i64, 0)
-                        .map(|dt| dt.to_rfc3339())
-                        .unwrap_or_default();
+                    process_creation_time =
+                        chrono::DateTime::from_timestamp(creation_unix as i64, 0)
+                            .map(|dt| dt.to_rfc3339())
+                            .unwrap_or_default();
                 }
             }
 
@@ -1560,13 +1834,19 @@ unsafe fn build_ui_tree_with_limits(
 
     // Control Type (structural - safe)
     if let Ok(ctrl_type) = get_property_int(element, 30003) {
-        props.insert("control_type".to_string(), serde_json::Value::String(control_type_to_string(ctrl_type)));
+        props.insert(
+            "control_type".to_string(),
+            serde_json::Value::String(control_type_to_string(ctrl_type)),
+        );
     }
 
     // Automation ID (structural identifier - safe)
     if let Ok(auto_id) = get_property_string(element, 30011) {
         if !auto_id.is_empty() {
-            props.insert("automation_id".to_string(), serde_json::Value::String(auto_id));
+            props.insert(
+                "automation_id".to_string(),
+                serde_json::Value::String(auto_id),
+            );
         }
     }
 
@@ -1596,14 +1876,17 @@ unsafe fn build_ui_tree_with_limits(
 
     // Bounding Rectangle (geometry - safe)
     if let Ok(rect) = get_property_rect(element, 30007) {
-        props.insert("bounding_rect".to_string(), serde_json::json!({
-            "left": rect.left,
-            "top": rect.top,
-            "right": rect.right,
-            "bottom": rect.bottom,
-            "width": rect.right - rect.left,
-            "height": rect.bottom - rect.top,
-        }));
+        props.insert(
+            "bounding_rect".to_string(),
+            serde_json::json!({
+                "left": rect.left,
+                "top": rect.top,
+                "right": rect.right,
+                "bottom": rect.bottom,
+                "width": rect.right - rect.left,
+                "height": rect.bottom - rect.top,
+            }),
+        );
     }
 
     // Depth (structural - safe)
@@ -1623,7 +1906,17 @@ unsafe fn build_ui_tree_with_limits(
     if depth < max_depth && elements.len() < max_elements {
         let first_child = walker.GetFirstChildElement(element);
         if let Ok(child) = first_child {
-            build_ui_tree_with_limits(automation, walker, &child, depth + 1, max_depth, max_elements, elements, truncated, max_depth_reached);
+            build_ui_tree_with_limits(
+                automation,
+                walker,
+                &child,
+                depth + 1,
+                max_depth,
+                max_elements,
+                elements,
+                truncated,
+                max_depth_reached,
+            );
 
             // Get siblings
             let mut sibling = walker.GetNextSiblingElement(&child);
@@ -1632,7 +1925,17 @@ unsafe fn build_ui_tree_with_limits(
                     *truncated = true;
                     break;
                 }
-                build_ui_tree_with_limits(automation, walker, &sib, depth + 1, max_depth, max_elements, elements, truncated, max_depth_reached);
+                build_ui_tree_with_limits(
+                    automation,
+                    walker,
+                    &sib,
+                    depth + 1,
+                    max_depth,
+                    max_elements,
+                    elements,
+                    truncated,
+                    max_depth_reached,
+                );
                 sibling = walker.GetNextSiblingElement(&sib);
             }
         }
@@ -1792,8 +2095,7 @@ unsafe fn get_property_rect(
     Ok(RECT::default())
 }
 
-
-// The old build_ui_tree function has been removed. 
+// The old build_ui_tree function has been removed.
 // The deprecated desktop.inspect_active_window tool is disabled and returns an error.
 // Use build_ui_tree_with_limits for the new desktop.inspect_window tool.
 
@@ -1869,7 +2171,10 @@ pub async fn computer_control_execute_tool(
 ) -> ToolResult {
     eprintln!("[computer_control_execute_tool] ENTRY: tool_id={}", tool_id);
     let result = execute_tool(&tool_id, arguments, user_id, session_id, approval_id).await;
-    eprintln!("[computer_control_execute_tool] EXIT: tool_id={}, success={}", tool_id, result.success);
+    eprintln!(
+        "[computer_control_execute_tool] EXIT: tool_id={}, success={}",
+        tool_id, result.success
+    );
     result
 }
 
@@ -1939,12 +2244,15 @@ mod tests {
             r#type: "object".to_string(),
             properties: {
                 let mut props = HashMap::new();
-                props.insert("path".to_string(), PropertySchema {
-                    r#type: "string".to_string(),
-                    description: None,
-                    enum_values: None,
-                    items: None,
-                });
+                props.insert(
+                    "path".to_string(),
+                    PropertySchema {
+                        r#type: "string".to_string(),
+                        description: None,
+                        enum_values: None,
+                        items: None,
+                    },
+                );
                 props
             },
             required: vec!["path".to_string()],

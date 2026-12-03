@@ -76,7 +76,9 @@ pub struct ConnectionResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatContentPart {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     Image {
         image_url: String,
         #[serde(default = "default_image_detail")]
@@ -98,7 +100,9 @@ impl ChatMessage {
     pub fn text(role: &str, text: &str) -> Self {
         ChatMessage {
             role: role.to_string(),
-            content: vec![ChatContentPart::Text { text: text.to_string() }],
+            content: vec![ChatContentPart::Text {
+                text: text.to_string(),
+            }],
         }
     }
 
@@ -116,7 +120,9 @@ impl ChatMessage {
         ChatMessage {
             role: role.to_string(),
             content: vec![
-                ChatContentPart::Text { text: text.to_string() },
+                ChatContentPart::Text {
+                    text: text.to_string(),
+                },
                 ChatContentPart::Image {
                     image_url: image_url.to_string(),
                     detail: detail.to_string(),
@@ -139,7 +145,9 @@ impl ChatMessage {
 
     /// Check if message contains any image content
     pub fn has_image(&self) -> bool {
-        self.content.iter().any(|part| matches!(part, ChatContentPart::Image { .. }))
+        self.content
+            .iter()
+            .any(|part| matches!(part, ChatContentPart::Image { .. }))
     }
 
     /// Get image URLs from the message
@@ -274,13 +282,18 @@ pub async fn test_connection(provider_id: &str) -> Result<ConnectionResult> {
     let models_resp: ModelsResponse = response.json().await?;
 
     // Filter for chat-compatible models (exclude embedding, moderation, etc.)
-    let chat_models: Vec<&ModelInfo> = models_resp.data.iter()
+    let chat_models: Vec<&ModelInfo> = models_resp
+        .data
+        .iter()
         .filter(|m| is_chat_model(&m.id))
         .collect();
 
     Ok(ConnectionResult {
         success: true,
-        message: format!("Connected successfully. {} chat models available.", chat_models.len()),
+        message: format!(
+            "Connected successfully. {} chat models available.",
+            chat_models.len()
+        ),
         model_count: Some(chat_models.len()),
         error_code: None,
     })
@@ -311,7 +324,8 @@ pub async fn get_available_models(provider_id: &str) -> Result<Vec<ModelInfo>> {
     let models_resp: ModelsResponse = response.json().await?;
 
     // Filter for chat-compatible models
-    let chat_models: Vec<ModelInfo> = models_resp.data
+    let chat_models: Vec<ModelInfo> = models_resp
+        .data
         .into_iter()
         .filter(|m| is_chat_model(&m.id))
         .collect();
@@ -321,7 +335,10 @@ pub async fn get_available_models(provider_id: &str) -> Result<Vec<ModelInfo>> {
 
 /// Generate text using OpenRouter Chat Completions API.
 #[command]
-pub async fn chat_completion(provider_id: &str, params: GenerationParams) -> Result<GenerationResult> {
+pub async fn chat_completion(
+    provider_id: &str,
+    params: GenerationParams,
+) -> Result<GenerationResult> {
     let api_key = credentials::get_credential(provider_id)?;
     let client = get_client();
 
@@ -355,8 +372,9 @@ pub async fn chat_completion(provider_id: &str, params: GenerationParams) -> Res
         });
     }
 
-    let resp: ChatCompletionsResponse = serde_json::from_str(&response_text)
-        .map_err(|e| OpenRouterError::InvalidResponse(format!("Failed to parse response: {}", e)))?;
+    let resp: ChatCompletionsResponse = serde_json::from_str(&response_text).map_err(|e| {
+        OpenRouterError::InvalidResponse(format!("Failed to parse response: {}", e))
+    })?;
 
     // Extract text from response choices
     let content = resp

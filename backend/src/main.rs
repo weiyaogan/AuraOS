@@ -1,18 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_http;
+mod ai_nvidia;
+mod ai_openrouter;
 mod applications;
 mod calculator;
 mod computer_control;
+mod credentials;
 mod filesystem;
 mod oauth_callback;
 mod project_files;
 mod system_info;
 mod terminal;
 mod workspace;
-mod ai_http;
-mod ai_nvidia;
-mod ai_openrouter;
-mod credentials;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -20,14 +20,23 @@ use serde_json;
 use std::io::Write;
 use std::path::PathBuf;
 use tauri::Manager;
-use tauri::WebviewWindowBuilder;
 use tauri::WebviewUrl;
+use tauri::WebviewWindowBuilder;
 
 // Re-export types needed for IPC wrapper functions
+use ai_http::{
+    ConnectionResult as HttpConnectionResult, GenerationParams as HttpGenerationParams,
+    GenerationResult as HttpGenerationResult, ModelInfo as HttpModelInfo,
+};
+use ai_nvidia::{
+    ConnectionResult as NvidiaConnectionResult, GenerationParams as NvidiaGenerationParams,
+    GenerationResult as NvidiaGenerationResult, ModelInfo as NvidiaModelInfo,
+};
+use ai_openrouter::{
+    ConnectionResult as OpenRouterConnectionResult, GenerationParams as OpenRouterGenerationParams,
+    GenerationResult as OpenRouterGenerationResult, ModelInfo as OpenRouterModelInfo,
+};
 use credentials::CredentialStatus;
-use ai_http::{GenerationParams as HttpGenerationParams, ModelInfo as HttpModelInfo, ConnectionResult as HttpConnectionResult, GenerationResult as HttpGenerationResult};
-use ai_nvidia::{GenerationParams as NvidiaGenerationParams, ModelInfo as NvidiaModelInfo, ConnectionResult as NvidiaConnectionResult, GenerationResult as NvidiaGenerationResult};
-use ai_openrouter::{GenerationParams as OpenRouterGenerationParams, ModelInfo as OpenRouterModelInfo, ConnectionResult as OpenRouterConnectionResult, GenerationResult as OpenRouterGenerationResult};
 
 // Wrapper structs for IPC arguments (frontend sends objects, not bare strings)
 
@@ -91,51 +100,79 @@ async fn ai_list_configured_providers() -> Result<Vec<CredentialStatus>, String>
 
 #[tauri::command(async)]
 async fn ai_get_openai_models(args: CredentialArgs) -> Result<Vec<HttpModelInfo>, String> {
-    ai_http::get_available_models(&args.provider_id).await.map_err(|e| e.to_string())
+    ai_http::get_available_models(&args.provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 async fn ai_test_openai_connection(args: CredentialArgs) -> Result<HttpConnectionResult, String> {
-    ai_http::test_connection(&args.provider_id).await.map_err(|e| e.to_string())
+    ai_http::test_connection(&args.provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 async fn ai_openai_chat_completion(args: GenerateTextArgs) -> Result<HttpGenerationResult, String> {
-    ai_http::generate_text(&args.provider_id, args.params).await.map_err(|e| e.to_string())
+    ai_http::generate_text(&args.provider_id, args.params)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // AI Model Commands (NVIDIA)
 
 #[tauri::command(async)]
-async fn ai_nvidia_get_available_models(args: CredentialArgs) -> Result<Vec<NvidiaModelInfo>, String> {
-    ai_nvidia::get_available_models(&args.provider_id).await.map_err(|e| e.to_string())
+async fn ai_nvidia_get_available_models(
+    args: CredentialArgs,
+) -> Result<Vec<NvidiaModelInfo>, String> {
+    ai_nvidia::get_available_models(&args.provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 async fn ai_nvidia_test_connection(args: CredentialArgs) -> Result<NvidiaConnectionResult, String> {
-    ai_nvidia::test_connection(&args.provider_id).await.map_err(|e| e.to_string())
+    ai_nvidia::test_connection(&args.provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-async fn ai_nvidia_chat_completion(args: NvidiaGenerateTextArgs) -> Result<NvidiaGenerationResult, String> {
-    ai_nvidia::generate_text(&args.provider_id, args.params).await.map_err(|e| e.to_string())
+async fn ai_nvidia_chat_completion(
+    args: NvidiaGenerateTextArgs,
+) -> Result<NvidiaGenerationResult, String> {
+    ai_nvidia::generate_text(&args.provider_id, args.params)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // AI Model Commands (OpenRouter)
 
 #[tauri::command(async)]
-async fn ai_openrouter_get_available_models(args: CredentialArgs) -> Result<Vec<OpenRouterModelInfo>, String> {
-    ai_openrouter::get_available_models(&args.provider_id).await.map_err(|e| e.to_string())
+async fn ai_openrouter_get_available_models(
+    args: CredentialArgs,
+) -> Result<Vec<OpenRouterModelInfo>, String> {
+    ai_openrouter::get_available_models(&args.provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-async fn ai_openrouter_test_connection(args: CredentialArgs) -> Result<OpenRouterConnectionResult, String> {
-    ai_openrouter::test_connection(&args.provider_id).await.map_err(|e| e.to_string())
+async fn ai_openrouter_test_connection(
+    args: CredentialArgs,
+) -> Result<OpenRouterConnectionResult, String> {
+    ai_openrouter::test_connection(&args.provider_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-async fn ai_openrouter_chat_completion(args: OpenRouterGenerateTextArgs) -> Result<OpenRouterGenerationResult, String> {
-    ai_openrouter::chat_completion(&args.provider_id, args.params).await.map_err(|e| e.to_string())
+async fn ai_openrouter_chat_completion(
+    args: OpenRouterGenerateTextArgs,
+) -> Result<OpenRouterGenerationResult, String> {
+    ai_openrouter::chat_completion(&args.provider_id, args.params)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 const BOOT_LOG_PATH: &str = r"C:\Users\weiyao\AuraOS\auraos_boot.log";
@@ -412,24 +449,25 @@ fn main() {
         .setup(move |app| {
             write_boot_log("STAGE: setup callback started");
 
-            let window = match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("AuraOS")
-                .inner_size(1280.0, 720.0)
-                .min_inner_size(1024.0, 640.0)
-                .resizable(true)
-                .decorations(false)
-                .center()
-                .build()
-            {
-                Ok(w) => {
-                    write_boot_log("STAGE: WebViewWindow created successfully");
-                    w
-                }
-                Err(e) => {
-                    write_boot_log(&format!("STAGE: WebViewWindow creation FAILED: {}", e));
-                    return Err(e.into());
-                }
-            };
+            let window =
+                match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("AuraOS")
+                    .inner_size(1280.0, 720.0)
+                    .min_inner_size(1024.0, 640.0)
+                    .resizable(true)
+                    .decorations(false)
+                    .center()
+                    .build()
+                {
+                    Ok(w) => {
+                        write_boot_log("STAGE: WebViewWindow created successfully");
+                        w
+                    }
+                    Err(e) => {
+                        write_boot_log(&format!("STAGE: WebViewWindow creation FAILED: {}", e));
+                        return Err(e.into());
+                    }
+                };
 
             let _ = window.show();
             let _ = window.set_focus();
