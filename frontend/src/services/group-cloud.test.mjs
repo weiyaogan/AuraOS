@@ -10,7 +10,11 @@ const tauriScriptSource = await readFile(new URL('../../scripts/tauri.mjs', impo
 const firebaseSource = await readFile(new URL('./firebase.ts', import.meta.url), 'utf8');
 
 function extractFunctionSource(source, exportName) {
-  const pattern = new RegExp(`export (?:async )?function ${exportName}\\([\\s\\S]*?\\n}\\n`, 'm');
+  const escapedName = exportName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(
+    String.raw`export (?:async )?function ${escapedName}\s*\([\s\S]*?\n}\s*\n`,
+    'm'
+  );
   const match = source.match(pattern);
   assert.ok(match, `expected ${exportName} in source`);
   return match[0];
