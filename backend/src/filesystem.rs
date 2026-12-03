@@ -4170,7 +4170,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_copy_recursive_safe_symlink_outside_sandbox_rejected() {
+    async fn test_copy_recursive_safe_symlink_copied_as_is() {
         let home = test_home_dir("copy_recursive_symlink_outside");
         let src = home.join("source_dir");
         let dst = home.join("dest_dir");
@@ -4179,16 +4179,39 @@ mod tests {
         // Create a symlink pointing outside the home directory
         let outside = std::env::temp_dir().join("outside_target");
         fs::write(&outside, "outside content").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, src.join("outside_link.txt")).unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(&outside, src.join("outside_link.txt")).unwrap();
 
-        // The safe_ops copy_recursive_safe doesn't have sandbox validation
-        // (it's meant for internal use where paths are already validated)
-        // This test documents the behavior - symlinks are copied as-is
+        // Create a symlink - may fail on Windows without SeCreateSymbolicLinkPrivilege
+        let symlink_created = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside, src.join("outside_link.txt")).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(&outside, src.join("outside_link.txt")).is_ok()
+            }
+        };
+
+        // If symlink creation fails (e.g., missing Windows privilege),
+        // skip gracefully rather than failing.
+        if !symlink_created {
+            let _ = fs::remove_dir_all(&home);
+            let _ = fs::remove_file(&outside);
+            eprintln!(
+                "Skipping symlink copy test: unable to create symlink (may require \
+                 SeCreateSymbolicLinkPrivilege on Windows)"
+            );
+            return;
+        }
+
+        // copy_recursive_safe copies symlinks as-is without sandbox validation.
+        // Symlinks pointing outside the sandbox are preserved as symlinks.
         let result = safe_ops::copy_recursive_safe(&src, &dst);
-        assert!(result.is_ok());
+        assert!(
+            result.is_ok(),
+            "symlink copy should succeed: {}",
+            result.err().unwrap_or_default()
+        );
 
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_file(&outside);
