@@ -24,12 +24,26 @@ export interface ConversationContext {
   updatedAt: number;
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'document';
+  mimeType: string;
+  size: number;
+  dataUrl: string;
+  textContent?: string;
+  preview?: string;
+  status: 'pending' | 'ready' | 'error';
+  error?: string;
+}
+
 export interface ContextMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
   intent?: string;
+  attachments?: Attachment[];
 }
 
 export interface ContextItem {

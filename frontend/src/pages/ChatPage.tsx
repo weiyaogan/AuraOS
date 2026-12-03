@@ -16,6 +16,10 @@ import {
   FileText,
   Image as ImageIcon,
   Plus,
+  Sparkles,
+  Brain,
+  Cloud,
+  ChevronDown,
 } from 'lucide-react';
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -39,7 +43,8 @@ import {
 import { chatStore, generateConversationTitle, type Conversation } from '../services/chat';
 import { useAuth } from '../context/AuthContext';
 import { AuthState } from '../services/authProvider';
-import { orchestrate } from '../services/appOrchestrator';
+import { orchestrateWithAI, getAvailableProviderOptions, SelectedProvider } from '../services/aiOrchestrator';
+import { Attachment } from '../services/chat';
 
 type MessageTone = 'loading' | 'success' | 'info' | 'error';
 
@@ -71,10 +76,23 @@ interface Message {
   timestamp: Date;
   tone?: MessageTone;
   candidates?: ApplicationChoice[];
+  attachments?: Attachment[];
 }
 
 const FIND_TIMEOUT_MS = 12_000;
 const LAUNCH_TIMEOUT_MS = 8_000;
+
+// Attachment limits
+const MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024; // 20MB
+const MAX_ATTACHMENT_COUNT = 5;
+
+const IMAGE_MIME_TYPES = new Set([
+  'image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/bmp', 'image/svg+xml',
+]);
+
+function isImageMimeType(mimeType: string): boolean {
+  return IMAGE_MIME_TYPES.has(mimeType);
+}
 
 class RequestTimeoutError extends Error {
   constructor() {
@@ -98,6 +116,7 @@ function toUiMessages(conversation: Conversation): Message[] {
     timestamp: new Date(message.timestamp),
     tone: message.tone,
     candidates: message.candidates,
+    attachments: message.attachments,
   }));
 }
 
@@ -145,6 +164,16 @@ export function ChatPage() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [isWelcomeMounted, setIsWelcomeMounted] = useState(false);
 
+  // AI Provider selection state
+  const [selectedProvider, setSelectedProviderState] = useState<SelectedProvider | null>(null);
+  const [availableProviders, setAvailableProviders] = useState<Array<{
+    providerId: string;
+    providerName: string;
+    isCloud: boolean;
+    models: Array<{ id: string; name: string; isRecommended?: boolean }>;
+  }>>([]);
+  const [providerMenuOpen, setProviderMenuOpen] = useState(false);
+
   // File operation plan state
   const [pendingFilePlan, setPendingFilePlan] = useState<{
     plan: FileOperationPlan;
@@ -152,6 +181,10 @@ export function ChatPage() {
     isExecuting: boolean;
     originalRules: Array<{ category: 'pdf' | 'image'; destination: 'documents' | 'pictures' }>;
   } | null>(null);
+
+  // Attachment state for chat messages
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const [isReadingFile, setIsReadingFile] = useState(false);
 
   // Load the active conversation on mount and when the signed-in user changes.
   useEffect(() => {
@@ -214,8 +247,57 @@ export function ChatPage() {
       setActiveConversationId(null);
       setIsWelcomeMounted(false);
       setConversationContext(createContext());
+      setSelectedProviderState(null);
+      setAvailableProviders([]);
     }
   }, [authState]);
+
+  // Load AI provider configuration on mount and user change
+  useEffect(() => {
+    if (!userId) return;
+    
+    const loadProviderConfig = async () => {
+      try {
+        // Load selected provider from localStorage (persisted setting)
+        const stored = localStorage.getItem('auraos-selected-provider');
+        if (stored) {
+          try {
+            const parsed = JSON.parse(stored);
+            if (parsed.providerId && parsed.modelId) {
+              setSelectedProviderState(parsed);
+            }
+          } catch {
+            // Ignore parse errors
+          }
+        }
+        
+        // Load available providers
+        const providers = await getAvailableProviderOptions();
+        setAvailableProviders(providers);
+        
+        // If we have a stored provider but it's no longer available, clear it
+        if (stored) {
+          try {
+            const parsed = JSON.parse(stored);
+            const stillAvailable = providers.some(
+              p => p.providerId === parsed.providerId && 
+                   p.models.some(m => m.id === parsed.modelId)
+            );
+            if (!stillAvailable) {
+              setSelectedProviderState(null);
+              localStorage.removeItem('auraos-selected-provider');
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      } catch (error) {
+        console.error('[AuraOS] Failed to load provider config:', error);
+      }
+    };
+    
+    loadProviderConfig();
+  }, [userId]);
 
   // Persist the complete message list, including updates to in-flight messages.
   useEffect(() => {
@@ -578,6 +660,80 @@ export function ChatPage() {
     });
   };
 
+  // ============================================================================
+  // Attachment Handling
+  // ============================================================================
+
+  const handleFileSelect = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files);
+    
+    if (pendingAttachments.length + fileArray.length > MAX_ATTACHMENT_COUNT) {
+      console.error(`[AuraOS] Maximum ${MAX_ATTACHMENT_COUNT} attachments allowed.`);
+      return;
+    }
+
+    setIsReadingFile(true);
+    try {
+      for (const file of fileArray) {
+        if (file.size > MAX_ATTACHMENT_SIZE) {
+          console.error(`[AuraOS] File "${file.name}" exceeds ${MAX_ATTACHMENT_SIZE / (1024 * 1024)}MB limit.`);
+          continue;
+        }
+
+        const attachment: Attachment = {
+          id: `attach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          kind: isImageMimeType(file.type) ? 'image' : 'document',
+          mimeType: file.type || 'application/octet-stream',
+          size: file.size,
+          dataUrl: '',
+          status: 'pending',
+        };
+
+        setPendingAttachments(prev => [...prev, attachment]);
+
+        // Read file as data URL using FileReader API
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+
+          setPendingAttachments(prev => prev.map(a => 
+            a.id === attachment.id 
+              ? { ...a, dataUrl, preview: isImageMimeType(a.mimeType) ? dataUrl : undefined, status: 'ready' }
+              : a
+          ));
+        } catch (error) {
+          console.error('[AuraOS] Failed to read file:', error);
+          setPendingAttachments(prev => prev.map(a => 
+            a.id === attachment.id 
+              ? { ...a, status: 'error', error: error instanceof Error ? error.message : 'Failed to read file' }
+              : a
+          ));
+        }
+      }
+    } finally {
+      setIsReadingFile(false);
+    }
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const removeAttachment = (attachmentId: string) => {
+    setPendingAttachments(prev => prev.filter(a => a.id !== attachmentId));
+  };
+
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim() || isComposing || submitInFlightRef.current) return;
@@ -589,6 +745,9 @@ export function ChatPage() {
     if (launchCommand && launchInProgressRef.current) return;
     if (pendingFilePlan) return;
 
+    // Collect attachments to send
+    const attachmentsToSend = [...pendingAttachments];
+    
     // Set synchronously: two submit events can occur before React re-renders.
     submitInFlightRef.current = true;
 
@@ -603,9 +762,11 @@ export function ChatPage() {
         role: 'user',
         content,
         timestamp: new Date(),
+        attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
       };
       setMessages((previous) => [...previous, userMessage]);
       setInputValue('');
+      setPendingAttachments([]);
 
       if (fileCommand.success) {
         await handleFileCommand(fileCommand.command);
@@ -639,22 +800,42 @@ export function ChatPage() {
       }
 
       try {
-        const orchestratorResult = await orchestrate(content, contextResult.newContext, userId);
-        setConversationContext(orchestratorResult.newContext);
+        const aiResult = await orchestrateWithAI(content, contextResult.newContext, userId, attachmentsToSend);
+        setConversationContext(aiResult.newContext);
 
-        if (orchestratorResult.handled) {
+        if (aiResult.handled) {
           const assistantMessage: Message = {
             id: nextMessageId(),
             role: 'assistant',
-            content: orchestratorResult.response.content,
+            content: aiResult.response.content,
             timestamp: new Date(),
-            tone: orchestratorResult.response.tone,
+            tone: aiResult.response.tone,
           };
           setMessages((previous) => [...previous, assistantMessage]);
           return;
         }
+
+        // AI not configured or provider unavailable - show helpful message
+        const providers = availableProviders;
+        if (providers.length > 0) {
+          setMessages((previous) => [...previous, {
+            id: nextMessageId(),
+            role: 'assistant',
+            content: "I'm not sure how to help with that yet. Try asking me to launch an application (e.g., 'open calculator'), organize files, check system information, or share an image for me to analyze.",
+            timestamp: new Date(),
+            tone: 'info',
+          }]);
+        } else {
+          setMessages((previous) => [...previous, {
+            id: nextMessageId(),
+            role: 'assistant',
+            content: "I'm not sure how to help with that yet. To use AI chat, configure a provider in Settings → AI & Models. You can still ask me to launch apps, organize files, or check system info.",
+            timestamp: new Date(),
+            tone: 'info',
+          }]);
+        }
       } catch (error) {
-        console.error('[AuraOS] orchestrate failed', error);
+        console.error('[AuraOS] AI orchestration failed', error);
         setMessages((previous) => [...previous, {
           id: nextMessageId(),
           role: 'assistant',
@@ -664,14 +845,6 @@ export function ChatPage() {
         }]);
         return;
       }
-
-      setMessages((previous) => [...previous, {
-        id: nextMessageId(),
-        role: 'assistant',
-        content: "I'm not sure how to help with that yet. Try asking me to launch an application (e.g., 'open calculator') or ask me something else.",
-        timestamp: new Date(),
-        tone: 'info',
-      }]);
     } finally {
       submitInFlightRef.current = false;
     }
@@ -759,6 +932,16 @@ export function ChatPage() {
           onCompositionChange={setIsComposing}
           handleSubmit={handleSubmit}
           handleKeyDown={handleKeyDown}
+          selectedProvider={selectedProvider}
+          availableProviders={availableProviders}
+          setSelectedProviderState={setSelectedProviderState}
+          setProviderMenuOpen={setProviderMenuOpen}
+          providerMenuOpen={providerMenuOpen}
+          pendingAttachments={pendingAttachments}
+          isReadingFile={isReadingFile}
+          removePendingAttachment={removeAttachment}
+          handleFileSelect={handleFileSelect}
+          formatFileSize={formatFileSize}
         />
       </div>
     </div>
@@ -773,6 +956,16 @@ function ChatForm({
   onCompositionChange,
   handleSubmit,
   handleKeyDown,
+  selectedProvider,
+  availableProviders,
+  setSelectedProviderState,
+  setProviderMenuOpen,
+  providerMenuOpen,
+  pendingAttachments,
+  isReadingFile,
+  removePendingAttachment,
+  handleFileSelect,
+  formatFileSize,
 }: {
   inputValue: string;
   isComposing: boolean;
@@ -781,31 +974,150 @@ function ChatForm({
   onCompositionChange: (composing: boolean) => void;
   handleSubmit: (e: React.FormEvent) => void;
   handleKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  selectedProvider: SelectedProvider | null;
+  availableProviders: Array<{
+    providerId: string;
+    providerName: string;
+    isCloud: boolean;
+    models: Array<{ id: string; name: string; isRecommended?: boolean }>;
+  }>;
+  setSelectedProviderState: React.Dispatch<React.SetStateAction<SelectedProvider | null>>;
+  setProviderMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  providerMenuOpen: boolean;
+  pendingAttachments: Attachment[];
+  isReadingFile: boolean;
+  removePendingAttachment: (id: string) => void;
+  handleFileSelect: (files: FileList | File[]) => void;
+  formatFileSize: (bytes: number) => string;
 }) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const handleProviderSelect = (providerId: string, modelId: string) => {
+    availableProviders.find(p => p.providerId === providerId); // Validate provider exists
+    const newSelection = { providerId, modelId };
+    setSelectedProviderState(newSelection);
+    localStorage.setItem('auraos-selected-provider', JSON.stringify(newSelection));
+    setProviderMenuOpen(false);
+  };
+
+  const handleAttachmentClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const renderProviderMenu = () => {
+    if (!providerMenuOpen) return null;
+    
+    return (
+      <div className="absolute bottom-full left-0 right-0 mb-1 z-10 bg-white border border-[#d7dfd6] rounded-xl shadow-xl overflow-hidden">
+        {availableProviders.length === 0 ? (
+          <div className="p-4 text-center text-[#7d8d82] text-sm">
+            No AI providers configured. <br />
+            <span className="text-[#496957] underline">Open Settings → AI & Models</span> to add one.
+          </div>
+        ) : (
+          <>
+            {availableProviders.map(provider => (
+              <div key={provider.providerId} className="border-t border-[#e8ebe5] first:border-t-0">
+                <div className="px-3 py-2 bg-[#f5f6f2] flex items-center gap-2 text-xs font-medium text-[#7d8d82] uppercase tracking-wider">
+                  {provider.isCloud ? <Cloud className="w-3 h-3" /> : <Brain className="w-3 h-3" />}
+                  {provider.providerName} {provider.isCloud && '(Cloud)'}
+                </div>
+                <div className="p-2 space-y-1 max-h-60 overflow-y-auto">
+                  {provider.models.map(model => (
+                    <button
+                      key={`${provider.providerId}-${model.id}`}
+                      type="button"
+                      onClick={() => handleProviderSelect(provider.providerId, model.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm text-left transition-colors ${
+                        selectedProvider?.providerId === provider.providerId && selectedProvider?.modelId === model.id
+                          ? 'bg-[#496957]/10 text-[#496957]'
+                          : 'text-[#2e4037] hover:bg-[#e8ebe5]'
+                      }`}
+                    >
+                      <span className="truncate flex-1">{model.name}</span>
+                      {model.isRecommended && (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-[#496957]/10 text-[#496957] rounded">Recommended</span>
+                      )}
+                      {selectedProvider?.providerId === provider.providerId && selectedProvider?.modelId === model.id && (
+                        <Check className="w-4 h-4 text-[#496957] flex-shrink-0 ml-2" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <form onSubmit={handleSubmit} className="flex-shrink-0 py-4 px-4 bg-transparent border-t border-[#d7dfd6]">
       <div className="relative flex items-end gap-2 max-w-[800px] mx-auto w-full">
         <div className="bg-white rounded-2xl border border-[#d7dfd6] p-3 shadow-xl w-full">
           <div className="flex items-center justify-between gap-2 border-b border-[#e8ebe5] pb-2 mb-2">
-            <DisabledBtn
-              title="Model selection will be available with AI integration"
-              className="rounded-lg px-2 py-1 text-[11px] font-medium text-[#7d8d82]"
-            >
-              Default model
-            </DisabledBtn>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setProviderMenuOpen(!providerMenuOpen)}
+                className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
+                  selectedProvider
+                    ? 'bg-[#496957]/10 text-[#496957] border border-[#496957]/30'
+                    : 'text-[#7d8d82] hover:bg-[#e8ebe5] border border-transparent'
+                }`}
+                aria-label="Select AI model"
+                aria-expanded={providerMenuOpen}
+                aria-haspopup="listbox"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="truncate max-w-[160px]">
+                  {selectedProvider
+                    ? `${availableProviders.find(p => p.providerId === selectedProvider.providerId)?.providerName || selectedProvider.providerId}: ${availableProviders.find(p => p.providerId === selectedProvider.providerId)?.models.find(m => m.id === selectedProvider.modelId)?.name || selectedProvider.modelId}`
+                    : 'Select model'}
+                </span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${providerMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+              {renderProviderMenu()}
+            </div>
             <div className="flex items-center gap-1">
-              <DisabledBtn
-                title="File attachments will be available in a future release"
-                className="p-1.5 rounded-lg text-[#7d8d82]"
+              <button
+                type="button"
+                onClick={handleAttachmentClick}
+                className={`p-1.5 rounded-lg transition-colors ${
+                  pendingAttachments.length > 0
+                    ? 'bg-[#496957]/10 text-[#496957] border border-[#496957]/30'
+                    : 'text-[#7d8d82] hover:bg-[#e8ebe5] border border-transparent'
+                }`}
+                aria-label="Attach files"
               >
                 <Paperclip className="w-4 h-4" aria-hidden="true" />
-              </DisabledBtn>
-              <DisabledBtn
-                title="Image attachments will be available in a future release"
-                className="p-1.5 rounded-lg text-[#7d8d82]"
+                {pendingAttachments.length > 0 && (
+                  <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-[#b45454] border-2 border-white"></span>
+                )}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.py,.rs,.ts,.tsx,.js,.jsx,.html,.css,.toml,.yaml,.yml,.log"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    handleFileSelect(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+                className="hidden"
+                aria-label="File attachment"
+              />
+              <button
+                type="button"
+                onClick={() => setProviderMenuOpen(!providerMenuOpen)}
+                className="p-1.5 rounded-lg text-[#7d8d82] hover:bg-[#e8ebe5]"
+                aria-label="Image attachments"
+                disabled
               >
                 <ImageIcon className="w-4 h-4" aria-hidden="true" />
-              </DisabledBtn>
+              </button>
               <DisabledBtn
                 title="Voice input will be available in a future release"
                 className="p-1.5 rounded-lg text-[#7d8d82]"
@@ -814,6 +1126,46 @@ function ChatForm({
               </DisabledBtn>
             </div>
           </div>
+
+          {/* Attachment chips */}
+          {pendingAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 mt-2">
+              {pendingAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border ${
+                    att.kind === 'image'
+                      ? 'bg-[#496957]/10 border-[#496957]/30 text-[#496957]'
+                      : 'bg-[#e8ebe5] border-[#d7dfd6] text-[#7d8d82]'
+                  }`}
+                >
+                  {att.kind === 'image' ? (
+                    <ImageIcon className="w-3 h-3 text-[#496957] flex-shrink-0" aria-hidden="true" />
+                  ) : (
+                    <FileText className="w-3 h-3 text-[#7d8d82] flex-shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="text-[10px] truncate max-w-[120px]" title={att.name}>
+                    {att.name}
+                  </span>
+                  <span className="text-[9px] opacity-60">{formatFileSize(att.size)}</span>
+                  <button
+                    type="button"
+                    onClick={() => removePendingAttachment(att.id)}
+                    className="p-1 text-[#b45454] hover:bg-[#b45454]/10 rounded hover:text-white transition-colors"
+                    aria-label={`Remove ${att.name}`}
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+              {isReadingFile && (
+                <div className="flex items-center gap-2 px-2.5 py-1.5 bg-[#e8ebe5] border border-[#d7dfd6] rounded-lg">
+                  <Loader2 className="w-3 h-3 animate-spin text-[#496957]" aria-hidden="true" />
+                  <span className="text-[10px] text-[#7d8d82]">Reading attachment...</span>
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex items-center gap-1 max-w-full">
             <textarea
               ref={inputRef}
@@ -826,11 +1178,11 @@ function ChatForm({
               }}
               onKeyDown={handleKeyDown}
               className="w-full bg-transparent resize-none border-none outline-none text-[#2e4037] placeholder-[#7d8d82] text-base py-2 pr-14 font-sans text-sm leading-relaxed min-h-[24px] max-h-48"
-              placeholder="Ask AuraOS anything..."
+              placeholder={pendingAttachments.length > 0 ? 'Add a message about your attachment...' : 'Ask AuraOS anything...'}
               rows={1}
               aria-label="Message input"
             />
-            <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue || isComposing} aria-label="Send message">
+            <button type="submit" className="p-2 rounded-lg bg-[#496957] text-white hover:bg-[#3d5a4b] transition-colors disabled:opacity-50" disabled={!inputValue.trim() || isComposing} aria-label="Send message">
               <Send className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
@@ -859,6 +1211,12 @@ function WelcomeMessage({ message }: { message: Message }) {
     </div>
   );
 }
+
+const formatFileSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 function MessageBubble({
   message,
@@ -912,6 +1270,45 @@ function MessageBubble({
             {hasStatus && <MessageToneIcon tone={tone} />}
             <span className="whitespace-pre-wrap break-words">{message.content}</span>
           </div>
+
+          {message.attachments && message.attachments.length > 0 && (
+            <div className="mt-3 border-t border-[#d7dfd6] pt-3 animate-fade-in">
+              <div className="flex items-center gap-2 mb-3">
+                <span className="text-[10px] uppercase tracking-wide text-[#7d8d82]">
+                  {message.attachments.length === 1 ? 'Attachment' : 'Attachments'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {message.attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border ${
+                      att.kind === 'image'
+                        ? 'bg-[#496957]/10 border-[#496957]/30 text-[#496957]'
+                        : 'bg-[#e8ebe5] border-[#d7dfd6] text-[#7d8d82]'
+                    }`}
+                  >
+                    {att.kind === 'image' && att.preview ? (
+                      <img
+                        src={att.preview}
+                        alt={att.name}
+                        className="w-8 h-8 rounded-md object-cover flex-shrink-0 border border-white"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-md bg-[#496957]/20 flex items-center justify-center flex-shrink-0 border border-white">
+                        <FileText className="w-4 h-4 text-[#496957]" aria-hidden="true" />
+                      </div>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <span className="text-[10px] truncate block">{att.name}</span>
+                      <span className="text-[9px] text-[#7d8d82]">{formatFileSize(att.size)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {!isUser && message.candidates && message.candidates.length > 0 && (
             <div className="mt-3 border-t border-[#d7dfd6] pt-3">

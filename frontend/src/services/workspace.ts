@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { getActiveMode, isEmulatorMode, isFirebaseReady } from './firebase.ts';
+import * as groupCloud from './groupCloud.ts';
 
 export interface Workspace {
   id: string;
@@ -27,6 +29,7 @@ export interface GroupSettings {
   allow_member_invites: boolean;
   require_approval: boolean;
   default_role: GroupRoleValue;
+  allow_member_requests: boolean;
 }
 
 export interface GroupWorkspace {
@@ -67,6 +70,19 @@ export interface GroupActivityEvent {
   kind: string;
   summary: string;
   timestamp: number;
+}
+
+export type JoinRequestStatusValue = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface JoinRequest {
+  id: string;
+  group_id: string;
+  group_name: string;
+  requester_uid: string;
+  requester_name: string;
+  status: JoinRequestStatusValue;
+  created_at: number;
+  resolved_at?: number;
 }
 
 export interface FileMoveResult {
@@ -120,12 +136,31 @@ export interface FileEntry {
 
 let configuredUserId: string | null = null;
 
+function cloudGroupsEnabled(): boolean {
+  return isEmulatorMode() && getActiveMode() === 'emulator' && isFirebaseReady();
+}
+
+function shouldUseCloudGroups(): boolean {
+  return cloudGroupsEnabled() && !!configuredUserId;
+}
+
+function requireCloudGroups(): void {
+  if (shouldUseCloudGroups()) return;
+  if (isEmulatorMode()) {
+    throw new Error(
+      'Group cloud collaboration is unavailable. Ensure local Firebase emulators are running and you are signed in with a non-guest account.'
+    );
+  }
+  throw new Error('Group cloud collaboration is available only with local Firebase emulators.');
+}
+
 /**
  * Bind all workspace commands to the authenticated AuraOS account UID.
  * The UID is sent explicitly; display names are never used for authorization.
  */
 export function configureWorkspaceUser(userId: string | null): void {
   configuredUserId = userId && userId.trim() ? userId.trim() : null;
+  groupCloud.configureGroupCloudUser(configuredUserId);
 }
 
 function withUser<T extends Record<string, unknown>>(args: T): T & { userId?: string } {
@@ -146,7 +181,17 @@ function handleInvokeError(error: unknown, context: string): Error {
 
 export async function listWorkspaces(): Promise<Workspace[]> {
   try {
-    return await invoke<Workspace[]>('ws_list_workspaces', withUser({}));
+    const local = await invoke<Workspace[]>('ws_list_workspaces', withUser({})).catch(() => [] as Workspace[]);
+    const personal = local.filter((ws) => ws.workspace_type === 'personal');
+    if (shouldUseCloudGroups()) {
+      const cloud = await groupCloud.listCloudGroups();
+      return [...personal, ...cloud];
+    }
+    if (isEmulatorMode() && configuredUserId) {
+      // Emulator mode requested but cloud unavailable - fail closed for group visibility.
+      requireCloudGroups();
+    }
+    return personal;
   } catch (error) {
     throw handleInvokeError(error, 'Failed to list workspaces');
   }
@@ -154,6 +199,11 @@ export async function listWorkspaces(): Promise<Workspace[]> {
 
 export async function getWorkspace(workspaceId: string): Promise<Workspace> {
   try {
+    if (shouldUseCloudGroups()) {
+      const groups = await groupCloud.listCloudGroups();
+      const found = groups.find((g) => g.id === workspaceId);
+      if (found) return found;
+    }
     return await invoke<Workspace>('ws_get_workspace', withUser({ workspaceId }));
   } catch (error) {
     throw handleInvokeError(error, `Failed to get workspace: ${workspaceId}`);
@@ -161,40 +211,45 @@ export async function getWorkspace(workspaceId: string): Promise<Workspace> {
 }
 
 export async function createGroupWorkspace(name: string, description?: string): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_create_group_workspace', withUser({ name, description }));
+    return await groupCloud.createCloudGroup(name, description);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to create group workspace');
   }
 }
 
 export async function getGroupWorkspace(workspaceId: string): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_get_group', withUser({ workspaceId }));
+    return await groupCloud.getCloudGroup(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, `Failed to get group workspace: ${workspaceId}`);
   }
 }
 
 export async function listGroupMembers(workspaceId: string): Promise<GroupMember[]> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupMember[]>('ws_list_members', withUser({ workspaceId }));
+    return await groupCloud.listCloudMembers(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, `Failed to list group members: ${workspaceId}`);
   }
 }
 
 export async function getGroupActivity(workspaceId: string): Promise<GroupActivityEvent[]> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupActivityEvent[]>('ws_get_activity', withUser({ workspaceId }));
+    return await groupCloud.getCloudActivity(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, `Failed to load group activity: ${workspaceId}`);
   }
 }
 
 export async function renameGroup(workspaceId: string, name: string): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_rename_group', withUser({ workspaceId, name }));
+    return await groupCloud.renameCloudGroup(workspaceId, name);
   } catch (error) {
     throw handleInvokeError(error, `Failed to rename group: ${workspaceId}`);
   }
@@ -210,16 +265,19 @@ export async function getGroupSettings(workspaceId: string): Promise<GroupSettin
 }
 
 export async function updateGroupSettings(workspaceId: string, settings: GroupSettings): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_update_group_settings', withUser({ workspaceId, settings }));
+    return await groupCloud.updateCloudSettings(workspaceId, settings);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to update group settings');
   }
 }
 
 export async function deleteGroup(workspaceId: string, confirm: boolean): Promise<void> {
+  if (!confirm) throw new Error('Deletion not confirmed');
+  requireCloudGroups();
   try {
-    return await invoke<void>('ws_delete_group', withUser({ workspaceId, confirm }));
+    return await groupCloud.deleteCloudGroup(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to delete group');
   }
@@ -234,88 +292,124 @@ export async function deleteGroup(workspaceId: string, confirm: boolean): Promis
  * user ID, not an email address or display name.
  */
 export async function inviteMember(workspaceId: string, inviteeName: string, role: GroupRoleValue): Promise<GroupInvitation> {
-  try {
-    return await invoke<GroupInvitation>('ws_invite_member', withUser({ workspaceId, inviteeName, role }));
-  } catch (error) {
-    throw handleInvokeError(error, 'Failed to create local invitation');
-  }
+  return inviteMemberById(workspaceId, inviteeName, role);
 }
 
 export async function inviteMemberById(workspaceId: string, inviteeId: string, role: GroupRoleValue): Promise<GroupInvitation> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupInvitation>('ws_invite_member', withUser({ workspaceId, inviteeId, role }));
+    return await groupCloud.inviteCloudMember(workspaceId, inviteeId.trim(), role);
   } catch (error) {
-    throw handleInvokeError(error, 'Failed to create local invitation');
+    throw handleInvokeError(error, 'Failed to create invitation');
   }
 }
 
 export async function acceptInvitation(invitationId: string): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_accept_invitation', withUser({ invitationId }));
+    return await groupCloud.acceptCloudInvitation(invitationId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to accept invitation');
   }
 }
 
 export async function rejectInvitation(invitationId: string): Promise<void> {
+  requireCloudGroups();
   try {
-    return await invoke<void>('ws_reject_invitation', withUser({ invitationId }));
+    return await groupCloud.rejectCloudInvitation(invitationId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to reject invitation');
   }
 }
 
 export async function revokeInvitation(invitationId: string): Promise<void> {
+  requireCloudGroups();
   try {
-    return await invoke<void>('ws_revoke_invitation', withUser({ invitationId }));
+    return await groupCloud.revokeCloudInvitation(invitationId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to revoke invitation');
   }
 }
 
 export async function listInvitations(): Promise<GroupInvitation[]> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupInvitation[]>('ws_list_invitations', withUser({}));
+    return await groupCloud.listMyInvitations();
   } catch (error) {
     throw handleInvokeError(error, 'Failed to list invitations');
   }
 }
 
 export async function listGroupInvitations(workspaceId: string): Promise<GroupInvitation[]> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupInvitation[]>('ws_list_invitations', withUser({ workspaceId }));
+    return await groupCloud.listCloudInvitations(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, `Failed to list group invitations: ${workspaceId}`);
   }
 }
 
-export async function removeMember(workspaceId: string, targetUserId: string): Promise<GroupWorkspace> {
+export async function listJoinRequests(workspaceId: string): Promise<JoinRequest[]> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_remove_member', withUser({ workspaceId, targetUserId }));
+    return await groupCloud.listJoinRequests(workspaceId);
+  } catch (error) {
+    throw handleInvokeError(error, `Failed to list join requests: ${workspaceId}`);
+  }
+}
+
+export async function requestToJoinGroup(workspaceId: string): Promise<{ requestId: string }> {
+  requireCloudGroups();
+  try {
+    return await groupCloud.requestToJoinGroup(workspaceId);
+  } catch (error) {
+    throw handleInvokeError(error, 'Failed to request to join group');
+  }
+}
+
+export async function resolveJoinRequest(requestId: string, approve: boolean): Promise<{ status: 'approved' | 'denied'; invitationId?: string }> {
+  requireCloudGroups();
+  try {
+    return await groupCloud.resolveJoinRequest(requestId, approve);
+  } catch (error) {
+    throw handleInvokeError(error, 'Failed to resolve join request');
+  }
+}
+
+export async function removeMember(workspaceId: string, targetUserId: string): Promise<GroupWorkspace> {
+  requireCloudGroups();
+  try {
+    await groupCloud.removeCloudMember(workspaceId, targetUserId);
+    return await groupCloud.getCloudGroup(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to remove member');
   }
 }
 
 export async function changeMemberRole(workspaceId: string, targetUserId: string, newRole: GroupRoleValue): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_change_member_role', withUser({ workspaceId, targetUserId, newRole }));
+    await groupCloud.changeCloudMemberRole(workspaceId, targetUserId, newRole);
+    return await groupCloud.getCloudGroup(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to change member role');
   }
 }
 
 export async function leaveGroup(workspaceId: string): Promise<void> {
+  requireCloudGroups();
   try {
-    return await invoke<void>('ws_leave_group', withUser({ workspaceId }));
+    return await groupCloud.leaveCloudGroup(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to leave group');
   }
 }
 
 export async function transferOwnership(workspaceId: string, newOwnerId: string): Promise<GroupWorkspace> {
+  requireCloudGroups();
   try {
-    return await invoke<GroupWorkspace>('ws_transfer_ownership', withUser({ workspaceId, newOwnerId }));
+    await groupCloud.transferCloudOwnership(workspaceId, newOwnerId);
+    return await groupCloud.getCloudGroup(workspaceId);
   } catch (error) {
     throw handleInvokeError(error, 'Failed to transfer ownership');
   }
@@ -325,6 +419,10 @@ export async function transferOwnership(workspaceId: string, newOwnerId: string)
 // Workspace File Operations
 // ============================================================================
 
+export function isLikelyCloudGroupWorkspace(workspaceId: string): boolean {
+  return shouldUseCloudGroups() && !workspaceId.startsWith('personal-');
+}
+
 export async function readWorkspaceDir(
   workspaceId: string,
   path: string,
@@ -332,6 +430,9 @@ export async function readWorkspaceDir(
   limit?: number
 ): Promise<ReadDirResult> {
   try {
+    if (isLikelyCloudGroupWorkspace(workspaceId)) {
+      return await groupCloud.listCloudFiles(workspaceId, path);
+    }
     return await invoke<ReadDirResult>('ws_read_dir', withUser({ workspaceId, path, offset, limit }));
   } catch (error) {
     throw handleInvokeError(error, `Failed to read workspace directory: ${path}`);
@@ -371,6 +472,20 @@ export async function createWorkspaceFolder(
   name: string
 ): Promise<FileEntry> {
   try {
+    if (isLikelyCloudGroupWorkspace(workspaceId)) {
+      await groupCloud.createCloudFolder(workspaceId, path, name);
+      const fullPath = path ? `${path}/${name}` : name;
+      return {
+        name,
+        path: fullPath,
+        is_dir: true,
+        is_file: false,
+        is_symlink: false,
+        size: 0,
+        modified: Math.floor(Date.now() / 1000),
+        extension: null,
+      };
+    }
     return await invoke<FileEntry>('ws_create_folder', withUser({ workspaceId, path, name }));
   } catch (error) {
     throw handleInvokeError(error, `Failed to create folder: ${name}`);
@@ -382,6 +497,10 @@ export async function deleteWorkspaceItem(
   path: string
 ): Promise<DeleteResult> {
   try {
+    if (isLikelyCloudGroupWorkspace(workspaceId)) {
+      await groupCloud.deleteCloudFile(workspaceId, path);
+      return { deleted: true, path };
+    }
     return await invoke<DeleteResult>('ws_delete_workspace_item', withUser({ workspaceId, path }));
   } catch (error) {
     throw handleInvokeError(error, `Failed to delete workspace item: ${path}`);
@@ -394,6 +513,10 @@ export async function moveWorkspaceFile(
   destination: string
 ): Promise<FileMoveResult> {
   try {
+    if (isLikelyCloudGroupWorkspace(workspaceId)) {
+      await groupCloud.moveCloudFile(workspaceId, source, destination);
+      return { status: 'success', source, destination };
+    }
     return await invoke<FileMoveResult>('ws_move_file', withUser({ workspaceId, source, destination }));
   } catch (error) {
     throw handleInvokeError(error, `Failed to move file: ${source} -> ${destination}`);
@@ -406,8 +529,17 @@ export async function renameWorkspaceFile(
   newName: string
 ): Promise<FileRenameResult> {
   try {
+    if (isLikelyCloudGroupWorkspace(workspaceId)) {
+      await groupCloud.renameCloudFile(workspaceId, path, newName);
+      const parts = path.split('/').filter(Boolean);
+      parts[parts.length - 1] = newName;
+      return { source: path, destination: parts.join('/'), success: true };
+    }
     return await invoke<FileRenameResult>('ws_rename_file', withUser({ workspaceId, path, newName }));
   } catch (error) {
     throw handleInvokeError(error, `Failed to rename file: ${path}`);
   }
 }
+
+export type { UploadHandle, UploadResult } from './groupCloud.ts';
+export { uploadCloudFile, ensureCloudFolderPath, cancelCloudUpload } from './groupCloud.ts';

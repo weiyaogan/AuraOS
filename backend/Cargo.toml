@@ -13,7 +13,7 @@ tempfile = "3.0"
 futures = "0.3"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "webview-data-url"] }
 tauri-plugin-shell = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
@@ -35,6 +35,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 lazy_static = "1.4"
 rand = "0.8"
 hex = "0.4"
+url = "2"
 axum = { version = "0.7", features = ["macros"] }
 http = "1"
 tower = { version = "0.4", features = ["util"] }
@@ -60,6 +61,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_System_Registry",
+    "Win32_System_ProcessStatus",
     "Win32_Storage_FileSystem",
     "Win32_System_SystemInformation",
 ] }

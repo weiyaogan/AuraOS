@@ -188,7 +188,7 @@ export function CommandPalette({ isOpen, onClose }: { isOpen: boolean; onClose: 
       action: () => {
         navigate('tasks');
         setTimeout(() => {
-          const input = document.querySelector('[data-testid="task-input"]') as HTMLInputElement;
+          const input = document.querySelector('#task-form-title-input') as HTMLInputElement;
           input?.focus();
         }, 100);
         onClose();
@@ -206,10 +206,6 @@ export function CommandPalette({ isOpen, onClose }: { isOpen: boolean; onClose: 
       available: true,
       action: () => {
         navigate('settings');
-        setTimeout(() => {
-          const themeToggle = document.querySelector('[data-testid="theme-toggle"]') as HTMLButtonElement;
-          themeToggle?.click();
-        }, 100);
         onClose();
       },
     });

@@ -1,8 +1,50 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Default deny: no unauthenticated access, no access to any paths
-    // until explicit rules are added for group collaboration (Stage 4+).
+    function isGuest() {
+      return request.auth != null
+        && 'firebase' in request.auth.token
+        && 'sign_in_provider' in request.auth.token.firebase
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function signedInUser() {
+      return request.auth != null && request.auth.uid != null && !isGuest();
+    }
+
+    match /groups/{groupId}/files/{fileId} {
+      function isMember(group) {
+        return signedInUser() && request.auth.uid in group.memberUids;
+      }
+
+      // One group read plus one reservation read: never more than two.
+      function memberWithQuota(group) {
+        return isMember(group)
+          && group.usedBytes + request.resource.size <= 1 * 1024 * 1024 * 1024;
+      }
+
+      function reservationIsValid(reservation) {
+        return reservation.uid == request.auth.uid
+          && reservation.groupId == groupId
+          && reservation.status == 'reserved'
+          && reservation.size == request.resource.size
+          && reservation.expiresAt > request.time.toMillis();
+      }
+
+      allow read: if isMember(firestore.get(/databases/(default)/documents/groups/$(groupId)).data);
+
+      // Only brand-new objects may be created, and only against a live
+      // reservation for the signed-in member. Updates and deletes are denied.
+      allow create: if memberWithQuota(firestore.get(/databases/(default)/documents/groups/$(groupId)).data)
+        && reservationIsValid(firestore.get(/databases/(default)/documents/uploadReservations/$(fileId)).data)
+        && request.resource.metadata != null
+        && 'reservationId' in request.resource.metadata
+        && request.resource.metadata.reservationId == fileId
+        && request.resource.size <= 50 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    // Default deny: no other paths, and no guest access.
     match /{allPaths=**} {
       allow read, write: if false;
     }

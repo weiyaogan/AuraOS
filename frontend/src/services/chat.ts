@@ -11,6 +11,21 @@
 export type MessageRole = 'user' | 'assistant' | 'system';
 export type MessageTone = 'loading' | 'success' | 'info' | 'error';
 
+export type AttachmentKind = 'image' | 'document';
+
+export interface Attachment {
+  id: string;
+  name: string;
+  kind: AttachmentKind;
+  mimeType: string;
+  size: number;
+  dataUrl: string;        // base64 data URL for images/preview
+  textContent?: string;   // extracted text for documents
+  preview?: string;       // thumbnail data URL for images
+  status: 'pending' | 'ready' | 'error';
+  error?: string;
+}
+
 export interface MessageInput {
   id: string;
   role: MessageRole;
@@ -18,6 +33,7 @@ export interface MessageInput {
   timestamp: number | Date;
   tone?: MessageTone;
   candidates?: Array<{ id: string; name: string }>;
+  attachments?: Attachment[];
 }
 
 export interface ChatMessage {
@@ -27,6 +43,7 @@ export interface ChatMessage {
   timestamp: number; // Unix ms
   tone?: MessageTone;
   candidates?: Array<{ id: string; name: string }>;
+  attachments?: Attachment[];
 }
 
 export interface Conversation {
@@ -152,6 +169,20 @@ function normalizeMessage(value: unknown): ChatMessage | null {
         c && typeof c === 'object' && typeof c.id === 'string' && typeof c.name === 'string'
       )
       .slice(0, 10);
+  }
+
+  if (Array.isArray(record.attachments)) {
+    message.attachments = record.attachments
+      .filter((a): a is Attachment =>
+        a && typeof a === 'object' &&
+        typeof a.id === 'string' &&
+        typeof a.name === 'string' &&
+        typeof a.kind === 'string' &&
+        typeof a.mimeType === 'string' &&
+        typeof a.size === 'number' &&
+        typeof a.dataUrl === 'string' &&
+        typeof a.status === 'string'
+      );
   }
 
   return message;

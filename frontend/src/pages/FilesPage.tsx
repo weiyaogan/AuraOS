@@ -2,7 +2,7 @@ import { PageTransition } from '../components/PageTransition';
 import { 
   FolderOpen, File, Search, ChevronRight, ChevronDown, MoreVertical, 
   Grid, List, Upload, Download, Trash2, Copy, Plus, Filter, Loader2, 
-  AlertCircle, RefreshCw, HardDrive, X, Move, Edit2, Users, Home 
+  AlertCircle, RefreshCw, HardDrive, X, Move, Edit2, Users, Home, FolderPlus
 } from 'lucide-react';
 import React, { useState, useMemo, useEffect, useCallback, useRef, DragEvent, KeyboardEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -19,8 +19,10 @@ import {
 import { 
   listWorkspaces, createGroupWorkspace, readWorkspaceDir, 
   importToWorkspace, deleteWorkspaceItem, moveWorkspaceFile,
-  renameWorkspaceFile, Workspace
+  renameWorkspaceFile, configureWorkspaceUser, Workspace,
+  uploadCloudFile, ensureCloudFolderPath, isLikelyCloudGroupWorkspace
 } from '../services/workspace';
+import type { UploadHandle } from '../services/groupCloud';
 import { recordFileOperation } from '../services/activityHistory';
 import { useCurrentUser } from '../context/AuthContext';
 
@@ -569,6 +571,10 @@ const WorkspaceItemRow = React.memo(function WorkspaceItemRow({ item, selected, 
 export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const user = useCurrentUser();
   const userId = user?.uid ?? null;
+
+  useEffect(() => {
+    configureWorkspaceUser(userId);
+  }, [userId]);
   
   const [currentPath, setCurrentPath] = useState<string[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
@@ -615,6 +621,9 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   const lastBatchRef = useRef<{ key: string; at: number } | null>(null);
   const batchGenerationRef = useRef(0);
 
+  // Cloud upload state
+  const [workspaceUploads, setWorkspaceUploads] = useState<Array<{ id: string; name: string; progress: number; status: 'uploading' | 'done' | 'error' | 'cancelled' | 'duplicate'; error?: string; handle?: UploadHandle }>>([]);
+
   // Dedup window for batch folder-size requests (ms)
   const BATCH_DEDUPE_WINDOW_MS = 1000;
 
@@ -660,8 +669,8 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
   }, [selectedWorkspace]);
 
   useEffect(() => {
-    loadWorkspaces();
-  }, [loadWorkspaces]);
+    if (isActive) void loadWorkspaces();
+  }, [loadWorkspaces, userId, isActive]);
 
   // Load workspace items when workspace changes. The backend already resolves
   // the selected workspace, so the relative path starts at its root.
@@ -921,6 +930,117 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       setIsImporting(false);
     }
   }, [loadWorkspaceItems, selectedWorkspaceId]);
+
+  // Cloud upload handler for cloud group workspaces
+  const uploadFilesToCloudWorkspace = useCallback(async (
+    fileList: FileList | File[] | null,
+    workspaceId = selectedWorkspaceId,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const isCloudGroup = isLikelyCloudGroupWorkspace(workspaceId);
+    if (!isCloudGroup) return; // Should not be called for non-cloud groups
+
+    for (const file of Array.from(fileList)) {
+      const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setWorkspaceUploads(prev => [{ id: uploadId, name: file.name, progress: 0, status: 'uploading' }, ...prev]);
+      let handle: UploadHandle;
+      try {
+        handle = uploadCloudFile(workspaceId, file, '', (progress) => {
+          setWorkspaceUploads(prev => prev.map(u => u.id === uploadId ? { ...u, progress } : u));
+        });
+      } catch (err) {
+        // uploadCloudFile can fail synchronously (offline/unconfigured).
+        const msg = err instanceof Error ? err.message : 'Upload failed';
+        setWorkspaceUploads(prev => prev.map(u => u.id === uploadId ? { ...u, status: 'error', error: msg } : u));
+        continue;
+      }
+      setWorkspaceUploads(prev => prev.map(u => u.id === uploadId ? { ...u, handle } : u));
+      handle.promise.then((result) => {
+        setWorkspaceUploads(prev => prev.map(u => u.id === uploadId ? { ...u, progress: 100, status: result.duplicate ? 'duplicate' : 'done' } : u));
+        void loadWorkspaceItems(workspaceId);
+      }).catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Upload failed';
+        const cancelled = /cancel/i.test(msg);
+        setWorkspaceUploads(prev => prev.map(u => u.id === uploadId ? { ...u, status: cancelled ? 'cancelled' : 'error', error: cancelled ? undefined : msg } : u));
+      });
+    }
+  }, [selectedWorkspaceId, loadWorkspaceItems]);
+
+  const handleCancelWorkspaceUpload = useCallback((uploadId: string) => {
+    setWorkspaceUploads(prev => {
+      const target = prev.find(item => item.id === uploadId);
+      target?.handle?.cancel();
+      return prev.map(item => item.id === uploadId ? { ...item, status: 'cancelled' } : item);
+    });
+  }, []);
+
+  // Unified import/upload handler that routes to cloud or local based on workspace type
+  const handleWorkspaceImport = useCallback(async (
+    pathsOrFiles: string[] | FileList | File[] | null,
+    isDrop = false,
+    workspaceId = selectedWorkspaceId,
+  ) => {
+    if (!pathsOrFiles) return;
+
+    const isCloudGroup = isLikelyCloudGroupWorkspace(workspaceId);
+
+    if (isCloudGroup) {
+      // For cloud groups, we need File objects - paths won't work.
+      // File arrays are snapshotted from the input before its value is reset.
+      const fileItems = pathsOrFiles instanceof FileList
+        ? Array.from(pathsOrFiles)
+        : Array.isArray(pathsOrFiles) && pathsOrFiles.length > 0 && typeof pathsOrFiles[0] !== 'string'
+          ? (pathsOrFiles as File[])
+          : null;
+      if (fileItems) {
+        await uploadFilesToCloudWorkspace(fileItems, workspaceId);
+      }
+      // Note: Native drag-drop and Tauri file picker return paths, not File objects
+      // For cloud groups, users should use the HTML5 file input (handled separately)
+      return;
+    }
+
+    // Local/personal workspace: use existing import logic with paths
+    const stringPaths = pathsOrFiles as string[];
+    const uniquePaths = normalizeImportPaths(stringPaths);
+    if (uniquePaths.length === 0) {
+      setWorkspaceError('No valid file paths were provided for import.');
+      return;
+    }
+
+    const dropKey = uniquePaths.join('\n');
+    const now = Date.now();
+    if (isDrop && isDuplicateDrop(lastDropRef.current, dropKey, now)) {
+      return;
+    }
+
+    if (importInFlightRef.current) {
+      setWorkspaceError('Another import is already in progress. Please wait for it to finish.');
+      return;
+    }
+
+    if (isDrop) lastDropRef.current = { key: dropKey, at: now };
+    importInFlightRef.current = true;
+    setIsImporting(true);
+    setWorkspaceError(null);
+
+    try {
+      const result = await importToWorkspace(workspaceId, uniquePaths);
+      await loadWorkspaceItems(workspaceId);
+
+      const errorMessage = describeImportResult(result);
+      if (errorMessage) {
+        setWorkspaceError(errorMessage);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to import files into Workspace';
+      setWorkspaceError(message);
+      console.error('Failed to import files:', err);
+    } finally {
+      importInFlightRef.current = false;
+      setIsImporting(false);
+    }
+  }, [selectedWorkspaceId, loadWorkspaceItems, uploadFilesToCloudWorkspace]);
 
   useEffect(() => {
     if (activeSection === 'workspace') {
@@ -1252,8 +1372,38 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     }
   };
 
+  const cloudFileInputRef = useRef<HTMLInputElement>(null);
+  const cloudFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const setCloudFolderInputRef = useCallback((element: HTMLInputElement | null) => {
+    cloudFolderInputRef.current = element;
+    if (element) {
+      // React drops these non-standard attributes, so set them directly on
+      // every mount. Without them the picker accepts one file instead of a
+      // directory tree and folder uploads lose their relative paths.
+      element.setAttribute('webkitdirectory', '');
+      element.setAttribute('directory', '');
+    }
+  }, []);
+  const [folderUploads, setFolderUploads] = useState<Array<{ id: string; name: string; progress: number; status: 'uploading' | 'done' | 'error' | 'cancelled' | 'duplicate'; error?: string; totalFiles: number; completedFiles: number }>>([]);
+
+  const handleFolderClick = () => {
+    const isCloudGroup = isLikelyCloudGroupWorkspace(selectedWorkspaceId);
+    if (isCloudGroup) {
+      cloudFolderInputRef.current?.click();
+    }
+  };
+
   const handleUploadClick = async () => {
     if (pickerOpenRef.current || importInFlightRef.current) return;
+
+    const isCloudGroup = isLikelyCloudGroupWorkspace(selectedWorkspaceId);
+
+    if (isCloudGroup) {
+      // For cloud groups, use HTML5 file input to get File objects
+      cloudFileInputRef.current?.click();
+      return;
+    }
+
     pickerOpenRef.current = true;
 
     try {
@@ -1275,6 +1425,133 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
       console.error('Failed to open the file picker:', err);
     } finally {
       pickerOpenRef.current = false;
+    }
+  };
+
+  const handleCloudFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) {
+      // Reset the input value so the same file can be selected again.
+      // Snapshot first: clearing the value empties the live FileList.
+      e.target.value = '';
+      void handleWorkspaceImport(files, false);
+    }
+  };
+
+  // Recursively collect all files from a folder with their relative paths
+  const collectFilesFromFolder = (files: FileList | File[], basePath = ''): Array<{ file: File; relativePath: string }> => {
+    const result: Array<{ file: File; relativePath: string }> = [];
+    for (const file of Array.from(files)) {
+      const relativePath = basePath ? `${basePath}/${file.name}` : file.name;
+      // Check if it's a directory entry (webkitdirectory creates entries for all files)
+      // File objects from webkitdirectory have a webkitRelativePath property
+      const webkitPath = (file as any).webkitRelativePath;
+      if (webkitPath) {
+        result.push({ file, relativePath: webkitPath });
+      } else {
+        result.push({ file, relativePath });
+      }
+    }
+    return result;
+  };
+
+  // Upload a folder to cloud workspace
+  const uploadFolderToCloudWorkspace = useCallback(async (
+    fileList: FileList | File[] | null,
+    workspaceId = selectedWorkspaceId,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const isCloudGroup = isLikelyCloudGroupWorkspace(workspaceId);
+    if (!isCloudGroup) return;
+
+    const folderId = `folder-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const folderFiles = collectFilesFromFolder(fileList);
+
+    setFolderUploads(prev => [{
+      id: folderId,
+      name: folderFiles.length > 0 ? folderFiles[0].relativePath.split('/')[0] : 'Unknown folder',
+      progress: 0,
+      status: 'uploading',
+      totalFiles: folderFiles.length,
+      completedFiles: 0,
+    }, ...prev]);
+
+    let completedCount = 0;
+    let hasError = false;
+
+    for (const { file, relativePath } of folderFiles) {
+      if (hasError) break;
+
+      const segments = relativePath.split('/').filter(Boolean);
+      const logicalName = segments.pop() ?? file.name;
+      const parentPath = segments.join('/');
+      if (parentPath) {
+        try {
+          await ensureCloudFolderPath(workspaceId, parentPath);
+        } catch (err) {
+          hasError = true;
+          const msg = err instanceof Error ? err.message : 'Failed to create folder structure';
+          setFolderUploads(prev => prev.map(u => u.id === folderId ? { ...u, status: 'error', error: msg } : u));
+          break;
+        }
+      }
+
+      const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setWorkspaceUploads(prev => [{ id: uploadId, name: relativePath, progress: 0, status: 'uploading' }, ...prev]);
+      let handle: UploadHandle;
+      try {
+        handle = uploadCloudFile(workspaceId, file, parentPath, (progress) => {
+          // Update per-file progress within folder progress
+          setFolderUploads(prev => prev.map(u =>
+            u.id === folderId ? { ...u, progress: Math.floor(((completedCount + progress / 100) / u.totalFiles) * 100) } : u
+          ));
+        }, logicalName);
+      } catch (err) {
+        hasError = true;
+        const msg = err instanceof Error ? err.message : 'Upload failed';
+        setFolderUploads(prev => prev.map(u =>
+          u.id === folderId ? { ...u, status: 'error', error: msg } : u
+        ));
+        setWorkspaceUploads(prev => prev.map(u =>
+          u.id === uploadId ? { ...u, status: 'error', error: msg } : u
+        ));
+        break;
+      }
+      setWorkspaceUploads(prev => prev.map(u => u.id === uploadId ? { ...u, handle } : u));
+
+      try {
+        const result = await handle.promise;
+        completedCount++;
+        setFolderUploads(prev => prev.map(u =>
+          u.id === folderId ? { ...u, completedFiles: completedCount, progress: Math.floor((completedCount / u.totalFiles) * 100) } : u
+        ));
+        setWorkspaceUploads(prev => prev.map(u =>
+          u.id === uploadId ? { ...u, progress: 100, status: result.duplicate ? 'duplicate' : 'done' } : u
+        ));
+      } catch (err) {
+        hasError = true;
+        const msg = err instanceof Error ? err.message : 'Upload failed';
+        const cancelled = /cancel/i.test(msg);
+        setFolderUploads(prev => prev.map(u =>
+          u.id === folderId ? { ...u, status: cancelled ? 'cancelled' : 'error', error: cancelled ? undefined : msg } : u
+        ));
+        setWorkspaceUploads(prev => prev.map(u =>
+          u.id === uploadId ? { ...u, status: cancelled ? 'cancelled' : 'error', error: cancelled ? undefined : msg } : u
+        ));
+      }
+    }
+
+    setFolderUploads(prev => prev.map(u =>
+      u.id === folderId ? { ...u, status: hasError ? 'error' : 'done', progress: 100, completedFiles: u.totalFiles } : u
+    ));
+    void loadWorkspaceItems(workspaceId);
+  }, [selectedWorkspaceId, loadWorkspaceItems]);
+
+  const handleFolderSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) {
+      e.target.value = '';
+      void uploadFolderToCloudWorkspace(files);
     }
   };
 
@@ -1305,9 +1582,21 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
     e.stopPropagation();
     setIsDragOverWorkspace(false);
 
-    // In-app drags from My Files use a custom MIME payload. Native OS drops
-    // are handled by the Tauri `onDragDropEvent` listener, because
-    // `dataTransfer.files` / `File.path` is not reliable inside the webview.
+    const isCloudGroup = isLikelyCloudGroupWorkspace(workspaceId);
+
+    // For cloud groups, use HTML5 File API (dataTransfer.files) for native OS drops
+    if (isCloudGroup) {
+      setDragSource(null);
+      const files = e.dataTransfer.files;
+      if (files && files.length > 0) {
+        await handleWorkspaceImport(files, true, workspaceId);
+      }
+      return;
+    }
+
+    // For local groups: in-app drags from My Files use a custom MIME payload.
+    // Native OS drops are handled by the Tauri `onDragDropEvent` listener,
+    // because `dataTransfer.files` / `File.path` is not reliable inside the webview.
     const pathsData = e.dataTransfer.getData(WORKSPACE_DRAG_MIME);
     setDragSource(null);
     if (!pathsData) return;
@@ -1539,6 +1828,19 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                 {selectedWorkspace.workspace_type === 'personal' ? 'Personal' : 'Group'}
               </span>
             </div>
+            {isLikelyCloudGroupWorkspace(selectedWorkspace.id) && (
+              <Tooltip content="Upload folder (preserves directory structure)" position="top">
+                <button
+                  type="button"
+                  onClick={handleFolderClick}
+                  className="px-3 py-1.5 bg-white border border-[#d7dfd6] text-[#496957] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors flex items-center gap-1.5"
+                  aria-label="Upload folder"
+                >
+                  <FolderPlus className="w-4 h-4" />
+                  <span>Upload Folder</span>
+                </button>
+              </Tooltip>
+            )}
             <div className="flex items-center gap-1 bg-[#f5f6f2] border border-[#d7dfd6] rounded-lg p-1">
               <button onClick={() => setWorkspaceViewMode('grid')} className={`p-2 rounded transition-colors ${workspaceViewMode === 'grid' ? 'bg-white text-[#496957] shadow-sm' : 'text-[#7d8d82] hover:text-[#2e4037]'}`} aria-label="Grid view" aria-pressed={workspaceViewMode === 'grid'}>
                 <Grid className="w-4 h-4" aria-hidden="true" />
@@ -1782,6 +2084,62 @@ export function FilesPage({ isActive = true }: { isActive?: boolean } = {}) {
                     />
                   </div>
                 </>
+              )}
+
+              {/* Cloud inputs and progress must be mounted even when the workspace is empty. */}
+              <input
+                ref={cloudFileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={handleCloudFileSelect}
+              />
+              <input
+                ref={setCloudFolderInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={handleFolderSelect}
+              />
+
+              {workspaceUploads.length > 0 && (
+                <div className="mb-4 p-4 border border-[#d7dfd6] bg-[#f8faf7] rounded-xl space-y-2">
+                  {workspaceUploads.slice(0, 5).map((u) => (
+                    <div key={u.id} className="flex items-center gap-3 text-xs">
+                      <span className="flex-1 truncate text-[#2e4037]">{u.name}</span>
+                      {u.status === 'uploading' && (
+                        <>
+                          <div className="w-32 h-1.5 bg-[#d7dfd6] rounded-full overflow-hidden"><div className="h-full bg-[#496957]" style={{ width: `${u.progress}%` }} /></div>
+                          <span className="text-[#829087] w-10">{u.progress}%</span>
+                          <button onClick={() => handleCancelWorkspaceUpload(u.id)} className="text-[#b45454] hover:underline">Cancel</button>
+                        </>
+                      )}
+                      {u.status === 'done' && <span className="text-[#496957]">Uploaded</span>}
+                      {u.status === 'duplicate' && <span className="text-[#829087]">Duplicate (skipped)</span>}
+                      {u.status === 'cancelled' && <span className="text-[#829087]">Cancelled</span>}
+                      {u.status === 'error' && <span className="text-[#b45454] truncate max-w-[200px]" title={u.error}>{u.error || 'Failed'}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {folderUploads.length > 0 && (
+                <div className="mt-4 p-4 border border-[#d7dfd6] bg-[#f8faf7] rounded-xl space-y-2">
+                  {folderUploads.slice(0, 3).map((u) => (
+                    <div key={u.id} className="flex items-center gap-3 text-xs">
+                      <span className="flex-1 truncate text-[#2e4037]">{u.name} ({u.completedFiles}/{u.totalFiles})</span>
+                      {u.status === 'uploading' && (
+                        <>
+                          <div className="w-32 h-1.5 bg-[#d7dfd6] rounded-full overflow-hidden"><div className="h-full bg-[#496957]" style={{ width: `${u.progress}%` }} /></div>
+                          <span className="text-[#829087] w-10">{u.progress}%</span>
+                        </>
+                      )}
+                      {u.status === 'done' && <span className="text-[#496957]">Uploaded</span>}
+                      {u.status === 'error' && <span className="text-[#b45454] truncate max-w-[200px]" title={u.error}>{u.error || 'Failed'}</span>}
+                      {u.status === 'cancelled' && <span className="text-[#829087]">Cancelled</span>}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}

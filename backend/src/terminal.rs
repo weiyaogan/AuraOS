@@ -739,6 +739,22 @@ pub fn terminal_list_sessions(
 }
 
 // ============================================================================
+// Internal helper functions for other modules
+// ============================================================================
+
+/// Internal helper to execute a command in a terminal session.
+/// NOTE: This is a stub - full implementation requires Tauri context.
+/// Use the frontend integration via terminal_create_session, terminal_write, etc.
+pub async fn execute_terminal_command_internal(
+    _app: tauri::AppHandle,
+    _state: tauri::State<'_, TerminalState>,
+    _command: &str,
+    _timeout_ms: u32,
+) -> Result<serde_json::Value, String> {
+    Err("Terminal execute requires Tauri context. Use frontend integration via terminal_create_session, terminal_write, terminal_read events.".to_string())
+}
+
+// ============================================================================
 // Tests (pure helpers only; no shell processes are spawned)
 // ============================================================================
 

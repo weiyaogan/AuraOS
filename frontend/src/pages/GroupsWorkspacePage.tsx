@@ -3,7 +3,7 @@ import {
   Users, FolderOpen, File, ChevronRight,
   Plus, X, Edit2, Trash2, RefreshCw, AlertCircle,
   Mail, UserPlus, UserMinus, Shield, Settings, Activity,
-  CheckCircle2, Clock, FolderPlus
+  CheckCircle2, Clock, FolderPlus, Upload, Inbox, WifiOff, AlertTriangle
 } from 'lucide-react';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Tooltip, DisabledButton } from '../components/Tooltip';
@@ -14,9 +14,10 @@ import {
   inviteMemberById, acceptInvitation, rejectInvitation, revokeInvitation,
   removeMember, changeMemberRole, leaveGroup, transferOwnership,
   updateGroupSettings, createWorkspaceFolder, deleteWorkspaceItem,
-  renameWorkspaceFile,
+  renameWorkspaceFile, listInvitations, listJoinRequests, requestToJoinGroup, resolveJoinRequest,
+  uploadCloudFile,
   Workspace, GroupWorkspace, GroupMember, GroupSettings, GroupRoleValue,
-  GroupInvitation, GroupActivityEvent, FileEntry
+  GroupInvitation, GroupActivityEvent, FileEntry, JoinRequest, UploadHandle
 } from '../services/workspace';
 import { useCurrentUser } from '../context/AuthContext';
 
@@ -29,6 +30,8 @@ interface GroupWorkspacePageState {
   isLoadingGroups: boolean;
   error: string | null;
   success: string | null;
+  isOffline: boolean;
+  cacheStale: boolean;
 }
 
 interface GroupDetailState {
@@ -37,6 +40,8 @@ interface GroupDetailState {
   settings: GroupSettings | null;
   files: FileEntry[];
   invitations: GroupInvitation[];
+  myInvitations: GroupInvitation[];
+  joinRequests: JoinRequest[];
   activity: GroupActivityEvent[];
   isLoading: boolean;
 }
@@ -50,6 +55,8 @@ function emptyGroupDetail(): GroupDetailState {
     settings: null,
     files: [],
     invitations: [],
+    myInvitations: [],
+    joinRequests: [],
     activity: [],
     isLoading: false,
   };
@@ -90,9 +97,12 @@ export function GroupsWorkspacePage() {
     isLoadingGroups: true,
     error: null,
     success: null,
+    isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+    cacheStale: false,
   });
 
   const [detailState, setDetailState] = useState<GroupDetailState>(emptyGroupDetail);
+  const [uploads, setUploads] = useState<Array<{ id: string; name: string; progress: number; status: 'uploading' | 'done' | 'error' | 'cancelled' | 'duplicate'; error?: string; handle?: UploadHandle }>>([]);
 
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [createGroupForm, setCreateGroupForm] = useState({ name: '', description: '' });
@@ -112,6 +122,7 @@ export function GroupsWorkspacePage() {
     allow_member_invites: true,
     require_approval: true,
     default_role: 'member',
+    allow_member_requests: false,
   });
 
   const currentGroup = state.groups.find(group => group.id === state.selectedGroupId);
@@ -156,15 +167,28 @@ export function GroupsWorkspacePage() {
     }
   }, [userId]);
 
+  const loadMyInbox = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const invitations = await listInvitations();
+      if (userIdRef.current !== userId) return;
+      setDetailState(prev => ({ ...prev, myInvitations: invitations }));
+    } catch (err) {
+      if (userIdRef.current === userId) notifyError(errorMessage(err, 'Failed to load invitations'));
+    }
+  }, [userId, notifyError]);
+
   const loadGroupDetails = useCallback(async (groupId: string) => {
     if (!userId) return;
     setDetailState(prev => ({ ...prev, isLoading: true }));
     try {
-      const [group, members, directory, invitations, activity] = await Promise.all([
+      const [group, members, directory, invitations, myInvitations, joinRequests, activity] = await Promise.all([
         getGroupWorkspace(groupId),
         listGroupMembers(groupId),
         readWorkspaceDir(groupId, '', 0, 500),
         listGroupInvitations(groupId),
+        listInvitations().catch(() => []),
+        listJoinRequests(groupId).catch(() => []),
         getGroupActivity(groupId),
       ]);
       if (userIdRef.current !== userId) return;
@@ -175,14 +199,20 @@ export function GroupsWorkspacePage() {
         settings: group.settings,
         files: directory.entries,
         invitations,
+        myInvitations,
+        joinRequests,
         activity,
         isLoading: false,
       });
       setSettingsForm(group.settings);
+      setState(prev => ({ ...prev, cacheStale: false }));
     } catch (err) {
       if (userIdRef.current !== userId) return;
       setDetailState(prev => ({ ...prev, isLoading: false }));
-      notifyError(errorMessage(err, 'Failed to load group details'));
+      const msg = errorMessage(err, 'Failed to load group details');
+      const stale = /stale|cache|offline/i.test(msg);
+      setState(prev => ({ ...prev, cacheStale: prev.cacheStale || stale }));
+      notifyError(msg);
     }
   }, [userId, notifyError]);
 
@@ -209,20 +239,29 @@ export function GroupsWorkspacePage() {
 
     if (userId) {
       void loadGroups({ selectFirst: false });
+      void loadMyInbox();
     } else {
       notifyError('Sign in to manage group workspaces.');
     }
-
-    return () => configureWorkspaceUser(null);
-  }, [userId, loadGroups, notifyError]);
+  }, [userId, loadGroups, loadMyInbox, notifyError]);
 
   useEffect(() => {
     if (!state.selectedGroupId) {
-      setDetailState(emptyGroupDetail());
+      setDetailState(prev => ({ ...emptyGroupDetail(), myInvitations: prev.myInvitations }));
       return;
     }
     void loadGroupDetails(state.selectedGroupId);
   }, [state.selectedGroupId, loadGroupDetails]);
+
+  useEffect(() => {
+    const update = () => setState(prev => ({ ...prev, isOffline: !navigator.onLine }));
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
 
   const handleSelectGroup = useCallback((groupId: string) => {
     setState(prev => ({
@@ -296,9 +335,9 @@ export function GroupsWorkspacePage() {
       setShowInviteMember(false);
       setInviteForm({ inviteeId: '', role: 'member' });
       await loadGroupDetails(groupId);
-      notifySuccess(`Local invitation created for AuraOS user ${inviteeId}`);
+      notifySuccess(`Invitation sent to AuraOS user ${inviteeId}`);
     } catch (err) {
-      notifyError(errorMessage(err, 'Failed to create local invitation'));
+      notifyError(errorMessage(err, 'Failed to create invitation'));
     }
   }, [state.selectedGroupId, inviteForm, userId, loadGroupDetails, notifyError, notifySuccess]);
 
@@ -308,12 +347,12 @@ export function GroupsWorkspacePage() {
     if (!window.confirm('Remove this member from the group?')) return;
     try {
       await removeMember(groupId, memberId);
-      await loadGroupDetails(groupId);
+      await Promise.all([loadGroupDetails(groupId), loadGroups({ selectFirst: false })]);
       notifySuccess('Member removed');
     } catch (err) {
       notifyError(errorMessage(err, 'Failed to remove member'));
     }
-  }, [state.selectedGroupId, userId, loadGroupDetails, notifyError, notifySuccess]);
+  }, [state.selectedGroupId, userId, loadGroupDetails, loadGroups, notifyError, notifySuccess]);
 
   const handleChangeRole = useCallback(async (memberId: string, newRole: GroupRoleValue) => {
     const groupId = state.selectedGroupId;
@@ -344,29 +383,31 @@ export function GroupsWorkspacePage() {
     try {
       await acceptInvitation(invitationId);
       await loadGroups();
-      notifySuccess('Local invitation accepted');
+      await loadMyInbox();
+      notifySuccess('Invitation accepted');
     } catch (err) {
       notifyError(errorMessage(err, 'Failed to accept invitation'));
     }
-  }, [loadGroups, notifyError, notifySuccess]);
+  }, [loadGroups, loadMyInbox, notifyError, notifySuccess]);
 
   const handleRejectInvitation = useCallback(async (invitationId: string) => {
     try {
       await rejectInvitation(invitationId);
+      await loadMyInbox();
       if (state.selectedGroupId) await loadGroupDetails(state.selectedGroupId);
-      notifySuccess('Local invitation rejected');
+      notifySuccess('Invitation rejected');
     } catch (err) {
       notifyError(errorMessage(err, 'Failed to reject invitation'));
     }
-  }, [state.selectedGroupId, loadGroupDetails, notifyError, notifySuccess]);
+  }, [state.selectedGroupId, loadGroupDetails, loadMyInbox, notifyError, notifySuccess]);
 
   const handleRevokeInvitation = useCallback(async (invitationId: string) => {
-    if (!window.confirm('Revoke this local invitation?')) return;
+    if (!window.confirm('Revoke this invitation?')) return;
     const groupId = state.selectedGroupId;
     try {
       await revokeInvitation(invitationId);
       if (groupId) await loadGroupDetails(groupId);
-      notifySuccess('Local invitation revoked');
+      notifySuccess('Invitation revoked');
     } catch (err) {
       notifyError(errorMessage(err, 'Failed to revoke invitation'));
     }
@@ -442,9 +483,63 @@ export function GroupsWorkspacePage() {
     }
   }, [state.selectedGroupId, canWrite, loadGroupDetails, notifyError, notifySuccess]);
 
+  const handleUploadFiles = useCallback(async (fileList: FileList | null) => {
+    const groupId = state.selectedGroupId;
+    if (!groupId || !canWrite || !fileList || fileList.length === 0) return;
+    for (const file of Array.from(fileList)) {
+      const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const handle = uploadCloudFile(groupId, file, '', (progress) => {
+        setUploads(prev => prev.map(u => u.id === uploadId ? { ...u, progress } : u));
+      });
+      setUploads(prev => [{ id: uploadId, name: file.name, progress: 0, status: 'uploading', handle }, ...prev]);
+      handle.promise.then((result) => {
+        setUploads(prev => prev.map(u => u.id === uploadId ? { ...u, progress: 100, status: result.duplicate ? 'duplicate' : 'done' } : u));
+        void loadGroupDetails(groupId);
+      }).catch((err) => {
+        const msg = errorMessage(err, 'Upload failed');
+        const cancelled = /cancel/i.test(msg);
+        setUploads(prev => prev.map(u => u.id === uploadId ? { ...u, status: cancelled ? 'cancelled' : 'error', error: cancelled ? undefined : msg } : u));
+      });
+    }
+  }, [state.selectedGroupId, canWrite, loadGroupDetails]);
+
+  const handleCancelUpload = useCallback((uploadId: string) => {
+    setUploads(prev => {
+      const target = prev.find(u => u.id === uploadId);
+      target?.handle?.cancel();
+      return prev.map(u => u.id === uploadId ? { ...u, status: 'cancelled' } : u);
+    });
+  }, []);
+
+  const handleResolveJoinRequest = useCallback(async (requestId: string, approve: boolean) => {
+    const groupId = state.selectedGroupId;
+    if (!groupId) return;
+    try {
+      await resolveJoinRequest(requestId, approve);
+      await loadGroupDetails(groupId);
+      notifySuccess(approve ? 'Join request approved and invitation created' : 'Join request denied');
+    } catch (err) {
+      notifyError(errorMessage(err, 'Failed to resolve join request'));
+    }
+  }, [state.selectedGroupId, loadGroupDetails, notifyError, notifySuccess]);
+
+  const handleRequestToJoin = useCallback(async () => {
+    const groupId = window.prompt('Enter the Group ID to request to join:');
+    if (!groupId?.trim()) return;
+    try {
+      await requestToJoinGroup(groupId.trim());
+      notifySuccess('Join request submitted. An owner or admin can approve it if requests are enabled.');
+    } catch (err) {
+      notifyError(errorMessage(err, 'Failed to request to join'));
+    }
+  }, [notifyError, notifySuccess]);
+
   const visibleInvitations = detailState.invitations.filter(invitation =>
     invitation.group_id === state.selectedGroupId &&
     (invitation.invitee_id === userId || invitation.inviter_id === userId)
+  );
+  const pendingInbox = detailState.myInvitations.filter(invitation =>
+    invitation.invitee_id === userId && invitation.status === 'pending'
   );
 
   const tabs: {
@@ -472,7 +567,19 @@ export function GroupsWorkspacePage() {
               <Users className="w-5 h-5 text-[#496957]" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-[16px] font-semibold text-[#2e4037]">Group Workspace</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-[16px] font-semibold text-[#2e4037]">Group Workspace</h2>
+                {state.isOffline && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#b45454]/10 text-[#b45454] text-[10px] font-medium">
+                    <WifiOff className="w-3 h-3" /> Offline
+                  </span>
+                )}
+                {state.cacheStale && !state.isOffline && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#bdbd5f]/15 text-[#8a7a2a] text-[10px] font-medium">
+                    <AlertTriangle className="w-3 h-3" /> Stale cache
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-[#829087]">
                 {currentGroup ? `${currentGroup.name} — ${currentGroup.member_count} members` : 'No group selected'}
               </p>
@@ -491,6 +598,16 @@ export function GroupsWorkspacePage() {
                 </button>
               </Tooltip>
             )}
+            <Tooltip content="Request to join a group by ID" position="top">
+              <button
+                type="button"
+                onClick={handleRequestToJoin}
+                className="px-3 py-1.5 bg-white border border-[#d7dfd6] text-[#496957] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 focus-visible:ring-offset-2"
+              >
+                <UserPlus className="w-4 h-4" aria-hidden="true" />
+                <span>Join Group</span>
+              </button>
+            </Tooltip>
             <Tooltip content="Create Group" position="top">
               <button
                 type="button"
@@ -559,7 +676,7 @@ export function GroupsWorkspacePage() {
                   </div>
                   <p className="text-sm font-medium text-[#7d8d82] mb-2">No Groups Yet</p>
                   <p className="text-xs text-[#829087] mb-4 max-w-xs">
-                    {userId ? 'Create a group or accept a local invitation.' : 'Sign in to use group workspaces.'}
+                    {userId ? 'Create a group or accept an invitation from your inbox.' : 'Sign in to use group workspaces.'}
                   </p>
                   <button
                     onClick={() => setShowCreateGroup(true)}
@@ -646,6 +763,10 @@ export function GroupsWorkspacePage() {
                     onCreateFolder={handleCreateFolder}
                     onRenameFile={handleRenameFile}
                     onDeleteFile={handleDeleteFile}
+                    onUpload={handleUploadFiles}
+                    uploads={uploads}
+                    onCancelUpload={handleCancelUpload}
+                    isOffline={state.isOffline}
                   />
                 )}
                 {state.activeTab === 'members' && (
@@ -662,6 +783,8 @@ export function GroupsWorkspacePage() {
                 {state.activeTab === 'invitations' && (
                   <GroupInvitations
                     invitations={visibleInvitations}
+                    myInvitations={detailState.myInvitations}
+                    joinRequests={detailState.joinRequests}
                     currentUserId={userId}
                     currentUserRole={currentUserRole}
                     isLoading={detailState.isLoading}
@@ -669,6 +792,7 @@ export function GroupsWorkspacePage() {
                     onAcceptInvitation={handleAcceptInvitation}
                     onRejectInvitation={handleRejectInvitation}
                     onRevokeInvitation={handleRevokeInvitation}
+                    onResolveJoinRequest={handleResolveJoinRequest}
                   />
                 )}
                 {state.activeTab === 'activity' && (
@@ -688,14 +812,63 @@ export function GroupsWorkspacePage() {
               </div>
             </div>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center bg-[#f2f4ef]">
-              <div className="w-16 h-16 rounded-2xl bg-[#e0dfa0]/20 flex items-center justify-center mb-4">
-                <Users className="w-8 h-8 text-[#bdbd5f]" aria-hidden="true" />
+            <div className="flex-1 overflow-y-auto bg-[#f2f4ef] p-6">
+              <div className="max-w-2xl mx-auto">
+                <div className="flex flex-col items-center justify-center py-6">
+                  <div className="w-16 h-16 rounded-2xl bg-[#e0dfa0]/20 flex items-center justify-center mb-4">
+                    <Users className="w-8 h-8 text-[#bdbd5f]" aria-hidden="true" />
+                  </div>
+                  <p className="text-lg font-medium text-[#7d8d82] mb-2">Select a Group</p>
+                  <p className="text-sm text-[#829087] max-w-xs text-center">
+                    Choose a group from the sidebar or create a new one to get started
+                  </p>
+                </div>
+
+                <section className="bg-white border border-[#d7dfd6] rounded-xl p-4">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Inbox className="w-4 h-4 text-[#496957]" />
+                    <h3 className="text-sm font-semibold text-[#2e4037]">My Invitation Inbox</h3>
+                  </div>
+                  <p className="text-[11px] text-[#829087] mb-3">
+                    Emulator-backed global inbox. No email is sent.
+                  </p>
+                  {pendingInbox.length === 0 ? (
+                    <p className="text-xs text-[#829087]">No pending invitations for your account.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {pendingInbox.map(invitation => (
+                        <div
+                          key={invitation.id}
+                          className="border border-[#d7dfd6] rounded-lg p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-[#2e4037] truncate">
+                              {invitation.group_name || invitation.group_id}
+                            </p>
+                            <p className="text-[11px] text-[#829087]">
+                              Invited as {formatRole(invitation.role)} · Group ID: {invitation.group_id}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            <button
+                              onClick={() => handleAcceptInvitation(invitation.id)}
+                              className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b]"
+                            >
+                              Accept
+                            </button>
+                            <button
+                              onClick={() => handleRejectInvitation(invitation.id)}
+                              className="px-3 py-1.5 border border-[#d7dfd6] text-[#2e4037] rounded-lg text-sm font-medium hover:bg-[#f5f6f2]"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
-              <p className="text-lg font-medium text-[#7d8d82] mb-2">Select a Group</p>
-              <p className="text-sm text-[#829087] max-w-xs text-center">
-                Choose a group from the sidebar or create a new one to get started
-              </p>
             </div>
           )}
         </div>
@@ -835,7 +1008,7 @@ function GroupOverview({
             </button>
           ) : (
             <DisabledButton
-              title="Only owners and admins can create local invitations"
+              title="Only owners and admins can create invitations"
               className="px-4 py-2 border border-[#d7dfd6] text-[#2e4037] rounded-lg text-sm font-medium flex items-center gap-2"
             >
               <UserPlus className="w-4 h-4" />
@@ -905,6 +1078,10 @@ function GroupFiles({
   onCreateFolder,
   onRenameFile,
   onDeleteFile,
+  onUpload,
+  uploads,
+  onCancelUpload,
+  isOffline,
 }: {
   groupId: string;
   files: FileEntry[];
@@ -914,8 +1091,13 @@ function GroupFiles({
   onCreateFolder: () => void;
   onRenameFile: (file: FileEntry) => void;
   onDeleteFile: (file: FileEntry) => void;
+  onUpload: (files: FileList | null) => void;
+  uploads: Array<{ id: string; name: string; progress: number; status: 'uploading' | 'done' | 'error' | 'cancelled' | 'duplicate'; error?: string; handle?: UploadHandle }>;
+  onCancelUpload: (id: string) => void;
+  isOffline: boolean;
 }) {
-  const canWrite = Boolean(currentUserRole);
+  const canWrite = Boolean(currentUserRole) && !isOffline;
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   if (isLoading) {
     return <div className="flex items-center justify-center h-full"><RefreshCw className="w-6 h-6 text-[#496957] animate-spin" /></div>;
@@ -924,24 +1106,39 @@ function GroupFiles({
   return (
     <div className="h-full flex flex-col">
       <div className="p-4 border-b border-[#d7dfd6] bg-white flex items-center justify-between">
-        <h3 className="text-lg font-semibold text-[#2e4037]">Shared Files</h3>
+        <div>
+          <h3 className="text-lg font-semibold text-[#2e4037]">Shared Files</h3>
+          <p className="text-[11px] text-[#829087]">Emulator-backed storage. 50 MiB per file, 1 GiB per group.</p>
+        </div>
         <div className="flex items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => { onUpload(e.target.files); e.target.value = ''; }}
+          />
           <button onClick={onRefresh} className="p-2 rounded-lg text-[#7d8d82] hover:text-[#496957] hover:bg-[#e8ebe5] transition-colors" aria-label="Refresh files">
-            <RefreshCw className="w-5 h-5" />
+            <RefreshCw className="w-4 h-4" />
           </button>
           {canWrite ? (
-            <Tooltip content="Create a folder in this group" position="top">
-              <button
-                onClick={onCreateFolder}
-                className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-1.5"
-              >
-                <FolderPlus className="w-4 h-4" />
-                <span>New Folder</span>
-              </button>
-            </Tooltip>
+            <>
+              <Tooltip content="Upload files (max 50 MiB each)" position="top">
+                <button onClick={() => fileInputRef.current?.click()} className="px-3 py-1.5 bg-white border border-[#d7dfd6] text-[#496957] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors flex items-center gap-1.5">
+                  <Upload className="w-4 h-4" />
+                  <span>Upload</span>
+                </button>
+              </Tooltip>
+              <Tooltip content="Create a new folder" position="top">
+                <button onClick={onCreateFolder} className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-1.5">
+                  <FolderPlus className="w-4 h-4" />
+                  <span>New Folder</span>
+                </button>
+              </Tooltip>
+            </>
           ) : (
             <DisabledButton
-              title="You do not have permission to add files"
+              title={isOffline ? 'Offline: group files are read-only' : 'You do not have permission to add files'}
               className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium flex items-center gap-1.5"
             >
               <FolderPlus className="w-4 h-4" />
@@ -950,12 +1147,32 @@ function GroupFiles({
           )}
         </div>
       </div>
+      {uploads.length > 0 && (
+        <div className="px-4 py-3 border-b border-[#d7dfd6] bg-[#f8faf7] space-y-2">
+          {uploads.slice(0, 5).map((u) => (
+            <div key={u.id} className="flex items-center gap-3 text-xs">
+              <span className="flex-1 truncate text-[#2e4037]">{u.name}</span>
+              {u.status === 'uploading' && (
+                <>
+                  <div className="w-32 h-1.5 bg-[#d7dfd6] rounded-full overflow-hidden"><div className="h-full bg-[#496957]" style={{ width: `${u.progress}%` }} /></div>
+                  <span className="text-[#829087] w-10">{u.progress}%</span>
+                  <button onClick={() => onCancelUpload(u.id)} className="text-[#b45454] hover:underline">Cancel</button>
+                </>
+              )}
+              {u.status === 'done' && <span className="text-[#496957]">Uploaded</span>}
+              {u.status === 'duplicate' && <span className="text-[#829087]">Duplicate (skipped)</span>}
+              {u.status === 'cancelled' && <span className="text-[#829087]">Cancelled</span>}
+              {u.status === 'error' && <span className="text-[#b45454] truncate max-w-[200px]" title={u.error}>{u.error || 'Failed'}</span>}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto p-4">
         {files.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center text-[#829087]">
             <FolderOpen className="w-12 h-12 text-[#d7dfd6] mb-4" />
             <p className="text-sm font-medium text-[#7d8d82]">No files in this group yet</p>
-            <p className="text-xs text-[#829087] mt-1">Create a folder or import files from the Files page to get started</p>
+            <p className="text-xs text-[#829087] mt-1">{canWrite ? 'Upload files or create a folder to get started' : 'Files shared with this group will appear here'}</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
@@ -1137,6 +1354,8 @@ function MemberCard({
 
 function GroupInvitations({
   invitations,
+  myInvitations,
+  joinRequests,
   currentUserId,
   currentUserRole,
   isLoading,
@@ -1144,8 +1363,11 @@ function GroupInvitations({
   onAcceptInvitation,
   onRejectInvitation,
   onRevokeInvitation,
+  onResolveJoinRequest,
 }: {
   invitations: GroupInvitation[];
+  myInvitations: GroupInvitation[];
+  joinRequests: JoinRequest[];
   currentUserId: string | null;
   currentUserRole: GroupRoleValue | undefined;
   isLoading: boolean;
@@ -1153,8 +1375,11 @@ function GroupInvitations({
   onAcceptInvitation: (id: string) => void;
   onRejectInvitation: (id: string) => void;
   onRevokeInvitation: (id: string) => void;
+  onResolveJoinRequest: (id: string, approve: boolean) => void;
 }) {
   const isAdmin = currentUserRole === 'owner' || currentUserRole === 'admin';
+  const pendingInbox = myInvitations.filter(i => i.invitee_id === currentUserId && i.status === 'pending');
+  const pendingJoinRequests = joinRequests.filter(r => r.status === 'pending');
 
   if (isLoading) {
     return <div className="flex items-center justify-center h-full"><RefreshCw className="w-6 h-6 text-[#496957] animate-spin" /></div>;
@@ -1164,8 +1389,8 @@ function GroupInvitations({
     <div className="h-full flex flex-col">
       <div className="p-4 border-b border-[#d7dfd6] bg-white flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold text-[#2e4037]">Local Invitations</h3>
-          <p className="text-[11px] text-[#829087]">Stored on this device only. No email or cloud notification is sent.</p>
+          <h3 className="text-lg font-semibold text-[#2e4037]">Invitations &amp; Requests</h3>
+          <p className="text-[11px] text-[#829087]">Emulator-backed global inbox. No email is sent.</p>
         </div>
         {isAdmin ? (
           <button onClick={onInviteMember} className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors flex items-center gap-1.5">
@@ -1174,7 +1399,7 @@ function GroupInvitations({
           </button>
         ) : (
           <DisabledButton
-            title="Only owners and admins can create local invitations"
+            title="Only owners and admins can invite directly; members can request to join"
             className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium flex items-center gap-1.5"
           >
             <UserPlus className="w-4 h-4" />
@@ -1182,68 +1407,111 @@ function GroupInvitations({
           </DisabledButton>
         )}
       </div>
-      <div className="flex-1 overflow-y-auto p-4">
-        {invitations.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full text-center text-[#829087]">
-            <Mail className="w-12 h-12 text-[#d7dfd6] mb-4" />
-            <p className="text-sm font-medium text-[#7d8d82]">No local invitations</p>
-            <p className="text-xs text-[#829087] mt-1">Invite an AuraOS user ID to this group</p>
+      <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        <section>
+          <div className="flex items-center gap-2 mb-3">
+            <Inbox className="w-4 h-4 text-[#496957]" />
+            <h4 className="text-sm font-semibold text-[#2e4037]">My Invitation Inbox</h4>
           </div>
-        ) : (
-          <div className="space-y-3">
-            {invitations.map(invitation => {
-              const isRecipient = invitation.invitee_id === currentUserId;
-              const canRevoke = isAdmin || invitation.inviter_id === currentUserId;
-              const subject = invitation.invitee_id || invitation.invitee_name || 'Unknown user';
-              return (
-                <div key={invitation.id} className="bg-white border border-[#d7dfd6] rounded-xl p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-full bg-[#e0dfa0]/20 flex items-center justify-center text-[#bdbd5f] font-medium text-lg">
-                        {subject.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-[#2e4037] truncate">{subject}</p>
-                        <p className="text-[11px] text-[#829087]">
-                          {isRecipient ? 'Invited you' : 'Sent by you'} · {formatRole(invitation.role)} · {new Date(invitation.created_at * 1000).toLocaleDateString()}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      {invitation.status === 'pending' && isRecipient && (
-                        <>
-                          <button onClick={() => onAcceptInvitation(invitation.id)} className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors">
-                            Accept
-                          </button>
-                          <button onClick={() => onRejectInvitation(invitation.id)} className="px-3 py-1.5 border border-[#d7dfd6] text-[#2e4037] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors">
-                            Reject
-                          </button>
-                        </>
-                      )}
-                      {invitation.status === 'pending' && canRevoke && (
-                        <button
-                          onClick={() => onRevokeInvitation(invitation.id)}
-                          className="p-2 rounded-lg text-[#b45454] hover:text-white hover:bg-[#b45454] transition-colors"
-                          aria-label="Revoke invitation"
-                          title="Revoke local invitation"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
-                      {invitation.status !== 'pending' && (
-                        <span className={`px-3 py-1.5 rounded-lg text-sm font-medium ${
-                          invitation.status === 'accepted' ? 'bg-[#496957]/10 text-[#496957]' : 'bg-[#b45454]/10 text-[#b45454]'
-                        }`}>
-                          {invitation.status.charAt(0).toUpperCase() + invitation.status.slice(1)}
-                        </span>
-                      )}
-                    </div>
+          {pendingInbox.length === 0 ? (
+            <p className="text-xs text-[#829087]">No pending invitations for your account.</p>
+          ) : (
+            <div className="space-y-2">
+              {pendingInbox.map(invitation => (
+                <div key={invitation.id} className="bg-white border border-[#d7dfd6] rounded-xl p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#2e4037] truncate">{invitation.group_name || invitation.group_id}</p>
+                    <p className="text-[11px] text-[#829087]">Invited as {formatRole(invitation.role)} · {new Date(invitation.created_at * 1000).toLocaleDateString()}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => onAcceptInvitation(invitation.id)} className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors">Accept</button>
+                    <button onClick={() => onRejectInvitation(invitation.id)} className="px-3 py-1.5 border border-[#d7dfd6] text-[#2e4037] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors">Reject</button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {isAdmin && (
+          <section>
+            <div className="flex items-center gap-2 mb-3">
+              <UserPlus className="w-4 h-4 text-[#496957]" />
+              <h4 className="text-sm font-semibold text-[#2e4037]">Join Requests</h4>
+            </div>
+            {pendingJoinRequests.length === 0 ? (
+              <p className="text-xs text-[#829087]">No pending join requests.</p>
+            ) : (
+              <div className="space-y-2">
+                {pendingJoinRequests.map(req => (
+                  <div key={req.id} className="bg-white border border-[#d7dfd6] rounded-xl p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#2e4037] truncate">{req.requester_name || req.requester_uid}</p>
+                      <p className="text-[11px] text-[#829087]">Requested {new Date(req.created_at * 1000).toLocaleDateString()}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => onResolveJoinRequest(req.id, true)} className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors">Approve</button>
+                      <button onClick={() => onResolveJoinRequest(req.id, false)} className="px-3 py-1.5 border border-[#d7dfd6] text-[#2e4037] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors">Deny</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         )}
+
+        <section>
+          <div className="flex items-center gap-2 mb-3">
+            <Mail className="w-4 h-4 text-[#496957]" />
+            <h4 className="text-sm font-semibold text-[#2e4037]">Group Invitations</h4>
+          </div>
+          {invitations.length === 0 ? (
+            <p className="text-xs text-[#829087]">No invitations for this group.</p>
+          ) : (
+            <div className="space-y-3">
+              {invitations.map(invitation => {
+                const isRecipient = invitation.invitee_id === currentUserId;
+                const canRevoke = isAdmin || invitation.inviter_id === currentUserId;
+                const subject = invitation.invitee_id || invitation.invitee_name || 'Unknown user';
+                return (
+                  <div key={invitation.id} className="bg-white border border-[#d7dfd6] rounded-xl p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-[#e0dfa0]/20 flex items-center justify-center text-[#bdbd5f] font-medium text-lg">
+                          {subject.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#2e4037] truncate">{subject}</p>
+                          <p className="text-[11px] text-[#829087]">
+                            {isRecipient ? 'Invited you' : 'Sent by you'} · {formatRole(invitation.role)} · {new Date(invitation.created_at * 1000).toLocaleDateString()}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        {invitation.status === 'pending' && isRecipient && (
+                          <>
+                            <button onClick={() => onAcceptInvitation(invitation.id)} className="px-3 py-1.5 bg-[#496957] text-white rounded-lg text-sm font-medium hover:bg-[#3d5a4b] transition-colors">Accept</button>
+                            <button onClick={() => onRejectInvitation(invitation.id)} className="px-3 py-1.5 border border-[#d7dfd6] text-[#2e4037] rounded-lg text-sm font-medium hover:bg-[#f5f6f2] transition-colors">Reject</button>
+                          </>
+                        )}
+                        {invitation.status === 'pending' && canRevoke && (
+                          <button onClick={() => onRevokeInvitation(invitation.id)} className="p-2 rounded-lg text-[#b45454] hover:text-white hover:bg-[#b45454] transition-colors" aria-label="Revoke invitation" title="Revoke invitation">
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                        {invitation.status !== 'pending' && (
+                          <span className={`px-3 py-1.5 rounded-lg text-sm font-medium ${invitation.status === 'accepted' ? 'bg-[#496957]/10 text-[#496957]' : 'bg-[#b45454]/10 text-[#b45454]'}`}>
+                            {invitation.status.charAt(0).toUpperCase() + invitation.status.slice(1)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );
@@ -1321,6 +1589,7 @@ function GroupSettingsPanel({
             <SettingRow label="Allow Admin Invites" value={settings?.allow_member_invites ? 'Enabled' : 'Disabled'} />
             <SettingRow label="Require Approval" value={settings?.require_approval ? 'Enabled' : 'Disabled'} />
             <SettingRow label="Default Role" value={formatRole(settings?.default_role || 'member')} />
+            <SettingRow label="Allow Member Requests" value={settings?.allow_member_requests ? 'Enabled' : 'Disabled'} />
           </div>
         </div>
       </div>
@@ -1356,6 +1625,13 @@ function GroupSettingsPanel({
             <select value={settingsForm.default_role} onChange={(e) => setSettingsForm(prev => ({ ...prev, default_role: e.target.value as GroupRoleValue }))} className="w-full px-3 py-2 border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957]">
               <option value="member">Member</option>
               <option value="admin">Admin</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-[#2e4037] mb-2">Allow Member Requests</label>
+            <select value={settingsForm.allow_member_requests ? 'true' : 'false'} onChange={(e) => setSettingsForm(prev => ({ ...prev, allow_member_requests: e.target.value === 'true' }))} className="w-full px-3 py-2 border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957]">
+              <option value="true">Enabled</option>
+              <option value="false">Disabled</option>
             </select>
           </div>
         </div>
@@ -1425,10 +1701,36 @@ function InviteMemberModal({ isOpen, onClose, form, setForm, onSubmit }: InviteM
       <div className="bg-white rounded-xl p-6 max-w-md w-full mx-4 shadow-xl animate-fade-in">
         <h3 id="invite-member-title" className="text-lg font-semibold text-[#2e4037] mb-2">Invite Member</h3>
         <p className="text-[11px] text-[#829087] mb-4">
-          Creates a local invitation on this device. No email is sent and nothing is uploaded.
+          Invites a member by their AuraOS ID. No email is sent; the invitation appears in their global invitation inbox.
         </p>
         <div className="space-y-4">
-          <input type="text" value={form.inviteeId} onChange={(e) => setForm(prev => ({ ...prev, inviteeId: e.target.value }))} placeholder="AuraOS user ID" className="w-full px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20" autoFocus />
+          <div>
+            <label className="block text-sm font-medium text-[#2e4037] mb-1">Member's AuraOS ID</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={form.inviteeId}
+                onChange={(e) => setForm(prev => ({ ...prev, inviteeId: e.target.value.trim() }))}
+                placeholder="Enter their AuraOS user ID"
+                className="flex-1 px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                autoFocus
+              />
+              <Tooltip content="The recipient can find their AuraOS ID in Settings > Account > My AuraOS ID" position="top">
+                <button
+                  type="button"
+                  className="p-2 rounded-lg text-[#7d8d82] hover:text-[#496957] hover:bg-[#e8ebe5] transition-colors"
+                  aria-label="Where to find AuraOS ID"
+                >
+                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M12 16v-4" />
+                    <path d="M12 8h.01" />
+                  </svg>
+                </button>
+              </Tooltip>
+            </div>
+            <p className="text-[11px] text-[#829087] mt-1">The recipient can find their ID in Settings &gt; Account &gt; My AuraOS ID</p>
+          </div>
           <select value={form.role} onChange={(e) => setForm(prev => ({ ...prev, role: e.target.value as GroupRoleValue }))} className="w-full px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20">
             <option value="member">Member</option>
             <option value="admin">Admin</option>
@@ -1436,7 +1738,7 @@ function InviteMemberModal({ isOpen, onClose, form, setForm, onSubmit }: InviteM
         </div>
         <div className="flex items-center justify-end gap-2 mt-6">
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-[#7d8d82] border border-[#d7dfd6] rounded-lg hover:bg-[#f5f6f2] transition-colors">Cancel</button>
-          <button onClick={onSubmit} className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors">Create local invitation</button>
+          <button onClick={onSubmit} className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors">Send invitation</button>
         </div>
       </div>
     </div>
@@ -1482,7 +1784,7 @@ function DeleteGroupModal({ isOpen, onClose, group, onSubmit }: DeleteGroupModal
       <div className="bg-white rounded-xl p-6 max-w-md w-full mx-4 shadow-xl animate-fade-in">
         <h3 id="delete-group-title" className="text-lg font-semibold text-[#2e4037] mb-2">Delete Group</h3>
         <p className="text-[#7d8d82] mb-4">
-          Are you sure you want to delete <strong>{group.name}</strong>? This permanently removes the group files, memberships, and local invitations on this device.
+          Are you sure you want to delete <strong>{group.name}</strong>? This permanently removes the group's cloud metadata, memberships, invitations, and stored files in the local emulator environment.
         </p>
         <div className="flex items-center justify-end gap-2">
           <button onClick={onClose} className="px-4 py-2 text-sm font-medium text-[#7d8d82] border border-[#d7dfd6] rounded-lg hover:bg-[#f5f6f2] transition-colors">Cancel</button>

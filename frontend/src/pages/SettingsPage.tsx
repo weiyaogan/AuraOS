@@ -1,6 +1,7 @@
 import { PageTransition } from '../components/PageTransition';
-import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCcw, RotateCcw, Trash2, User, LogOut } from 'lucide-react';
+import { Settings as SettingsIcon, Palette, Bell, Shield, HardDrive, Cpu, Save, RefreshCcw, RotateCcw, Trash2, User, LogOut, Copy, Check, Brain, WifiOff, AlertTriangle, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Tooltip } from '../components/Tooltip';
 import { FocusTrap } from '../components/FocusTrap';
 import { UserAvatar } from '../components/UserAvatar';
@@ -172,6 +173,7 @@ export function SettingsPage() {
     { id: 'appearance', label: 'Appearance', icon: Palette, component: <AppearanceSettings settings={settings} onChange={handleChange} /> },
     { id: 'notifications', label: 'Notifications', icon: Bell, component: <NotificationSettings settings={settings} onChange={handleChange} /> },
     { id: 'privacy', label: 'Privacy & Security', icon: Shield, component: <PrivacySettings settings={settings} onChange={handleChange} /> },
+    { id: 'ai', label: 'AI & Models', icon: Brain, component: <AIModelsSettings /> },
     { id: 'storage', label: 'Storage', icon: HardDrive, component: <StorageSettings settings={settings} onChange={handleChange} /> },
     { id: 'advanced', label: 'Advanced', icon: Cpu, component: <AdvancedSettings settings={settings} onChange={handleChange} /> },
   ];
@@ -435,16 +437,25 @@ function AccountSettings({ user, logout, updateProfile }: { user: any; logout: (
   const isGuest = user?.isAnonymous ?? false;
   const [displayName, setDisplayName] = useState(user?.displayName || (isGuest ? 'Guest' : ''));
   const [email] = useState(user?.email || '');
-  const [password, setPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [_showPassword, _setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [_error, _setError] = useState<string | null>(null);
   const [_success, _setSuccess] = useState<string | null>(null);
+  const [copiedUid, setCopiedUid] = useState(false);
+
+  const handleCopyUid = async () => {
+    if (!user?.uid) return;
+    try {
+      await navigator.clipboard.writeText(user.uid);
+      setCopiedUid(true);
+      setTimeout(() => setCopiedUid(false), 2000);
+    } catch (err) {
+      console.error('Failed to copy UID:', err);
+    }
+  };
 
   const handleUpdateProfile = async () => {
-    if (displayName === user.displayName && !password) return;
+    if (displayName === user.displayName) return;
     
     _setError(null);
     _setSuccess(null);
@@ -466,30 +477,6 @@ function AccountSettings({ user, logout, updateProfile }: { user: any; logout: (
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const handleChangePassword = async () => {
-    if (!password || !newPassword || !confirmPassword) {
-      _setError('Please fill in all password fields');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      _setError('New passwords do not match');
-      return;
-    }
-    if (newPassword.length < 8) {
-      _setError('New password must be at least 8 characters');
-      return;
-    }
-
-    _setError(null);
-    _setSuccess(null);
-    setIsLoading(true);
-
-    // Note: Firebase requires re-authentication for password change
-    // This would need reauthenticateWithCredential in a real implementation
-    _setError('Password change requires re-authentication. Please log out and back in, or use the password reset flow.');
-    setIsLoading(false);
   };
 
   const handleLogout = async () => {
@@ -559,47 +546,59 @@ function AccountSettings({ user, logout, updateProfile }: { user: any; logout: (
         </SettingItem>
       </SettingGroup>
 
+      <SettingGroup title="My AuraOS ID" className="border-t border-[#d7dfd6] pt-4">
+        <SettingItem label="Your AuraOS ID" description="Share this ID with someone who wants to invite you to a Group Workspace">
+          <div className="flex items-center gap-3">
+            <input
+              type="text"
+              value={user?.uid || ''}
+              readOnly
+              className="flex-1 px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] font-mono bg-[#f5f6f2]"
+            />
+            <Tooltip content={copiedUid ? 'Copied!' : 'Copy ID'} position="top">
+              <button
+                onClick={handleCopyUid}
+                disabled={!user?.uid || isLoading}
+                className={`px-3 py-1.5 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors flex items-center gap-1.5 ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
+                aria-label={copiedUid ? 'Copied to clipboard' : 'Copy AuraOS ID to clipboard'}
+              >
+                {copiedUid ? (
+                  <>
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </Tooltip>
+          </div>
+          <p className="text-[11px] text-[#7d8d82] mt-1">
+            This is your unique AuraOS identifier. Share it with others so they can invite you to Group Workspaces.
+            {isGuest && ' Guest accounts cannot join cloud groups until linked to a permanent account.'}
+          </p>
+        </SettingItem>
+      </SettingGroup>
+
       {!isGuest && (
         <SettingGroup title="Password & Security">
-          <SettingItem label="Change Password" description="Update your account password">
-            <div className="space-y-3">
-              <div>
-                <label className="block text-sm font-medium text-[#2e4037] mb-1">Current Password</label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
-                  placeholder="Enter current password"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-[#2e4037] mb-1">New Password</label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
-                  placeholder="Enter new password (min 8 chars)"
-                  minLength={8}
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-[#2e4037] mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full max-w-md px-3 py-1.5 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
-                  placeholder="Confirm new password"
-                />
+          <SettingItem label="Password Change" description="Password changes require signing out and using the password reset flow.">
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#ef4444]" aria-hidden="true" />
+                <span className="text-sm text-[#2e4037]">
+                  Password changes are not yet supported in-app. Please sign out and use the password reset flow on the login screen.
+                </span>
               </div>
               <button
-                onClick={handleChangePassword}
+                onClick={handleLogout}
                 disabled={isLoading}
-                className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors"
               >
-                {isLoading ? 'Updating...' : 'Update Password'}
+                {isLoading ? 'Signing out...' : 'Sign Out'}
               </button>
             </div>
           </SettingItem>
@@ -906,6 +905,499 @@ function AdvancedSettings({ settings, onChange }: { settings: any; onChange: (ke
         </SettingItem>
         <SettingItem label="Reset to defaults" description="Restore all settings to factory values">
           <input type="button" className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors" value="Reset All" disabled title="Reset all settings to factory defaults" />
+        </SettingItem>
+      </SettingGroup>
+    </SettingsSection>
+  );
+}
+
+// ============================================================================
+// AI & Models Settings
+// ============================================================================
+
+interface ProviderStatus {
+  provider_id: string;
+  configured: boolean;
+  masked_key?: string;
+}
+
+interface ModelInfo {
+  id: string;
+  name: string;
+  isRecommended?: boolean;
+}
+
+function AIModelsSettings() {
+  const { user } = useAuth();
+  const userId = user?.uid ?? null;
+  
+  // OpenAI state
+  const [openAIKey, setOpenAIKey] = useState('');
+  const [openAIStatus, setOpenAIStatus] = useState<ProviderStatus | null>(null);
+  const [openAIModels, setOpenAIModels] = useState<ModelInfo[]>([]);
+  
+  // OpenRouter state
+  const [openRouterKey, setOpenRouterKey] = useState('');
+  const [openRouterStatus, setOpenRouterStatus] = useState<ProviderStatus | null>(null);
+  const [openRouterModels, setOpenRouterModels] = useState<ModelInfo[]>([]);
+  
+  // Selected provider/model state
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [selectedProviderId, setSelectedProviderId] = useState<string>('');
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const auraLMStatus = { available: false, message: 'Not integrated yet — local runtime is not available.' };
+
+  useEffect(() => {
+    if (!userId) return;
+    
+    const loadStatus = async () => {
+      try {
+        // Load OpenAI status
+        const openAIStatusRes = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openai' });
+        setOpenAIStatus(openAIStatusRes);
+        
+        if (openAIStatusRes.configured) {
+          const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { providerId: 'openai' });
+          setOpenAIModels(models.map(m => ({ id: m.id, name: m.name })));
+        }
+        
+        // Load OpenRouter status
+        const openRouterStatusRes = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openrouter' });
+        setOpenRouterStatus(openRouterStatusRes);
+        
+        if (openRouterStatusRes.configured) {
+          const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { providerId: 'openrouter' });
+          setOpenRouterModels(models.map(m => ({ id: m.id, name: m.name })));
+        }
+        
+        // Load selected provider/model from localStorage
+        const stored = localStorage.getItem('auraos-selected-provider');
+        if (stored) {
+          try {
+            const parsed = JSON.parse(stored);
+            if (parsed.providerId && parsed.modelId) {
+              setSelectedProviderId(parsed.providerId);
+              setSelectedModel(parsed.modelId);
+            }
+          } catch {}
+        }
+      } catch (error) {
+        console.error('[AuraOS] Failed to load AI status:', error);
+      }
+    };
+    
+    loadStatus();
+  }, [userId]);
+
+  const handleSaveOpenAIKey = async () => {
+    if (!openAIKey.trim()) return;
+    
+    setSaving(true);
+    setTestResult(null);
+    
+    try {
+      await invoke('ai_save_credential', { providerId: 'openai', apiKey: openAIKey.trim() });
+      setOpenAIKey('');
+      setTestResult({ success: true, message: 'OpenAI API key saved successfully.' });
+      
+      const status = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openai' });
+      setOpenAIStatus(status);
+      
+      if (status.configured) {
+        const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { providerId: 'openai' });
+        setOpenAIModels(models.map(m => ({ id: m.id, name: m.name })));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setTestResult({ success: false, message: `Failed to save: ${message}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveOpenRouterKey = async () => {
+    if (!openRouterKey.trim()) return;
+    
+    setSaving(true);
+    setTestResult(null);
+    
+    try {
+      await invoke('ai_save_credential', { providerId: 'openrouter', apiKey: openRouterKey.trim() });
+      setOpenRouterKey('');
+      setTestResult({ success: true, message: 'OpenRouter API key saved successfully.' });
+      
+      const status = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openrouter' });
+      setOpenRouterStatus(status);
+      
+      if (status.configured) {
+        const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { providerId: 'openrouter' });
+        setOpenRouterModels(models.map(m => ({ id: m.id, name: m.name })));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setTestResult({ success: false, message: `Failed to save: ${message}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveOpenAIKey = async () => {
+    setSaving(true);
+    setTestResult(null);
+    
+    try {
+      await invoke('ai_delete_credential', { providerId: 'openai' });
+      setOpenAIStatus({ provider_id: 'openai', configured: false });
+      setOpenAIModels([]);
+      if (selectedProviderId === 'openai') {
+        setSelectedModel('');
+        setSelectedProviderId('');
+        localStorage.removeItem('auraos-selected-provider');
+      }
+      setTestResult({ success: true, message: 'OpenAI API key removed.' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setTestResult({ success: false, message: `Failed to remove: ${message}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveOpenRouterKey = async () => {
+    setSaving(true);
+    setTestResult(null);
+    
+    try {
+      await invoke('ai_delete_credential', { providerId: 'openrouter' });
+      setOpenRouterStatus({ provider_id: 'openrouter', configured: false });
+      setOpenRouterModels([]);
+      if (selectedProviderId === 'openrouter') {
+        setSelectedModel('');
+        setSelectedProviderId('');
+        localStorage.removeItem('auraos-selected-provider');
+      }
+      setTestResult({ success: true, message: 'OpenRouter API key removed.' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setTestResult({ success: false, message: `Failed to remove: ${message}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestOpenAIConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    
+    try {
+      const result = await invoke<{ success: boolean; message: string; model_count?: number; error_code?: string }>('ai_test_openai_connection', { providerId: 'openai' });
+      setTestResult({ success: result.success, message: result.message });
+      
+      if (result.success) {
+        const status = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openai' });
+        setOpenAIStatus(status);
+        const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { providerId: 'openai' });
+        setOpenAIModels(models.map(m => ({ id: m.id, name: m.name })));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setTestResult({ success: false, message: `Connection test failed: ${message}` });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleTestOpenRouterConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    
+    try {
+      const result = await invoke<{ success: boolean; message: string; model_count?: number; error_code?: string }>('ai_openrouter_test_connection', { providerId: 'openrouter' });
+      setTestResult({ success: result.success, message: result.message });
+      
+      if (result.success) {
+        const status = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openrouter' });
+        setOpenRouterStatus(status);
+        const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { providerId: 'openrouter' });
+        setOpenRouterModels(models.map(m => ({ id: m.id, name: m.name })));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setTestResult({ success: false, message: `Connection test failed: ${message}` });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleModelSelect = (providerId: string, modelId: string) => {
+    setSelectedProviderId(providerId);
+    setSelectedModel(modelId);
+    if ((providerId === 'openai' && openAIStatus?.configured) || (providerId === 'openrouter' && openRouterStatus?.configured)) {
+      localStorage.setItem('auraos-selected-provider', JSON.stringify({ providerId, modelId }));
+    }
+  };
+
+  const getSelectedProviderDisplay = () => {
+    if (!selectedModel || !selectedProviderId) return null;
+    if (selectedProviderId === 'openai' && openAIStatus?.configured) {
+      const model = openAIModels.find(m => m.id === selectedModel);
+      return { name: `OpenAI: ${model?.name || selectedModel}`, provider: 'openai' };
+    }
+    if (selectedProviderId === 'openrouter' && openRouterStatus?.configured) {
+      const model = openRouterModels.find(m => m.id === selectedModel);
+      return { name: `OpenRouter: ${model?.name || selectedModel}`, provider: 'openrouter' };
+    }
+    return null;
+  };
+
+  return (
+    <SettingsSection>
+      <SettingGroup title="Preferred Model">
+        <SettingItem label="Active Provider" description="The AI provider currently selected for chat">
+          <div className="flex items-center gap-3">
+            {(() => {
+              const selected = getSelectedProviderDisplay();
+              if (selected) {
+                return (
+                  <>
+                    <div className="flex items-center gap-2 px-3 py-2 bg-[#496957]/10 border border-[#496957]/30 rounded-lg">
+                      <Sparkles className="w-4 h-4 text-[#496957]" />
+                      <span className="text-sm font-medium text-[#496957]">{selected.name}</span>
+                    </div>
+                    <span className="text-[11px] text-[#7d8d82]">Configured in {selected.provider === 'openai' ? 'OpenAI' : 'OpenRouter'} section below</span>
+                  </>
+                );
+              }
+              return <span className="text-[#7d8d82] italic">No AI provider selected. Configure OpenAI or OpenRouter below and choose a model.</span>;
+            })()}
+          </div>
+        </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="OpenRouter" className="border-t border-[#d7dfd6] pt-4">
+        <SettingItem label="API Key" description="Your OpenRouter API key (stored securely in Windows Credential Manager)">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={openRouterKey}
+                onChange={(e) => setOpenRouterKey(e.target.value)}
+                placeholder="sk-or-v1-..."
+                className="flex-1 px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                disabled={saving || testing}
+              />
+              <button
+                onClick={handleSaveOpenRouterKey}
+                disabled={saving || testing || !openRouterKey.trim()}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {saving ? 'Saving...' : 'Save'}
+              </button>
+              {openRouterStatus?.configured && (
+                <button
+                  onClick={handleRemoveOpenRouterKey}
+                  disabled={saving || testing}
+                  className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleTestOpenRouterConnection}
+                disabled={saving || testing || !openRouterStatus?.configured}
+                className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                {testing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Testing...
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="w-4 h-4" />
+                    Test Connection
+                  </>
+                )}
+              </button>
+              
+              {openRouterStatus?.configured && openRouterModels.length > 0 && (
+                <div className="flex-1">
+                  <label className="block text-[11px] font-medium text-[#7d8d82] mb-1">Default Model</label>
+                  <select
+                    value={selectedProviderId === 'openrouter' ? selectedModel : ''}
+                    onChange={(e) => handleModelSelect('openrouter', e.target.value)}
+                    disabled={!openRouterStatus.configured}
+                    className="w-full px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                  >
+                    <option value="">Select a model...</option>
+                    {openRouterModels.map(model => (
+                      <option key={model.id} value={model.id}>
+                        {model.name} {model.isRecommended && '(Recommended)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            
+            {testResult && (
+              <div className={`flex items-center gap-2 p-3 rounded-lg ${testResult.success ? 'bg-[#10b981]/10 text-[#10b981]' : 'bg-[#ef4444]/10 text-[#ef4444]'} border ${testResult.success ? 'border-[#10b981]/30' : 'border-[#ef4444]/30'}`}>
+                {testResult.success ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+                <span className="text-sm">{testResult.message}</span>
+              </div>
+            )}
+            
+            {openRouterStatus?.configured && (
+              <p className="text-[11px] text-[#10b981] flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                API key configured and stored securely in Windows Credential Manager
+              </p>
+            )}
+            
+            {!openRouterStatus?.configured && (
+              <p className="text-[11px] text-[#7d8d82]">
+                Get your API key from <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-[#496957] underline hover:text-[#3d5a4b]">OpenRouter Keys</a>. 
+                Keys are never stored in plaintext or sent to AuraOS servers.
+              </p>
+            )}
+          </div>
+        </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="OpenAI" className="border-t border-[#d7dfd6] pt-4">
+        <SettingItem label="API Key" description="Your OpenAI API key (stored securely in Windows Credential Manager)">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={openAIKey}
+                onChange={(e) => setOpenAIKey(e.target.value)}
+                placeholder="sk-..."
+                className="flex-1 px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                disabled={saving || testing}
+              />
+              <button
+                onClick={handleSaveOpenAIKey}
+                disabled={saving || testing || !openAIKey.trim()}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#496957] rounded-lg hover:bg-[#3d5a4b] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {saving ? 'Saving...' : 'Save'}
+              </button>
+              {openAIStatus?.configured && (
+                <button
+                  onClick={handleRemoveOpenAIKey}
+                  disabled={saving || testing}
+                  className="px-4 py-2 text-sm font-medium text-[#ef4444] bg-white border border-[#ef4444]/30 rounded-lg hover:bg-[#ef4444]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleTestOpenAIConnection}
+                disabled={saving || testing || !openAIStatus?.configured}
+                className="px-4 py-2 text-sm font-medium text-[#496957] bg-white border border-[#d7dfd6] rounded-lg hover:bg-[#496957]/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+              >
+                {testing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Testing...
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="w-4 h-4" />
+                    Test Connection
+                  </>
+                )}
+              </button>
+              
+              {openAIStatus?.configured && openAIModels.length > 0 && (
+                <div className="flex-1">
+                  <label className="block text-[11px] font-medium text-[#7d8d82] mb-1">Default Model</label>
+                  <select
+                    value={selectedProviderId === 'openai' ? selectedModel : ''}
+                    onChange={(e) => handleModelSelect('openai', e.target.value)}
+                    disabled={!openAIStatus.configured}
+                    className="w-full px-3 py-2 bg-white border border-[#d7dfd6] rounded-lg text-sm text-[#2e4037] focus:outline-none focus:border-[#496957] focus:ring-1 focus:ring-[#496957]/20"
+                  >
+                    <option value="">Select a model...</option>
+                    {openAIModels.map(model => (
+                      <option key={model.id} value={model.id}>
+                        {model.name} {model.isRecommended && '(Recommended)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            
+            {openAIStatus?.configured && (
+              <p className="text-[11px] text-[#10b981] flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                API key configured and stored securely in Windows Credential Manager
+              </p>
+            )}
+            
+            {!openAIStatus?.configured && (
+              <p className="text-[11px] text-[#7d8d82]">
+                Get your API key from <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer" className="text-[#496957] underline hover:text-[#3d5a4b]">OpenAI Platform</a>. 
+                Keys are never stored in plaintext or sent to AuraOS servers.
+              </p>
+            )}
+          </div>
+        </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="AuraLM Local" className="border-t border-[#d7dfd6] pt-4">
+        <SettingItem label="Local Inference" description="Run AI models entirely on your computer">
+          <div className="flex items-center gap-3 p-3 bg-[#f5f6f2] rounded-lg border border-[#d7dfd6]">
+            <div className="w-10 h-10 rounded-lg bg-[#496957]/10 flex items-center justify-center flex-shrink-0">
+              <Brain className="w-5 h-5 text-[#496957]" />
+            </div>
+            <div className="flex-1">
+              <p className="text-sm font-medium text-[#2e4037]">AuraLM Local</p>
+              <p className="text-[11px] text-[#7d8d82] mt-0.5">{auraLMStatus.message}</p>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2 py-1 bg-[#ef4444]/10 text-[#ef4444] rounded-full text-[10px] font-medium">
+              <AlertTriangle className="w-3 h-3" />
+              Not Available
+            </span>
+          </div>
+        </SettingItem>
+        
+        <SettingItem label="About AuraLM" description="Planned local AI runtime">
+          <div className="space-y-2 text-[12px] text-[#7d8d82]">
+            <p>• Runs entirely offline on your hardware</p>
+            <p>• No data leaves your computer</p>
+            <p>• Supports quantized GGUF models</p>
+            <p>• Integration planned for Phase 2</p>
+          </div>
+        </SettingItem>
+      </SettingGroup>
+
+      <SettingGroup title="Privacy & Data" className="border-t border-[#d7dfd6] pt-4">
+        <SettingItem label="OpenAI (Cloud)" description="Data sent to OpenAI when using cloud models">
+          <div className="space-y-1 text-[12px] text-[#7d8d82]">
+            <p>• Requests are sent directly to OpenAI API</p>
+            <p>• Billed to your OpenAI account per token usage</p>
+            <p>• Subject to OpenAI's privacy policy</p>
+            <p>• No conversation data stored by AuraOS</p>
+          </div>
+        </SettingItem>
+        <SettingItem label="AuraLM Local (Planned)" description="Data stays on your computer">
+          <div className="space-y-1 text-[12px] text-[#7d8d82]">
+            <p>• All inference runs locally</p>
+            <p>• No network requests for model execution</p>
+            <p>• Full data sovereignty</p>
+            <p>• No ongoing costs</p>
+          </div>
         </SettingItem>
       </SettingGroup>
     </SettingsSection>

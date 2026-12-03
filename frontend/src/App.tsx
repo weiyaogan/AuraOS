@@ -18,6 +18,25 @@ import { CommandPalette } from './components/CommandPalette';
 import { isWelcomeCompleted, markWelcomeCompleted } from './services/welcome';
 import { useState, useEffect, useCallback } from 'react';
 
+declare global {
+  interface Window {
+    __AURAOS_REACT_MOUNTED__?: boolean;
+    __AURAOS_REACT_MOUNT_TIME__?: number;
+    __AURAOS_BOOT__?: {
+      html_injected?: boolean;
+      js_injected?: boolean;
+      root_exists?: boolean;
+      root_innerHTML_len?: number;
+      root_sample?: string;
+      react_mounted?: boolean;
+      react_mount_time?: number | null;
+      errors?: string[];
+      unhandled_rejections?: string[];
+      root_check_error?: string;
+    };
+  }
+}
+
 function AppContent() {
   const { currentPage } = useNavigation();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -204,6 +223,14 @@ function AppContent() {
 }
 
 export default function App() {
+  // Genuine React mount marker - set when React commits its first render.
+  // This is the definitive signal that React has mounted into #root.
+  useEffect(() => {
+    window.__AURAOS_REACT_MOUNTED__ = true;
+    window.__AURAOS_REACT_MOUNT_TIME__ = Date.now();
+    console.log('[App] React mounted at', window.__AURAOS_REACT_MOUNT_TIME__);
+  }, []);
+
   return (
     <ErrorBoundary
       onError={(error, errorInfo) => {

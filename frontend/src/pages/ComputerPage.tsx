@@ -14,11 +14,13 @@ import {
   Star,
   Clock,
   Search,
+  Eye,
 } from 'lucide-react';
 import { useEffect, useRef, useState, useCallback, useMemo, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Tooltip } from '../components/Tooltip';
 import { TerminalView } from '../components/TerminalView';
+import { InspectWindowTab, type ToolResult } from '../components/InspectWindowTab';
 import { useAuth } from '../context/AuthContext';
 import { useNavigation } from '../context/NavigationContext';
 import {
@@ -45,6 +47,9 @@ interface AppSummary {
   publisher?: string | null;
   category?: string | null;
 }
+
+/** Mirrors the Rust window info from desktop.list_windows. */
+import type { InspectableWindow, InspectionResult } from '../components/InspectWindowTab';
 
 type LaunchState = { status: 'idle' | 'loading' | 'success' | 'error'; message: string };
 
@@ -274,7 +279,7 @@ export function ComputerPage() {
   const { navigate, currentPage } = useNavigation();
   const userId = user?.uid ?? null;
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'apps' | 'terminal' | 'resources' | 'inspect'>('overview');
   const [applications, setApplications] = useState<AppSummary[]>([]);
   const [isLoadingApps, setIsLoadingApps] = useState(false);
   const [appsError, setAppsError] = useState<string | null>(null);
@@ -283,6 +288,15 @@ export function ComputerPage() {
   const [appLaunchStates, setAppLaunchStates] = useState<Record<string, LaunchState>>({});
   const [favoritesRevision, setFavoritesRevision] = useState(0);
   const [recentRevision, setRecentRevision] = useState(0);
+
+  // Inspect Window state
+  const [inspectableWindows, setInspectableWindows] = useState<InspectableWindow[]>([]);
+  const [isLoadingWindows, setIsLoadingWindows] = useState(false);
+  const [windowsError, setWindowsError] = useState<string | null>(null);
+  const [selectedWindow, setSelectedWindow] = useState<InspectableWindow | null>(null);
+  const [inspectionResult, setInspectionResult] = useState<InspectionResult | null>(null);
+  const [isInspecting, setIsInspecting] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
 
   const hasLoadedRef = useRef(false);
 
@@ -388,6 +402,93 @@ export function ComputerPage() {
     setFavoritesRevision(prev => prev + 1);
   }, [userId]);
 
+  // Load inspectable windows
+  const loadInspectableWindows = useCallback(async () => {
+    setIsLoadingWindows(true);
+    setWindowsError(null);
+    try {
+      const toolResult = await invoke<ToolResult<{ windows: InspectableWindow[]; count: number }>>('computer_control_execute_tool', {
+        toolId: 'desktop.list_windows',
+        arguments: {},
+        userId,
+        sessionId: 'computer-page-inspect',
+      });
+      if (!toolResult.success) {
+        const errMsg = toolResult.error || 'Unknown error';
+        const traceId = `WIN-ENUM-${Date.now()}`;
+        const isDev = (import.meta as any).env?.MODE === 'development';
+        if (isDev) {
+          console.error(`[ComputerPage] Window enumeration failed: ${errMsg}`, { traceId, toolResult });
+          throw new Error(`[${traceId}] Window enumeration failed: ${errMsg}`);
+        } else {
+          throw new Error(`Window enumeration failed (${traceId}): ${errMsg}`);
+        }
+      }
+      const result = toolResult.data;
+      if (!result) {
+        throw new Error('No data returned from window enumeration');
+      }
+      // Filter out AuraOS itself
+      const filtered = result.windows.filter(w => !w.title.toLowerCase().includes('auraos'));
+      setInspectableWindows(filtered);
+    } catch (error) {
+      console.error('[ComputerPage] Failed to load inspectable windows:', error, {
+        errorType: typeof error,
+        isError: error instanceof Error,
+        errorKeys: error && typeof error === 'object' ? Object.keys(error) : [],
+        errorMessage: error instanceof Error ? error.message : String(error),
+        errorStack: error instanceof Error ? error.stack : undefined,
+      });
+      setWindowsError(error instanceof Error ? error.message : (typeof error === 'object' && error !== null && 'message' in error ? String((error as any).message) : 'Failed to load window list. Please try again.'));
+    } finally {
+      setIsLoadingWindows(false);
+    }
+  }, [userId]);
+
+  // Inspect selected window
+  const inspectWindow = useCallback(async (window: InspectableWindow) => {
+    setIsInspecting(true);
+    setInspectError(null);
+    setInspectionResult(null);
+    setSelectedWindow(window);
+    try {
+      const toolResult = await invoke<ToolResult<InspectionResult>>('computer_control_execute_tool', {
+        toolId: 'desktop.inspect_window',
+        arguments: {
+          hwnd: window.handle,
+          process_id: window.process_id,
+          process_creation_time: window.process_creation_time,
+          executable_path: window.executable_path,
+          max_depth: 8,
+          max_elements: 200,
+        },
+        userId,
+        sessionId: 'computer-page-inspect',
+      });
+      if (!toolResult.success) {
+        const errMsg = toolResult.error || 'Unknown error';
+        const traceId = `WIN-INSPECT-${Date.now()}`;
+        const isDev = (import.meta as any).env?.MODE === 'development';
+        if (isDev) {
+          console.error(`[ComputerPage] Window inspection failed: ${errMsg}`, { traceId, toolResult });
+          throw new Error(`[${traceId}] Window inspection failed: ${errMsg}`);
+        } else {
+          throw new Error(`Window inspection failed (${traceId}): ${errMsg}`);
+        }
+      }
+      const result = toolResult.data;
+      if (!result) {
+        throw new Error('No data returned from window inspection');
+      }
+      setInspectionResult(result);
+    } catch (error) {
+      console.error('[ComputerPage] Failed to inspect window:', error);
+      setInspectError(error instanceof Error ? error.message : 'Failed to inspect window. The window may have closed or access was denied.');
+    } finally {
+      setIsInspecting(false);
+    }
+  }, [userId]);
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#f2f4ef]">
       {/* Page Header */}
@@ -444,6 +545,7 @@ export function ComputerPage() {
           { id: 'apps' as const, label: 'Applications', icon: Square },
           { id: 'terminal' as const, label: 'Terminal', icon: Cpu },
           { id: 'resources' as const, label: 'Resources', icon: Activity },
+          { id: 'inspect' as const, label: 'Inspect', icon: Eye },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -508,6 +610,20 @@ export function ComputerPage() {
                 memoryHistory={memoryHistory}
                 networkHistory={networkHistory}
                 diskHistory={diskHistory}
+              />
+            )}
+            {activeTab === 'inspect' && (
+              <InspectWindowTab
+                inspectableWindows={inspectableWindows}
+                isLoadingWindows={isLoadingWindows}
+                windowsError={windowsError}
+                selectedWindow={selectedWindow}
+                setSelectedWindow={setSelectedWindow}
+                onLoadWindows={loadInspectableWindows}
+                onInspect={inspectWindow}
+                isInspecting={isInspecting}
+                inspectError={inspectError}
+                inspectionResult={inspectionResult}
               />
             )}
           </div>

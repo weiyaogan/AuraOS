@@ -1,6 +1,24 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Group collaboration reads use the authenticated UID from the verified
+    // token. Anonymous accounts are guests and never count as group members.
+    function isGuest() {
+      return request.auth != null
+        && 'firebase' in request.auth.token
+        && 'sign_in_provider' in request.auth.token.firebase
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function signedInUser() {
+      return request.auth != null && request.auth.uid != null && !isGuest();
+    }
+
+    function groupMemberData(groupId) {
+      return signedInUser()
+        && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
     // Users can only access their own profile document
     match /users/{uid} {
       // Authenticated users can read their own profile
@@ -23,6 +41,47 @@ service cloud.firestore {
       
       // Deny delete - profiles should not be deleted via client
       allow delete: if false;
+    }
+
+    // Groups and every group subcollection are readable only by members.
+    // All mutations go through the Admin SDK in callable Functions.
+    match /groups/{groupId} {
+      allow read: if signedInUser() && request.auth.uid in resource.data.memberUids;
+      allow write: if false;
+
+      match /members/{uid} {
+        allow read: if groupMemberData(groupId);
+        allow write: if false;
+      }
+
+      match /files/{fileId} {
+        allow read: if groupMemberData(groupId);
+        allow write: if false;
+      }
+
+      match /activity/{activityId} {
+        allow read: if groupMemberData(groupId);
+        allow write: if false;
+      }
+    }
+
+    match /invitations/{invitationId} {
+      allow read: if signedInUser()
+        && (request.auth.uid == resource.data.inviteeUid
+          || request.auth.uid == resource.data.inviterUid);
+      allow write: if false;
+    }
+
+    match /joinRequests/{requestId} {
+      allow read: if signedInUser()
+        && (request.auth.uid == resource.data.requesterUid
+          || groupMemberData(resource.data.groupId));
+      allow write: if false;
+    }
+
+    match /uploadReservations/{reservationId} {
+      allow read: if signedInUser() && request.auth.uid == resource.data.uid;
+      allow write: if false;
     }
     
     // Deny all access to any other collections/paths by default

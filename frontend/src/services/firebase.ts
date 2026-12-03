@@ -1,24 +1,24 @@
-import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
-  Auth,
+  type Auth,
   setPersistence,
   browserLocalPersistence,
   connectAuthEmulator,
 } from 'firebase/auth';
 import {
   getFirestore,
-  Firestore,
+  type Firestore,
   connectFirestoreEmulator,
 } from 'firebase/firestore';
 import {
   getStorage,
-  FirebaseStorage,
+  type FirebaseStorage,
   connectStorageEmulator,
 } from 'firebase/storage';
 import {
   getFunctions,
-  Functions,
+  type Functions,
   connectFunctionsEmulator,
 } from 'firebase/functions';
 
@@ -47,13 +47,16 @@ declare global {
   }
 }
 
+const viteEnv: Partial<ImportMetaEnv> =
+  typeof import.meta !== 'undefined' && (import.meta as any).env ? ((import.meta as any).env as Partial<ImportMetaEnv>) : {};
+
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY,
+  authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: viteEnv.VITE_FIREBASE_APP_ID,
   // measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID, // Optional - see notes
 };
 
@@ -75,7 +78,7 @@ export function isFirebaseConfigured(): boolean {
  * initialization will throw rather than silently falling back to live Firebase.
  */
 export function isEmulatorMode(): boolean {
-  return import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true';
+  return viteEnv.VITE_USE_FIREBASE_EMULATOR === 'true';
 }
 
 /**
@@ -134,10 +137,6 @@ export async function initializeFirebase(): Promise<void> {
       // Initialize Auth with appropriate persistence for Tauri desktop
       firebaseAuth = getAuth(firebaseApp);
 
-      // Use localStorage-like persistence for Tauri (works in WebView2)
-      // browserLocalPersistence uses IndexedDB which works in WebView2
-      await setPersistence(firebaseAuth, browserLocalPersistence);
-
       // Initialize Firestore
       firebaseDb = getFirestore(firebaseApp);
 
@@ -147,10 +146,16 @@ export async function initializeFirebase(): Promise<void> {
       // Initialize Functions
       firebaseFunctions = getFunctions(firebaseApp);
 
-      // Connect to emulators if emulator mode is explicitly enabled
+      // Connect to emulators before setPersistence starts Auth rehydration.
+      // Otherwise a persisted user triggers a production lookup and Auth can no
+      // longer be pointed at the local emulator.
       if (requestedMode === 'emulator') {
         await connectEmulators();
       }
+
+      // Use localStorage-like persistence for Tauri (works in WebView2)
+      // browserLocalPersistence uses IndexedDB which works in WebView2
+      await setPersistence(firebaseAuth, browserLocalPersistence);
 
       activeMode = requestedMode;
       console.log(`[Firebase] Initialized successfully in ${requestedMode} mode`);
@@ -180,10 +185,10 @@ async function connectEmulators(): Promise<void> {
     throw new Error('Firebase services not initialized before emulator connection');
   }
 
-  const authEmulatorHost = import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_HOST || 'localhost:9099';
-  const firestoreEmulatorHost = import.meta.env.VITE_FIREBASE_FIRESTORE_EMULATOR_HOST || 'localhost:8180';
-  const storageEmulatorHost = import.meta.env.VITE_FIREBASE_STORAGE_EMULATOR_HOST || 'localhost:9199';
-  const functionsEmulatorHost = import.meta.env.VITE_FIREBASE_FUNCTIONS_EMULATOR_HOST || 'localhost:5001';
+  const authEmulatorHost = viteEnv.VITE_FIREBASE_AUTH_EMULATOR_HOST || 'localhost:9099';
+  const firestoreEmulatorHost = viteEnv.VITE_FIREBASE_FIRESTORE_EMULATOR_HOST || 'localhost:8180';
+  const storageEmulatorHost = viteEnv.VITE_FIREBASE_STORAGE_EMULATOR_HOST || 'localhost:9199';
+  const functionsEmulatorHost = viteEnv.VITE_FIREBASE_FUNCTIONS_EMULATOR_HOST || 'localhost:5001';
 
   try {
     // Connect Auth Emulator

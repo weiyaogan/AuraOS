@@ -814,7 +814,7 @@ pub fn validate_filename(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), String> {
+pub fn validate_path_for_exists(requested: &str) -> Result<(PathBuf, PathBuf), String> {
     let home = get_home_root()?;
     let home_canonical = fs::canonicalize(&home)
         .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
@@ -1677,6 +1677,127 @@ pub fn resolve_path_within_base(
     validate_blocked_dirs(&original, &canonical, &base_canonical)?;
 
     Ok((original, canonical))
+}
+
+// ============================================================================
+// Internal helper functions for other modules
+// ============================================================================
+
+/// Internal helper to read a directory without Tauri command overhead.
+/// Returns a list of file entries with metadata.
+pub fn read_directory_internal(path: &str, limit: usize) -> Result<Vec<FileEntry>, String> {
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let requested = path.trim();
+    let (_, canonical) = if requested.is_empty() || requested == "." {
+        (PathBuf::new(), home_canonical.clone())
+    } else {
+        validate_and_resolve_path(path)?
+    };
+
+    validate_blocked_dirs(&PathBuf::from(path), &canonical, &home_canonical)?;
+
+    if !canonical.is_dir() {
+        return Err("Path is not a directory".to_string());
+    }
+
+    let limit = limit.min(MAX_DIR_ENTRIES);
+
+    let entries = fs::read_dir(&canonical).map_err(|e| format!("Failed to read directory: {}", e))?;
+
+    let mut results = Vec::new();
+    let mut count = 0;
+
+    for entry in entries {
+        if count >= limit {
+            break;
+        }
+
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                continue;
+            }
+        };
+
+        let name = entry.file_name().to_string_lossy().to_string();
+
+        if name == "." || name == ".." {
+            continue;
+        }
+
+        let entry_path = entry.path();
+
+        match get_file_entry(&entry_path, &name) {
+            Ok(file_entry) => {
+                results.push(file_entry);
+            }
+            Err(_) => {
+                continue;
+            }
+        }
+    }
+
+    Ok(results)
+}
+
+/// Internal helper to check if a path exists.
+pub async fn path_exists_internal(path: &str) -> bool {
+    if let Ok((_, canonical)) = validate_and_resolve_path(path) {
+        canonical.exists()
+    } else {
+        false
+    }
+}
+
+/// Internal helper to get file metadata.
+pub fn get_file_metadata_internal(path: &str) -> Result<FileMetadata, String> {
+    let (_, canonical) = validate_and_resolve_path(path)?;
+    get_file_metadata(&canonical)
+}
+
+/// Internal helper to write a file.
+pub fn write_file_internal(path: &str, content: &str) -> Result<(), String> {
+    let home = get_home_root()?;
+    let home_canonical = fs::canonicalize(&home)
+        .map_err(|e| format!("Failed to canonicalize home directory: {}", e))?;
+
+    let requested = path.trim();
+    let (_, canonical) = if requested.is_empty() || requested == "." {
+        return Err("Invalid path: empty".to_string());
+    } else {
+        resolve_path_within_base(&home, &path)?
+    };
+
+    if !canonical.starts_with(&home_canonical) {
+        return Err("Access denied: path resolves outside home directory".to_string());
+    }
+
+    validate_blocked_dirs(&PathBuf::from(path), &canonical, &home_canonical)?;
+
+    if let Some(parent) = canonical.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create parent directory: {}", e))?;
+    }
+
+    fs::write(&canonical, content).map_err(|e| format!("Failed to write file: {}", e))
+}
+
+/// Internal helper to delete a file or directory.
+pub fn delete_file_internal(path: &str, recursive: bool) -> Result<(), String> {
+    let (_, canonical) = validate_and_resolve_path(path)?;
+
+    if canonical.is_dir() {
+        if recursive {
+            fs::remove_dir_all(&canonical).map_err(|e| format!("Failed to delete directory: {}", e))
+        } else {
+            fs::remove_dir(&canonical).map_err(|e| format!("Failed to delete empty directory: {}", e))
+        }
+    } else {
+        fs::remove_file(&canonical).map_err(|e| format!("Failed to delete file: {}", e))
+    }
 }
 
 #[cfg(test)]

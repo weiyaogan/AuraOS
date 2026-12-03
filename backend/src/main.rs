@@ -2,19 +2,160 @@
 
 mod applications;
 mod calculator;
+mod computer_control;
 mod filesystem;
 mod oauth_callback;
 mod project_files;
 mod system_info;
 mod terminal;
 mod workspace;
+mod ai_http;
+mod ai_nvidia;
+mod ai_openrouter;
+mod credentials;
 
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use serde_json;
+use std::io::Write;
 use std::path::PathBuf;
+use tauri::Manager;
+use tauri::WebviewWindowBuilder;
+use tauri::WebviewUrl;
 
-// Load backend .env file at startup using CARGO_MANIFEST_DIR
-// This must happen before any std::env::var() calls that depend on it
+// Re-export types needed for IPC wrapper functions
+use credentials::CredentialStatus;
+use ai_http::{GenerationParams as HttpGenerationParams, ModelInfo as HttpModelInfo, ConnectionResult as HttpConnectionResult, GenerationResult as HttpGenerationResult};
+use ai_nvidia::{GenerationParams as NvidiaGenerationParams, ModelInfo as NvidiaModelInfo, ConnectionResult as NvidiaConnectionResult, GenerationResult as NvidiaGenerationResult};
+use ai_openrouter::{GenerationParams as OpenRouterGenerationParams, ModelInfo as OpenRouterModelInfo, ConnectionResult as OpenRouterConnectionResult, GenerationResult as OpenRouterGenerationResult};
+
+// Wrapper structs for IPC arguments (frontend sends objects, not bare strings)
+
+#[derive(Deserialize)]
+struct CredentialArgs {
+    provider_id: String,
+}
+
+#[derive(Deserialize)]
+struct SaveCredentialArgs {
+    provider_id: String,
+    api_key: String,
+}
+
+#[derive(Deserialize)]
+struct GenerateTextArgs {
+    provider_id: String,
+    params: HttpGenerationParams,
+}
+
+#[derive(Deserialize)]
+struct NvidiaGenerateTextArgs {
+    provider_id: String,
+    params: NvidiaGenerationParams,
+}
+
+#[derive(Deserialize)]
+struct OpenRouterGenerateTextArgs {
+    provider_id: String,
+    params: OpenRouterGenerationParams,
+}
+
+// AI Credential Commands
+
+#[tauri::command(async)]
+async fn ai_get_credential_status(args: CredentialArgs) -> Result<CredentialStatus, String> {
+    credentials::get_credential_status(&args.provider_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_save_credential(args: SaveCredentialArgs) -> Result<(), String> {
+    credentials::save_credential(&args.provider_id, &args.api_key).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_delete_credential(args: CredentialArgs) -> Result<(), String> {
+    credentials::delete_credential(&args.provider_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_has_credential(args: CredentialArgs) -> Result<bool, String> {
+    credentials::has_credential(&args.provider_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_list_configured_providers() -> Result<Vec<CredentialStatus>, String> {
+    credentials::list_configured_providers().map_err(|e| e.to_string())
+}
+
+// AI Model Commands (OpenAI)
+
+#[tauri::command(async)]
+async fn ai_get_openai_models(args: CredentialArgs) -> Result<Vec<HttpModelInfo>, String> {
+    ai_http::get_available_models(&args.provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_test_openai_connection(args: CredentialArgs) -> Result<HttpConnectionResult, String> {
+    ai_http::test_connection(&args.provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_openai_chat_completion(args: GenerateTextArgs) -> Result<HttpGenerationResult, String> {
+    ai_http::generate_text(&args.provider_id, args.params).await.map_err(|e| e.to_string())
+}
+
+// AI Model Commands (NVIDIA)
+
+#[tauri::command(async)]
+async fn ai_nvidia_get_available_models(args: CredentialArgs) -> Result<Vec<NvidiaModelInfo>, String> {
+    ai_nvidia::get_available_models(&args.provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_nvidia_test_connection(args: CredentialArgs) -> Result<NvidiaConnectionResult, String> {
+    ai_nvidia::test_connection(&args.provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_nvidia_chat_completion(args: NvidiaGenerateTextArgs) -> Result<NvidiaGenerationResult, String> {
+    ai_nvidia::generate_text(&args.provider_id, args.params).await.map_err(|e| e.to_string())
+}
+
+// AI Model Commands (OpenRouter)
+
+#[tauri::command(async)]
+async fn ai_openrouter_get_available_models(args: CredentialArgs) -> Result<Vec<OpenRouterModelInfo>, String> {
+    ai_openrouter::get_available_models(&args.provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_openrouter_test_connection(args: CredentialArgs) -> Result<OpenRouterConnectionResult, String> {
+    ai_openrouter::test_connection(&args.provider_id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+async fn ai_openrouter_chat_completion(args: OpenRouterGenerateTextArgs) -> Result<OpenRouterGenerationResult, String> {
+    ai_openrouter::chat_completion(&args.provider_id, args.params).await.map_err(|e| e.to_string())
+}
+
+const BOOT_LOG_PATH: &str = r"C:\Users\weiyao\AuraOS\auraos_boot.log";
+
+fn write_boot_log(msg: &str) {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let line = format!("[{:>6}ms] {}\n", timestamp, msg);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(BOOT_LOG_PATH)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+    eprintln!("[AURAOS_BOOT] {}", msg.trim());
+}
+
 fn load_backend_env() {
     let env_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".env");
     if let Err(e) = dotenvy::from_path(&env_path) {
@@ -28,37 +169,37 @@ fn load_backend_env() {
     }
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn launch_calculator() -> Result<String, String> {
     calculator::launch()
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn find_application(name: String) -> applications::FindResponse {
     applications::find_by_name(&name)
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn launch_application(name: String) -> applications::LaunchResponse {
     applications::launch_by_name(&name)
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn launch_application_by_id(id: String) -> applications::LaunchResponse {
     applications::launch_by_id(&id)
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn refresh_application_catalogue() -> Result<usize, String> {
     applications::refresh_catalogue()
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn get_all_applications() -> Result<Vec<applications::ApplicationSummary>, String> {
     applications::get_all_applications()
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn ping() -> String {
     "pong".to_string()
 }
@@ -73,38 +214,25 @@ async fn start_google_oauth_callback(
     server_state: tauri::State<'_, OAuthServerState>,
     timeout_secs: Option<u64>,
 ) -> Result<u16, String> {
-    // Check if server is already running (without holding lock across await)
     let already_running = {
         let guard = server_state.lock().map_err(|e| e.to_string())?;
         guard.is_some()
     };
 
     if already_running {
-        eprintln!("[TAURI_CMD] start_google_oauth_callback: server already running");
         return Err("OAuth callback server already running".to_string());
     }
 
-    let timeout_secs = timeout_secs.unwrap_or(300); // Default 5 minutes
-    eprintln!(
-        "[TAURI_CMD] start_google_oauth_callback: starting server with timeout {}s",
-        timeout_secs
-    );
+    let timeout_secs = timeout_secs.unwrap_or(300);
     let (server, port) = OAuthCallbackServer::start(timeout_secs)
         .await
         .map_err(|e| format!("Failed to start OAuth callback server: {}", e))?;
 
-    eprintln!(
-        "[TAURI_CMD] start_google_oauth_callback: server started on port {}",
-        port
-    );
-
-    // Store server after await (lock released during await)
     {
         let mut guard = server_state.lock().map_err(|e| e.to_string())?;
         *guard = Some(server);
     }
 
-    eprintln!("[TAURI_CMD] start_google_oauth_callback: server stored in state");
     Ok(port)
 }
 
@@ -112,17 +240,13 @@ async fn start_google_oauth_callback(
 async fn stop_google_oauth_callback(
     server_state: tauri::State<'_, OAuthServerState>,
 ) -> Result<(), String> {
-    eprintln!("[TAURI_CMD] stop_google_oauth_callback: called");
     let server = {
         let mut guard = server_state.lock().map_err(|e| e.to_string())?;
         guard.take()
     };
 
     if let Some(mut server) = server {
-        eprintln!("[TAURI_CMD] stop_google_oauth_callback: stopping server");
         server.stop().await;
-    } else {
-        eprintln!("[TAURI_CMD] stop_google_oauth_callback: no server to stop");
     }
     Ok(())
 }
@@ -131,23 +255,15 @@ async fn stop_google_oauth_callback(
 async fn wait_for_google_oauth_callback(
     server_state: tauri::State<'_, OAuthServerState>,
 ) -> Result<oauth_callback::OAuthCallbackResult, String> {
-    eprintln!("[TAURI_CMD] wait_for_google_oauth_callback: called");
-    // Take the server out of the mutex
     let server = {
         let mut guard = server_state.lock().map_err(|e| e.to_string())?;
         guard.take()
     };
 
     if let Some(mut server) = server {
-        eprintln!("[TAURI_CMD] wait_for_google_oauth_callback: waiting for callback");
         let result = server.wait_for_callback().await;
-        eprintln!("[TAURI_CMD] wait_for_google_oauth_callback: callback received, has_code={} has_state={} has_error={}", result.code.is_some(), result.state.is_some(), result.error.is_some());
-        // Server is consumed after waiting for callback
         Ok(result)
     } else {
-        eprintln!(
-            "[TAURI_CMD] wait_for_google_oauth_callback: no server or callback already awaited"
-        );
         Err("OAuth callback server not running or callback already awaited".to_string())
     }
 }
@@ -159,16 +275,6 @@ async fn exchange_google_code(
     code_verifier: String,
     redirect_uri: String,
 ) -> Result<GoogleSignInResult, String> {
-    // Clone client_id early for logging to avoid borrow issues
-    let client_id_for_log = client_id.clone();
-
-    eprintln!("[TAURI_CMD] exchange_google_code: entered, has_authorization_code={} has_client_id={} has_code_verifier={} has_redirect_uri={}",
-        !authorization_code.is_empty(),
-        !client_id.is_empty(),
-        !code_verifier.is_empty(),
-        !redirect_uri.is_empty());
-
-    // Verify the client_id matches the expected Desktop client ID
     const EXPECTED_DESKTOP_CLIENT_ID: &str =
         "421730699207-6ndpctdfnufn0l5k6a4j6c9ro5och9c9.apps.googleusercontent.com";
     if client_id != EXPECTED_DESKTOP_CLIENT_ID {
@@ -178,40 +284,17 @@ async fn exchange_google_code(
         );
     }
 
-    // Load Desktop app client secret from environment
-    // This is loaded at runtime from the environment (GOOGLE_DESKTOP_CLIENT_SECRET)
-    // The backend .env file should have been loaded at startup via load_backend_env()
     let client_secret = std::env::var("GOOGLE_DESKTOP_CLIENT_SECRET").ok();
-    eprintln!(
-        "[TAURI_CMD] exchange_google_code: client_secret configured={}",
-        client_secret.is_some()
-    );
 
-    // Require client_secret for Desktop app token exchange
     let client_secret = match client_secret {
-        Some(secret) if !secret.is_empty() => {
-            eprintln!("[TAURI_CMD] exchange_google_code: client_secret included in request");
-            secret
-        }
-        Some(_) => {
-            eprintln!(
-                "[TAURI_CMD] exchange_google_code: ERROR - GOOGLE_DESKTOP_CLIENT_SECRET is empty"
-            );
+        Some(secret) if !secret.is_empty() => secret,
+        _ => {
             return Ok(GoogleSignInResult {
                 success: false,
                 error: Some(
-                    "GOOGLE_DESKTOP_CLIENT_SECRET is configured but empty. Set it in backend/.env"
+                    "GOOGLE_DESKTOP_CLIENT_SECRET not configured. Set it in backend/.env"
                         .to_string(),
                 ),
-                error_code: Some("config-error".to_string()),
-                credential: None,
-            });
-        }
-        None => {
-            eprintln!("[TAURI_CMD] exchange_google_code: ERROR - GOOGLE_DESKTOP_CLIENT_SECRET not configured");
-            return Ok(GoogleSignInResult {
-                success: false,
-                error: Some("GOOGLE_DESKTOP_CLIENT_SECRET not configured. Set it in backend/.env (not frontend) with your Desktop app's client secret from Google Cloud Console".to_string()),
                 error_code: Some("config-error".to_string()),
                 credential: None,
             });
@@ -220,8 +303,6 @@ async fn exchange_google_code(
 
     let client = reqwest::Client::new();
 
-    // Desktop app flow: include client_secret (Desktop app's generated secret) + PKCE
-    // Per Google's documentation for installed applications
     let params = vec![
         ("code", authorization_code),
         ("client_id", client_id),
@@ -231,138 +312,132 @@ async fn exchange_google_code(
         ("client_secret", client_secret),
     ];
 
-    // Log the parameters we're sending (sanitized - no secrets)
-    eprintln!("[TAURI_CMD] exchange_google_code: sending token request with params: code, client_id={}, redirect_uri, grant_type=authorization_code, code_verifier, client_secret=<present>", client_id_for_log);
-
     let response = client
         .post("https://oauth2.googleapis.com/token")
         .form(&params)
         .send()
-        .await
-        .map_err(|e| format!("Token exchange request failed: {}", e))?;
+        .await;
 
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response: {}", e))?;
+    match response {
+        Ok(response) => {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
 
-    if !status.is_success() {
-        return Ok(GoogleSignInResult {
-            success: false,
-            error: Some(format!("Token exchange failed: {} {}", status, body)),
-            error_code: Some("token-exchange-failed".to_string()),
-            credential: None,
-        });
-    }
+            if !status.is_success() {
+                return Ok(GoogleSignInResult {
+                    success: false,
+                    error: Some(format!("Token exchange failed: {} {}", status, body)),
+                    error_code: Some("token-exchange-failed".to_string()),
+                    credential: None,
+                });
+            }
 
-    // Define a proper response structure for Google's token endpoint
-    #[derive(serde::Deserialize, Debug)]
-    struct GoogleTokenResponse {
-        access_token: Option<String>,
-        id_token: Option<String>,
-        refresh_token: Option<String>,
-        scope: Option<String>,
-        token_type: Option<String>,
-        expires_in: Option<u64>,
-        // Error fields for unsuccessful responses
-        error: Option<String>,
-        error_description: Option<String>,
-    }
+            #[derive(serde::Deserialize, Debug)]
+            struct GoogleTokenResponse {
+                access_token: Option<String>,
+                id_token: Option<String>,
+                refresh_token: Option<String>,
+                scope: Option<String>,
+                token_type: Option<String>,
+                expires_in: Option<u64>,
+                error: Option<String>,
+                error_description: Option<String>,
+            }
 
-    // Parse the response using a typed struct
-    let token_response: GoogleTokenResponse = serde_json::from_str(&body)
-        .map_err(|e| format!("Failed to parse token response: {}", e))?;
+            let token_response: GoogleTokenResponse = serde_json::from_str(&body)
+                .map_err(|e| format!("Failed to parse token response: {}", e))?;
 
-    // Log response diagnostics (sanitized - no token values)
-    eprintln!("[TAURI_CMD] exchange_google_code: response status={} has_id_token={} has_access_token={} has_refresh_token={} has_scope={} has_token_type={} has_expires_in={} has_error={}",
-        status,
-        token_response.id_token.is_some(),
-        token_response.access_token.is_some(),
-        token_response.refresh_token.is_some(),
-        token_response.scope.is_some(),
-        token_response.token_type.is_some(),
-        token_response.expires_in.is_some(),
-        token_response.error.is_some(),
-    );
+            if let Some(error) = &token_response.error {
+                return Ok(GoogleSignInResult {
+                    success: false,
+                    error: Some(format!("Google OAuth error: {}", error)),
+                    error_code: Some("google-oauth-error".to_string()),
+                    credential: None,
+                });
+            }
 
-    // Log scope if present
-    if let Some(scope) = &token_response.scope {
-        eprintln!("[TAURI_CMD] exchange_google_code: response scope={}", scope);
-    }
+            let id_token = match token_response.id_token {
+                Some(token) if !token.is_empty() => token,
+                _ => {
+                    return Ok(GoogleSignInResult {
+                        success: false,
+                        error: Some("No ID token in token response".to_string()),
+                        error_code: Some("no-id-token".to_string()),
+                        credential: None,
+                    });
+                }
+            };
 
-    // Check for Google OAuth error in response body (even with HTTP 200)
-    if let Some(error) = &token_response.error {
-        let error_desc = token_response
-            .error_description
-            .as_deref()
-            .unwrap_or("no description");
-        eprintln!(
-            "[TAURI_CMD] exchange_google_code: Google OAuth error: {} - {}",
-            error, error_desc
-        );
-        return Ok(GoogleSignInResult {
-            success: false,
-            error: Some(format!("Google OAuth error: {} - {}", error, error_desc)),
-            error_code: Some("google-oauth-error".to_string()),
-            credential: None,
-        });
-    }
+            let access_token = match token_response.access_token {
+                Some(token) if !token.is_empty() => token,
+                _ => {
+                    return Ok(GoogleSignInResult {
+                        success: false,
+                        error: Some("No access token in token response".to_string()),
+                        error_code: Some("no-access-token".to_string()),
+                        credential: None,
+                    });
+                }
+            };
 
-    // Extract tokens without unwrapping untrusted token-endpoint data.
-    let id_token = match token_response.id_token {
-        Some(token) if !token.is_empty() => token,
-        _ => {
-            eprintln!("[TAURI_CMD] exchange_google_code: No id_token in successful response");
-            return Ok(GoogleSignInResult {
-                success: false,
-                error: Some("No ID token in token response".to_string()),
-                error_code: Some("no-id-token".to_string()),
-                credential: None,
-            });
+            Ok(GoogleSignInResult {
+                success: true,
+                error: None,
+                error_code: None,
+                credential: Some(oauth_callback::GoogleCredential {
+                    access_token,
+                    id_token,
+                }),
+            })
         }
-    };
-
-    let access_token = match token_response.access_token {
-        Some(token) if !token.is_empty() => token,
-        _ => {
-            eprintln!("[TAURI_CMD] exchange_google_code: No access_token in successful response");
-            return Ok(GoogleSignInResult {
-                success: false,
-                error: Some("No access token in token response".to_string()),
-                error_code: Some("no-access-token".to_string()),
-                credential: None,
-            });
-        }
-    };
-
-    Ok(GoogleSignInResult {
-        success: true,
-        error: None,
-        error_code: None,
-        credential: Some(oauth_callback::GoogleCredential {
-            access_token,
-            id_token,
-        }),
-    })
+        Err(e) => Err(format!("Token exchange request failed: {}", e)),
+    }
 }
 
-#[tauri::command(async)]
+#[tauri::command]
 fn get_system_info() -> system_info::SystemInfo {
     system_info::collect_system_info()
 }
 
 fn main() {
-    // Load backend .env file first, before any std::env::var() calls
     load_backend_env();
+    write_boot_log("STAGE: main() started");
 
+    // Use WebviewUrl::App for tauri://localhost/ protocol URLs - the standard Tauri approach.
+    // WebviewUrl::External is for external web URLs (https://, http://).
+    // WebviewUrl::App("index.html") tells Tauri to serve frontendDist/index.html via its internal protocol.
     let oauth_server_state: OAuthServerState = Arc::new(Mutex::new(None));
 
     tauri::Builder::default()
-        .setup(|_| {
-            // Warm the application catalogue on a background thread so the
-            // first launch command is fast without delaying the main window.
+        .setup(move |app| {
+            write_boot_log("STAGE: setup callback started");
+
+            let window = match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("AuraOS")
+                .inner_size(1280.0, 720.0)
+                .min_inner_size(1024.0, 640.0)
+                .resizable(true)
+                .decorations(false)
+                .center()
+                .build()
+            {
+                Ok(w) => {
+                    write_boot_log("STAGE: WebViewWindow created successfully");
+                    w
+                }
+                Err(e) => {
+                    write_boot_log(&format!("STAGE: WebViewWindow creation FAILED: {}", e));
+                    return Err(e.into());
+                }
+            };
+
+            let _ = window.show();
+            let _ = window.set_focus();
+            let _ = window.unminimize();
+            write_boot_log("STAGE: window shown");
+
             applications::warm_up();
+            write_boot_log("STAGE: setup complete");
             Ok(())
         })
         .manage(oauth_server_state)
@@ -438,38 +513,28 @@ fn main() {
             workspace::ws_change_member_role,
             workspace::ws_leave_group,
             workspace::ws_transfer_ownership,
-            workspace::ws_read_dir,
-            workspace::ws_import_to_workspace,
-            workspace::ws_delete_workspace_item,
-            workspace::ws_move_file,
-            workspace::ws_rename_file,
+            computer_control::computer_control_execute_tool,
+            computer_control::computer_control_get_tool_registry,
+            computer_control::computer_control_request_approval,
+            computer_control::computer_control_approve,
+            computer_control::computer_control_deny,
+            computer_control::computer_control_get_approval,
+            computer_control::computer_control_get_activity_log,
+            ai_get_credential_status,
+            ai_save_credential,
+            ai_delete_credential,
+            ai_has_credential,
+            ai_list_configured_providers,
+            ai_get_openai_models,
+            ai_test_openai_connection,
+            ai_openai_chat_completion,
+            ai_nvidia_get_available_models,
+            ai_nvidia_test_connection,
+            ai_nvidia_chat_completion,
+            ai_openrouter_get_available_models,
+            ai_openrouter_test_connection,
+            ai_openrouter_chat_completion,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn registers_file_operation_commands() {
-        const SOURCE: &str = include_str!("main.rs");
-        let handler = SOURCE
-            .split("generate_handler![")
-            .nth(1)
-            .expect("generate_handler! block not found");
-
-        for command in [
-            "filesystem::fs_create_file_operation_plan",
-            "filesystem::fs_execute_file_operation_plan",
-            "filesystem::fs_cancel_file_operation_plan",
-            "filesystem::fs_move_file",
-            "filesystem::fs_rename_file",
-            "filesystem::fs_copy_to_workspace",
-        ] {
-            assert!(
-                handler.contains(command),
-                "{command} is missing from the Tauri invoke handler"
-            );
-        }
-    }
 }

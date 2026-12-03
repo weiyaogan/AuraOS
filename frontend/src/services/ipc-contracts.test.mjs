@@ -15,39 +15,28 @@ function lastCall() {
 }
 
 describe('Tauri IPC argument contracts', () => {
-  it('sends camelCase command arguments for workspace commands', async () => {
-    await workspace.getWorkspace('group-1');
-    assert.deepStrictEqual(lastCall(), {
-      command: 'ws_get_workspace',
-      args: { workspaceId: 'group-1' },
-    });
-
-    await workspace.inviteMember('group-1', 'Alice', 'member');
-    assert.deepStrictEqual(lastCall(), {
-      command: 'ws_invite_member',
-      args: { workspaceId: 'group-1', inviteeName: 'Alice', role: 'member' },
-    });
-
-    await workspace.removeMember('group-1', 'user-2');
-    assert.deepStrictEqual(lastCall(), {
-      command: 'ws_remove_member',
-      args: { workspaceId: 'group-1', targetUserId: 'user-2' },
-    });
-
-    await workspace.changeMemberRole('group-1', 'user-2', 'admin');
-    assert.deepStrictEqual(lastCall(), {
-      command: 'ws_change_member_role',
-      args: { workspaceId: 'group-1', targetUserId: 'user-2', newRole: 'admin' },
-    });
-
-    await workspace.transferOwnership('group-1', 'user-2');
-    assert.deepStrictEqual(lastCall(), {
-      command: 'ws_transfer_ownership',
-      args: { workspaceId: 'group-1', newOwnerId: 'user-2' },
-    });
+  it('keeps cloud group mutations fail-closed outside local emulators', async () => {
+    workspace.configureWorkspaceUser('uid-a');
+    await assert.rejects(
+      () => workspace.inviteMember('group-1', 'Alice', 'member'),
+      /available only with local Firebase emulators/
+    );
+    await assert.rejects(
+      () => workspace.removeMember('group-1', 'user-2'),
+      /available only with local Firebase emulators/
+    );
+    await assert.rejects(
+      () => workspace.changeMemberRole('group-1', 'user-2', 'admin'),
+      /available only with local Firebase emulators/
+    );
+    await assert.rejects(
+      () => workspace.transferOwnership('group-1', 'user-2'),
+      /available only with local Firebase emulators/
+    );
   });
 
   it('sends camelCase workspace file command arguments', async () => {
+    workspace.configureWorkspaceUser(null);
     await workspace.readWorkspaceDir('group-1', '.', 0, 25);
     assert.deepStrictEqual(lastCall(), {
       command: 'ws_read_dir',
