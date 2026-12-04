@@ -117,7 +117,7 @@ mod safe_ops_windows {
 
 #[cfg(not(target_os = "windows"))]
 mod safe_ops_unix {
-    use libc::{renameat, AT_FDCWD};
+    use libc::{renameat2, AT_FDCWD, RENAME_NOREPLACE};
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
@@ -130,19 +130,23 @@ mod safe_ops_unix {
             std::ffi::CString::new(dst.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
 
         // Try renameat2 with RENAME_NOREPLACE first (Linux 3.15+)
-        unsafe {
-            let result = renameat(
-                libc::AT_FDCWD,
-                src_cstr.as_ptr(),
-                libc::AT_FDCWD,
-                dst_cstr.as_ptr(),
-            );
+        #[cfg(target_os = "linux")]
+        {
+            let result = unsafe {
+                renameat2(
+                    libc::AT_FDCWD,
+                    src_cstr.as_ptr(),
+                    libc::AT_FDCWD,
+                    dst_cstr.as_ptr(),
+                    RENAME_NOREPLACE,
+                )
+            };
             if result == 0 {
                 return Ok(());
             }
             let errno = *libc::__errno_location();
-            // If RENAME_NOREPLACE not supported (ENOSYS), fall back
-            if errno != libc::ENOSYS && errno != libc::EINVAL {
+            // If renameat2 not supported (ENOSYS) or RENAME_NOREPLACE not supported (EINVAL/EOPNOTSUPP), fall back
+            if errno != libc::ENOSYS && errno != libc::EINVAL && errno != libc::EOPNOTSUPP {
                 return Err(format!(
                     "renameat2 failed: {}",
                     std::io::Error::from_raw_os_error(errno)
@@ -150,8 +154,8 @@ mod safe_ops_unix {
             }
         }
 
-        // Fallback for older kernels: check-then-act with O_EXCL equivalent
-        // Check destination doesn't exist
+        // Fallback for older kernels: check-then-act
+        // Check destination doesn't exist to preserve no-overwrite guarantee
         if dst.exists() {
             return Err("Destination already exists".to_string());
         }
@@ -316,7 +320,7 @@ pub mod safe_ops {
             let resolved = if target.is_absolute() {
                 target.clone()
             } else {
-                src.parent().unwrap().join(target)
+                src.parent().unwrap().join(&target)
             };
 
             // For symlinks, we don't do cycle detection on the target
