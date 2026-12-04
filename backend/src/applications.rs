@@ -3132,6 +3132,12 @@ mod tests {
         // counters are not modified by parallel test execution.
         let _guard = CatalogueTestGuard::new();
 
+        // Reset test-only concurrency counters before this scan so the shared
+        // statics are not polluted by previous test runs.
+        ICON_EXTRACTION_CURRENT.store(0, Ordering::SeqCst);
+        ICON_EXTRACTION_MAX_CONCURRENT.store(0, Ordering::SeqCst);
+        ICON_EXTRACTION_TOTAL.store(0, Ordering::SeqCst);
+
         use std::time::Instant;
 
         let started = Instant::now();
