@@ -117,8 +117,9 @@ mod safe_ops_windows {
 
 #[cfg(not(target_os = "windows"))]
 mod safe_ops_unix {
-    use libc::{renameat, AT_FDCWD, RENAME_NOREPLACE};
+    use libc::{renameat, AT_FDCWD};
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
     /// Unix: Atomic move with RENAME_NOREPLACE (Linux 3.15+)
@@ -135,7 +136,6 @@ mod safe_ops_unix {
                 src_cstr.as_ptr(),
                 libc::AT_FDCWD,
                 dst_cstr.as_ptr(),
-                RENAME_NOREPLACE,
             );
             if result == 0 {
                 return Ok(());
@@ -314,7 +314,7 @@ pub mod safe_ops {
             let target =
                 fs::read_link(src).map_err(|e| format!("Failed to read symlink: {}", e))?;
             let resolved = if target.is_absolute() {
-                target
+                target.clone()
             } else {
                 src.parent().unwrap().join(target)
             };

@@ -709,7 +709,6 @@ fn current_timestamp() -> u64 {
 // ============================================================================
 
 /// Main entry point for executing a tool through the gateway
-#[cfg(target_os = "windows")]
 pub async fn execute_tool(
     tool_id: &str,
     arguments: serde_json::Value,
@@ -1002,7 +1001,17 @@ async fn execute_tool_internal(
                 approval_id: None,
             }
         }
+        #[cfg(target_os = "windows")]
         "desktop.list_windows" => list_inspectable_windows().await,
+        #[cfg(not(target_os = "windows"))]
+        "desktop.list_windows" => ToolResult {
+            success: false,
+            data: None,
+            error: Some("desktop.list_windows is not supported on this platform".to_string()),
+            requires_approval: None,
+            approval_id: None,
+        },
+        #[cfg(target_os = "windows")]
         "desktop.inspect_window" => {
             let hwnd = arguments.get("hwnd").and_then(|v| v.as_u64()).unwrap_or(0) as isize;
             let process_id = arguments
@@ -1035,6 +1044,15 @@ async fn execute_tool_internal(
             )
             .await
         }
+        #[cfg(not(target_os = "windows"))]
+        "desktop.inspect_window" => ToolResult {
+            success: false,
+            data: None,
+            error: Some("desktop.inspect_window is not supported on this platform".to_string()),
+            requires_approval: None,
+            approval_id: None,
+        },
+        #[cfg(target_os = "windows")]
         "desktop.inspect_active_window" => {
             let max_depth = arguments
                 .get("max_depth")
@@ -1046,6 +1064,14 @@ async fn execute_tool_internal(
                 .unwrap_or(200) as usize;
             inspect_active_window(max_depth, max_elements).await
         }
+        #[cfg(not(target_os = "windows"))]
+        "desktop.inspect_active_window" => ToolResult {
+            success: false,
+            data: None,
+            error: Some("desktop.inspect_active_window is not supported on this platform".to_string()),
+            requires_approval: None,
+            approval_id: None,
+        },
 
         // ---- LOW RISK ----
         "applications.launch" => {
@@ -2171,7 +2197,6 @@ async fn inspect_active_window(max_depth: usize, max_elements: usize) -> ToolRes
 // ============================================================================
 
 #[tauri::command(async)]
-#[cfg(target_os = "windows")]
 pub async fn computer_control_execute_tool(
     tool_id: String,
     arguments: serde_json::Value,
