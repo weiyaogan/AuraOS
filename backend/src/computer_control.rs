@@ -709,6 +709,7 @@ fn current_timestamp() -> u64 {
 // ============================================================================
 
 /// Main entry point for executing a tool through the gateway
+#[cfg(target_os = "windows")]
 pub async fn execute_tool(
     tool_id: &str,
     arguments: serde_json::Value,
@@ -2170,6 +2171,7 @@ async fn inspect_active_window(max_depth: usize, max_elements: usize) -> ToolRes
 // ============================================================================
 
 #[tauri::command(async)]
+#[cfg(target_os = "windows")]
 pub async fn computer_control_execute_tool(
     tool_id: String,
     arguments: serde_json::Value,
