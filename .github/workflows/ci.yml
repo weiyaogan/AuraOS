@@ -66,6 +66,22 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: TypeScript type check
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      - name: Frontend unit tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Dashboard navigation regression tests
+        working-directory: frontend
+        run: node --test src/services/dashboard-navigation.test.mjs
+
+      - name: Frontend production build
+        working-directory: frontend
+        run: npm run build
+
       - name: Rust format check
         run: cargo fmt --check
 
@@ -77,18 +93,6 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test -- --test-threads=1
-
-      - name: TypeScript type check
-        working-directory: frontend
-        run: npx tsc --noEmit
-
-      - name: Frontend unit tests
-        working-directory: frontend
-        run: npm test
-
-      - name: Frontend production build
-        working-directory: frontend
-        run: npm run build
 
   test-windows:
     name: Windows (windows-latest)
@@ -128,6 +132,22 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: TypeScript type check
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      - name: Frontend unit tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Dashboard navigation regression tests
+        working-directory: frontend
+        run: node --test src/services/dashboard-navigation.test.mjs
+
+      - name: Frontend production build
+        working-directory: frontend
+        run: npm run build
+
       - name: Rust format check
         run: cargo fmt --check
 
@@ -139,15 +159,3 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test -- --test-threads=1
-
-      - name: TypeScript type check
-        working-directory: frontend
-        run: npx tsc --noEmit
-
-      - name: Frontend unit tests
-        working-directory: frontend
-        run: npm test
-
-      - name: Frontend production build
-        working-directory: frontend
-        run: npm run build
