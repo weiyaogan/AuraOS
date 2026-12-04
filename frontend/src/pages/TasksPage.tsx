@@ -12,6 +12,7 @@ import { FocusTrap } from '../components/FocusTrap';
 import { ApprovalModal } from '../components/ApprovalModal';
 import { useApproval, createFileDeleteApproval, createWorkspaceImportApproval } from '../hooks/useApproval';
 import { useCurrentUser } from '../context/AuthContext';
+import { useNavigation } from '../context/NavigationContext';
 import {
   loadActivities,
   getActivityStats,
@@ -128,6 +129,16 @@ export function TasksPage() {
   useEffect(() => {
     setActivities(loadActivities(userId));
   }, [userId]);
+
+  // When navigated to the tasks page from the Home dashboard "Create Task"
+  // quick action, automatically open the task creation form.
+  const { currentPage } = useNavigation();
+  useEffect(() => {
+    if (currentPage !== 'tasks') return;
+    if (sessionStorage.getItem('auraos.open_task_form') !== 'true') return;
+    sessionStorage.removeItem('auraos.open_task_form');
+    openCreateTaskForm();
+  }, [currentPage]);
 
   const filteredTasks = useMemo(() => {
     let result = tasks;
