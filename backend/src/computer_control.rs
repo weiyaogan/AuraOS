@@ -1068,7 +1068,9 @@ async fn execute_tool_internal(
         "desktop.inspect_active_window" => ToolResult {
             success: false,
             data: None,
-            error: Some("desktop.inspect_active_window is not supported on this platform".to_string()),
+            error: Some(
+                "desktop.inspect_active_window is not supported on this platform".to_string(),
+            ),
             requires_approval: None,
             approval_id: None,
         },
