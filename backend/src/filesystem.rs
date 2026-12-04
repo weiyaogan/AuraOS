@@ -200,6 +200,7 @@ pub mod safe_ops {
 
     #[cfg(not(target_os = "windows"))]
     pub fn same_filesystem(src: &Path, dst: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
         let src_meta = match std::fs::metadata(src) {
             Ok(m) => m,
             Err(_) => return false,

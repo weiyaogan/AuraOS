@@ -280,11 +280,9 @@ mod platform {
     use keyring::Entry;
     use keyring::Error as KeyringError;
 
-    fn make_entry(provider_id: &str) -> Result<Entry> {
+    fn make_entry(provider_id: &str) -> Entry {
         let service = format!("{}{}", super::SERVICE_NAME, credential_key(provider_id));
-        Entry::new(&service, "api_key").map_err(|e| {
-            CredentialError::ServiceUnavailable(format!("Failed to create keyring entry: {}", e))
-        })
+        Entry::new(&service, "api_key")
     }
 
     pub fn save_credential(provider_id: &str, api_key: &str) -> Result<()> {
@@ -295,7 +293,7 @@ mod platform {
             ));
         }
 
-        let entry = make_entry(provider_id)?;
+        let entry = make_entry(provider_id);
         entry.set_password(api_key).map_err(|e| {
             CredentialError::OperationFailed(format!("Failed to save credential: {}", e))
         })?;
@@ -304,7 +302,7 @@ mod platform {
 
     pub fn get_credential(provider_id: &str) -> Result<String> {
         validate_provider_id(provider_id)?;
-        let entry = make_entry(provider_id)?;
+        let entry = make_entry(provider_id);
         entry.get_password().map_err(|e| match e {
             KeyringError::NoEntry => CredentialError::NotFound(provider_id.to_string()),
             e => CredentialError::OperationFailed(format!("Failed to get credential: {}", e)),
@@ -313,8 +311,8 @@ mod platform {
 
     pub fn delete_credential(provider_id: &str) -> Result<()> {
         validate_provider_id(provider_id)?;
-        let entry = make_entry(provider_id)?;
-        entry.delete_credential().map_err(|e| match e {
+        let entry = make_entry(provider_id);
+        entry.delete_password().map_err(|e| match e {
             KeyringError::NoEntry => CredentialError::NotFound(provider_id.to_string()),
             e => CredentialError::OperationFailed(format!("Failed to delete credential: {}", e)),
         })?;
@@ -323,7 +321,7 @@ mod platform {
 
     pub fn has_credential(provider_id: &str) -> Result<bool> {
         validate_provider_id(provider_id)?;
-        let entry = make_entry(provider_id)?;
+        let entry = make_entry(provider_id);
         match entry.get_password() {
             Ok(_) => Ok(true),
             Err(KeyringError::NoEntry) => Ok(false),

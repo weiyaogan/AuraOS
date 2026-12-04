@@ -284,6 +284,7 @@ dependencies = [
  "image",
  "keyring",
  "lazy_static",
+ "libc",
  "parking_lot",
  "portable-pty",
  "rand 0.8.8",

@@ -1943,8 +1943,10 @@ unsafe fn build_ui_tree_with_limits(
 }
 
 // RAII guard for CoUninitialize
+#[cfg(target_os = "windows")]
 struct ComUninitializeGuard;
 
+#[cfg(target_os = "windows")]
 impl Drop for ComUninitializeGuard {
     fn drop(&mut self) {
         unsafe {
@@ -1953,6 +1955,7 @@ impl Drop for ComUninitializeGuard {
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn get_window_info(hwnd: HWND) -> serde_json::Value {
     let mut title: [u16; 512] = [0; 512];
     let len = GetWindowTextW(hwnd, &mut title);
@@ -1983,6 +1986,7 @@ unsafe fn get_window_info(hwnd: HWND) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn get_process_info(hwnd: HWND) -> serde_json::Value {
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -2017,6 +2021,7 @@ unsafe fn get_process_info(hwnd: HWND) -> serde_json::Value {
 
 // Helper functions for UI Automation property access
 
+#[cfg(target_os = "windows")]
 unsafe fn get_property_string(
     element: &IUIAutomationElement,
     property_id: i32,
@@ -2035,6 +2040,7 @@ unsafe fn get_property_string(
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn get_property_int(
     element: &IUIAutomationElement,
     property_id: i32,
@@ -2051,6 +2057,7 @@ unsafe fn get_property_int(
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn get_property_bool(
     element: &IUIAutomationElement,
     property_id: i32,
@@ -2067,6 +2074,7 @@ unsafe fn get_property_bool(
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn get_property_rect(
     element: &IUIAutomationElement,
     property_id: i32,
