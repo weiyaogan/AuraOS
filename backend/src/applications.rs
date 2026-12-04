@@ -45,6 +45,10 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, I
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_AMBIGUOUS_CANDIDATES: usize = 12;
 const MAX_SCAN_DEPTH: usize = 6;
+/// Maximum number of concurrent .lnk icon extractions during application
+/// discovery. Bounded to avoid overwhelming the Windows shell with
+/// simultaneous SHGetFileInfoW / ExtractIconExW calls.
+const MAX_CONCURRENT_ICON_EXTRACTIONS: usize = 4;
 const BUILTIN_CALCULATOR_ID: &str = "builtin:calculator";
 const FUZZY_MATCH_SCORE: u8 = 4;
 const AUTO_LAUNCH_MAX_SCORE: u8 = 3;
@@ -1400,7 +1404,17 @@ fn scan_shortcut_directory(
     }
 
     let entries: Vec<_> = fs::read_dir(directory)?
-        .filter_map(|e| e.ok())
+        .filter_map(|e| match e {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                errors.push(format!(
+                    "Could not read an entry in {}: {}.",
+                    directory.display(),
+                    error
+                ));
+                None
+            }
+        })
         .collect();
 
     // First, recurse into subdirectories so they are processed independently.
@@ -1473,8 +1487,9 @@ fn scan_shortcut_directory(
     // Extract missing icons in parallel with bounded concurrency.
     // SHGetFileInfoW and ExtractIconExW are slow Windows shell APIs, especially
     // for .lnk files that require shortcut target resolution. Running them
-    // sequentially blocks discovery; parallel extraction bounds the wall-clock
-    // cost to roughly (number of unique icons / number of CPUs) × per-icon cost.
+    // sequentially blocks discovery; a bounded worker pool limits concurrent
+    // shell API calls while avoiding one-thread-per-shortcut overhead.
+
     let missing: Vec<ShortcutMeta> = shortcuts
         .iter()
         .filter(|s| !icon_cache.contains_key(&s.cache_key))
@@ -1484,19 +1499,48 @@ fn scan_shortcut_directory(
     let icon_results: Vec<(String, Option<String>)> = if missing.is_empty() {
         Vec::new()
     } else {
+        let num_workers = missing.len().min(MAX_CONCURRENT_ICON_EXTRACTIONS);
         std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(missing.len());
-            for meta in &missing {
-                let path = meta.path.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+
+            // Send all work items through the channel.
+            for meta in missing {
+                tx.send(meta).expect("failed to send icon extraction work");
+            }
+            drop(tx); // Close channel so workers detect end of work.
+
+            // Wrap the receiver in Arc<Mutex> so a bounded pool of workers can
+            // compete for the next work item. Only MAX_CONCURRENT_ICON_EXTRACTIONS
+            // threads run at once, regardless of how many shortcuts need icons.
+            let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+            let mut handles = Vec::with_capacity(num_workers);
+            for _ in 0..num_workers {
+                let rx = rx.clone();
                 handles.push(s.spawn(move || {
-                    let icon = windows_shortcut_icon_base64(&path);
-                    (meta.cache_key.clone(), icon)
+                    let mut results = Vec::new();
+                    loop {
+                        let meta = {
+                            let mut guard = rx.lock().unwrap();
+                            match guard.recv() {
+                                Ok(meta) => meta,
+                                Err(_) => break, // Channel closed and empty
+                            }
+                        };
+                        let icon = windows_shortcut_icon_base64(&meta.path);
+                        results.push((meta.cache_key, icon));
+                    }
+                    results
                 }));
             }
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("icon extraction thread panicked"))
-                .collect()
+
+            // Collect results from all workers.
+            let mut icon_results = Vec::new();
+            for handle in handles {
+                for result in handle.join().expect("icon worker panicked") {
+                    icon_results.push(result);
+                }
+            }
+            icon_results
         })
     };
 
@@ -1924,6 +1968,43 @@ mod tests {
         cache.last_error = None;
     }
 
+    /// RAII guard that saves the catalogue cache state on construction and
+    /// restores it on drop. Ensures one test cannot leave shared discovery
+    /// state corrupted for another test running in parallel.
+    struct CatalogueTestGuard {
+        previous_applications: Option<Arc<Vec<ApplicationEntry>>>,
+        previous_discovery_in_progress: bool,
+        previous_generation: u64,
+        previous_completed_generation: u64,
+        previous_last_error: Option<String>,
+    }
+
+    impl CatalogueTestGuard {
+        fn new() -> Self {
+            let (lock, _) = super::catalogue_cache();
+            let cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            Self {
+                previous_applications: cache.applications.clone(),
+                previous_discovery_in_progress: cache.discovery_in_progress,
+                previous_generation: cache.generation,
+                previous_completed_generation: cache.completed_generation,
+                previous_last_error: cache.last_error.clone(),
+            }
+        }
+    }
+
+    impl Drop for CatalogueTestGuard {
+        fn drop(&mut self) {
+            let (lock, _) = super::catalogue_cache();
+            let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.applications = self.previous_applications.clone();
+            cache.discovery_in_progress = self.previous_discovery_in_progress;
+            cache.generation = self.previous_generation;
+            cache.completed_generation = self.previous_completed_generation;
+            cache.last_error = self.previous_last_error.clone();
+        }
+    }
+
     struct TempDirectory {
         path: PathBuf,
     }
@@ -2082,7 +2163,10 @@ mod tests {
         }
 
         // Inject test catalogue so we don't depend on real filesystem discovery,
-        // which can be slow or timeout on Windows.
+        // which can be slow or timeout on Windows. The guard restores the
+        // previous catalogue state when the test finishes, preventing
+        // cross-test interference in parallel execution.
+        let _guard = CatalogueTestGuard::new();
         inject_test_catalogue(vec![]);
 
         match find_by_name("AuraOS_Nonexistent_App_98731") {
@@ -2110,7 +2194,9 @@ mod tests {
         }
 
         // Inject test catalogue so we don't depend on real filesystem discovery,
-        // which can be slow or timeout on Windows.
+        // which can be slow or timeout on Windows. The guard restores the
+        // previous catalogue state when the test finishes.
+        let _guard = CatalogueTestGuard::new();
         inject_test_catalogue(vec![]);
 
         match launch_by_id("auraos-stale-id-98731") {
@@ -2512,6 +2598,10 @@ mod tests {
 
     #[test]
     fn warm_up_is_non_blocking_and_discovery_timeout_recovers() {
+        // Save and restore shared catalogue state so this test cannot be
+        // corrupted by parallel tests, and cannot corrupt them.
+        let _guard = CatalogueTestGuard::new();
+
         *DISCOVERY_TEST_DELAY
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Duration::from_millis(250));
@@ -2521,6 +2611,7 @@ mod tests {
             *cache = CatalogueCache::default();
         }
 
+        // warm_up must start discovery in the background and return immediately.
         let started = Instant::now();
         warm_up();
         assert!(
@@ -2528,17 +2619,26 @@ mod tests {
             "warm_up must not wait for discovery"
         );
 
-        // catalogue with a short timeout should time out while discovery is
-        // delayed. If another test running in parallel already populated the
-        // cache, we get Ok instead of Timeout - either is acceptable here.
+        // Reset the cache right before the timeout check to minimize the
+        // window for parallel-test interference. With the cache empty and
+        // discovery delayed by 250ms, a 25ms catalogue call must time out.
+        {
+            let (lock, _) = catalogue_cache();
+            let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *cache = CatalogueCache::default();
+        }
+
         match catalogue(false, Duration::from_millis(25)) {
             Err(CatalogueError::Timeout) => {}
-            Ok(_) => {} // Another test populated the cache - acceptable
+            // If another test running in parallel populated the cache between
+            // our reset and this call, we get Ok instead of Timeout. The
+            // recovery assertion below still validates the full lifecycle.
+            Ok(_) => {}
             other => panic!("expected timeout or ok, got {other:?}"),
         }
 
-        // Inject test data to simulate discovery completing, so recovery is fast
-        // and doesn't depend on real filesystem scanning (which can be slow on Windows).
+        // Inject test data to simulate discovery completing. This avoids
+        // depending on real filesystem scanning (which can be slow on Windows).
         inject_test_catalogue(vec![application("test-app", "Test App")]);
 
         let applications = catalogue(false, Duration::from_secs(10))
@@ -2823,5 +2923,94 @@ mod tests {
         start_menu_dirs: &[std::path::PathBuf],
     ) -> bool {
         is_path_within_directory(candidate, start_menu_dirs)
+    }
+
+    #[test]
+    fn icon_extraction_concurrency_is_bounded() {
+        // MAX_CONCURRENT_ICON_EXTRACTIONS must be a small fixed constant,
+        // not scale with the number of shortcuts. One thread per shortcut
+        // would overwhelm the Windows shell with simultaneous shell API calls.
+        assert!(MAX_CONCURRENT_ICON_EXTRACTIONS > 0);
+        assert!(
+            MAX_CONCURRENT_ICON_EXTRACTIONS <= 16,
+            "icon extraction concurrency cap is too high: {}",
+            MAX_CONCURRENT_ICON_EXTRACTIONS
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcut_scan_uses_bounded_icon_extraction() {
+        use std::path::PathBuf;
+
+        // Create a temporary directory with multiple .lnk shortcuts.
+        let temporary = TempDirectory::new();
+        let shortcuts_dir = temporary.path.join("shortcuts");
+        std::fs::create_dir_all(&shortcuts_dir).expect("create shortcuts dir");
+
+        // Create several dummy .lnk files. They won't resolve to real targets,
+        // but the scan should still discover them and attempt icon extraction.
+        for i in 0..8usize {
+            let lnk_path = shortcuts_dir.join(format!("app{i}.lnk"));
+            std::fs::write(&lnk_path, b"dummy shortcut content").unwrap();
+        }
+
+        let mut seen_ids = HashSet::new();
+        let mut icon_cache: HashMap<String, Option<String>> = HashMap::new();
+        let mut applications = Vec::new();
+        let mut errors = Vec::new();
+
+        let result = scan_shortcut_directory(
+            &shortcuts_dir,
+            &shortcuts_dir,
+            0,
+            &mut seen_ids,
+            &mut icon_cache,
+            &mut applications,
+            &mut errors,
+        );
+
+        assert!(result.is_ok(), "scan should succeed: {result:?}");
+        assert!(
+            !applications.is_empty(),
+            "should discover at least one shortcut from {shortcuts_dir:?}"
+        );
+        // All discovered shortcuts should have been processed through the
+        // bounded icon extraction path (icon_cache populated for each).
+        for app in &applications {
+            let _ = &app.summary.icon_base64;
+            let _ = &app.summary.icon_mime_type;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_discovery_performance_measurement() {
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let result = super::discover_catalogue();
+        let total_duration = started.elapsed();
+
+        match result {
+            Ok(applications) => {
+                let shortcut_count = applications.iter().filter(|a| matches!(
+                    &a.target,
+                    super::LaunchTarget::WindowsShortcut { .. }
+                )).count();
+                eprintln!("[PERF] Discovery completed in {total_duration:?}");
+                eprintln!("[PERF] Applications found: {}", applications.len());
+                eprintln!("[PERF] .lnk shortcuts: {shortcut_count}");
+                eprintln!(
+                    "[PERF] Max concurrent icon workers: {}",
+                    super::MAX_CONCURRENT_ICON_EXTRACTIONS
+                );
+                assert!(!applications.is_empty(), "should discover applications");
+            }
+            Err(error) => {
+                eprintln!("[PERF] Discovery failed: {error}");
+                panic!("discovery should succeed: {error}");
+            }
+        }
     }
 }

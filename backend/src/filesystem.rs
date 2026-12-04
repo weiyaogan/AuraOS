@@ -4180,28 +4180,46 @@ mod tests {
         let outside = std::env::temp_dir().join("outside_target");
         fs::write(&outside, "outside content").unwrap();
 
-        // Create a symlink - may fail on Windows without SeCreateSymbolicLinkPrivilege
-        let symlink_created = {
+        let symlink_result = {
             #[cfg(unix)]
             {
-                std::os::unix::fs::symlink(&outside, src.join("outside_link.txt")).is_ok()
+                std::os::unix::fs::symlink(&outside, src.join("outside_link.txt"))
             }
             #[cfg(windows)]
             {
-                std::os::windows::fs::symlink_file(&outside, src.join("outside_link.txt")).is_ok()
+                std::os::windows::fs::symlink_file(&outside, src.join("outside_link.txt"))
             }
         };
 
-        // If symlink creation fails (e.g., missing Windows privilege),
-        // skip gracefully rather than failing.
-        if !symlink_created {
-            let _ = fs::remove_dir_all(&home);
-            let _ = fs::remove_file(&outside);
-            eprintln!(
-                "Skipping symlink copy test: unable to create symlink (may require \
-                 SeCreateSymbolicLinkPrivilege on Windows)"
-            );
-            return;
+        // On Windows, skip only when symlink creation fails specifically with
+        // OS error 1314 (ERROR_PRIVILEGE_NOT_HELD - missing
+        // SeCreateSymbolicLinkPrivilege). Every other error fails the test.
+        // On Unix, symlink creation errors always fail the test.
+        match symlink_result {
+            Ok(()) => {}
+            Err(error) => {
+                #[cfg(windows)]
+                {
+                    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+                    if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+                        let _ = fs::remove_dir_all(&home);
+                        let _ = fs::remove_file(&outside);
+                        eprintln!(
+                            "Skipping symlink copy test: unable to create symlink \
+                             (OS error 1314 - requires SeCreateSymbolicLinkPrivilege on Windows)"
+                        );
+                        return;
+                    }
+                    panic!(
+                        "symlink creation failed with unexpected error: {}",
+                        error
+                    );
+                }
+                #[cfg(unix)]
+                {
+                    panic!("symlink creation failed: {}", error);
+                }
+            }
         }
 
         // copy_recursive_safe copies symlinks as-is without sandbox validation.
