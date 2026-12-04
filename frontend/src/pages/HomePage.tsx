@@ -16,7 +16,7 @@ import {
   recordAppLaunch,
   type ActivityRecord,
 } from '../services/activityHistory';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 const RECENT_ACTIVITY_LIMIT = 5;
 
@@ -96,7 +96,7 @@ export function HomePage() {
   };
 
   // ---- Task overview ----
-  const taskStore = createUserTaskStore(userId);
+  const taskStore = useMemo(() => createUserTaskStore(userId), [userId]);
   const [taskStats, setTaskStats] = useState<TaskStats>({ total: 0, pending: 0, running: 0, completed: 0, failed: 0, paused: 0 });
 
   const refreshTaskStats = useCallback(() => {

@@ -125,11 +125,6 @@ export function TasksPage() {
     loadTasks();
   }, []);
 
-  // Load activities on mount
-  useEffect(() => {
-    setActivities(loadActivities(userId));
-  }, [userId]);
-
   // When navigated to the tasks page from the Home dashboard "Create Task"
   // quick action, automatically open the task creation form.
   const { currentPage } = useNavigation();
@@ -139,6 +134,13 @@ export function TasksPage() {
     sessionStorage.removeItem('auraos.open_task_form');
     openCreateTaskForm();
   }, [currentPage]);
+
+  // Load activities when the activity tab becomes active or the user changes.
+  // TasksPage is persistently mounted, so navigating away and back must refresh.
+  useEffect(() => {
+    if (currentPage !== 'tasks' || activeTab !== 'activity') return;
+    setActivities(loadActivities(userId));
+  }, [currentPage, activeTab, userId]);
 
   // When navigated to the tasks page from the Home dashboard "View all"
   // activity action, switch to the activity history tab.
