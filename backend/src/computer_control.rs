@@ -709,6 +709,7 @@ fn current_timestamp() -> u64 {
 // ============================================================================
 
 /// Main entry point for executing a tool through the gateway
+#[cfg(target_os = "windows")]
 pub async fn execute_tool(
     tool_id: &str,
     arguments: serde_json::Value,
@@ -903,6 +904,7 @@ pub async fn execute_tool(
     result
 }
 
+#[cfg(target_os = "windows")]
 async fn execute_tool_internal(
     tool_id: &str,
     tool_name: &str,
@@ -2198,6 +2200,8 @@ async fn inspect_active_window(max_depth: usize, max_elements: usize) -> ToolRes
 // Tauri Commands
 // ============================================================================
 
+/// Tauri command for executing a computer control tool.
+/// Available on all platforms; Windows-only tools return an error on Linux.
 #[tauri::command(async)]
 pub async fn computer_control_execute_tool(
     tool_id: String,
@@ -2207,12 +2211,34 @@ pub async fn computer_control_execute_tool(
     approval_id: Option<String>,
 ) -> ToolResult {
     eprintln!("[computer_control_execute_tool] ENTRY: tool_id={}", tool_id);
-    let result = execute_tool(&tool_id, arguments, user_id, session_id, approval_id).await;
-    eprintln!(
-        "[computer_control_execute_tool] EXIT: tool_id={}, success={}",
-        tool_id, result.success
-    );
-    result
+
+    #[cfg(target_os = "windows")]
+    {
+        let result = execute_tool(&tool_id, arguments, user_id, session_id, approval_id).await;
+        eprintln!(
+            "[computer_control_execute_tool] EXIT: tool_id={}, success={}",
+            tool_id, result.success
+        );
+        result
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        eprintln!(
+            "[computer_control_execute_tool] tool_id={} not supported on this platform",
+            tool_id
+        );
+        ToolResult {
+            success: false,
+            data: None,
+            error: Some(format!(
+                "Tool '{}' is not supported on this platform",
+                tool_id
+            )),
+            requires_approval: None,
+            approval_id: None,
+        }
+    }
 }
 
 #[tauri::command(async)]

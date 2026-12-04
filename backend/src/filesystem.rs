@@ -124,14 +124,13 @@ mod safe_ops_unix {
 
     /// Unix: Atomic move with RENAME_NOREPLACE (Linux 3.15+)
     pub fn move_file_atomic_no_replace(src: &Path, dst: &Path) -> Result<(), String> {
-        let src_cstr =
-            std::ffi::CString::new(src.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-        let dst_cstr =
-            std::ffi::CString::new(dst.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-
-        // Try renameat2 with RENAME_NOREPLACE first (Linux 3.15+)
         #[cfg(target_os = "linux")]
         {
+            let src_cstr = std::ffi::CString::new(src.as_os_str().as_bytes())
+                .map_err(|e| format!("Invalid source path: {}", e))?;
+            let dst_cstr = std::ffi::CString::new(dst.as_os_str().as_bytes())
+                .map_err(|e| format!("Invalid destination path: {}", e))?;
+
             let result = unsafe {
                 renameat2(
                     libc::AT_FDCWD,

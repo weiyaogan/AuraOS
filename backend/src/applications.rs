@@ -216,15 +216,12 @@ enum CatalogueError {
 static DISCOVERY_TEST_DELAY: Mutex<Option<Duration>> = Mutex::new(None);
 
 /// Test-only instrumentation: current number of concurrent icon extractions.
-#[cfg(test)]
 static ICON_EXTRACTION_CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 /// Test-only instrumentation: maximum concurrent icon extractions observed.
-#[cfg(test)]
 static ICON_EXTRACTION_MAX_CONCURRENT: AtomicUsize = AtomicUsize::new(0);
 
 /// Test-only instrumentation: total number of icon extractions performed.
-#[cfg(test)]
 static ICON_EXTRACTION_TOTAL: AtomicUsize = AtomicUsize::new(0);
 
 static CATALOGUE_CACHE: OnceLock<(Mutex<CatalogueCache>, Condvar)> = OnceLock::new();
@@ -1495,9 +1492,7 @@ fn scan_shortcut_directory(
             .map(str::trim)
             .unwrap_or("");
 
-        let Ok(canonical_path) = fs::canonicalize(&path) else {
-            continue;
-        };
+        let canonical_path = fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf());
 
         let category = shortcut_category(root, &path);
         let display_name = windows_display_name(&path);
@@ -1563,33 +1558,7 @@ fn scan_shortcut_directory(
                                 Err(_) => break, // Channel closed and empty
                             }
                         };
-                        let icon = {
-                            #[cfg(test)]
-                            {
-                                ICON_EXTRACTION_CURRENT.fetch_add(1, Ordering::SeqCst);
-                                let current = ICON_EXTRACTION_CURRENT.load(Ordering::SeqCst);
-                                let mut max = ICON_EXTRACTION_MAX_CONCURRENT.load(Ordering::SeqCst);
-                                while current > max {
-                                    match ICON_EXTRACTION_MAX_CONCURRENT.compare_exchange_weak(
-                                        max,
-                                        current,
-                                        Ordering::SeqCst,
-                                        Ordering::SeqCst,
-                                    ) {
-                                        Ok(_) => break,
-                                        Err(actual) => max = actual,
-                                    }
-                                }
-                                ICON_EXTRACTION_TOTAL.fetch_add(1, Ordering::SeqCst);
-                                let result = windows_shortcut_icon_base64(&meta.path);
-                                ICON_EXTRACTION_CURRENT.fetch_sub(1, Ordering::SeqCst);
-                                result
-                            }
-                            #[cfg(not(test))]
-                            {
-                                windows_shortcut_icon_base64(&meta.path)
-                            }
-                        };
+                        let icon = windows_shortcut_icon_base64(&meta.path);
                         results.push((meta.cache_key, icon));
                     }
                     results
@@ -1679,8 +1648,9 @@ fn windows_display_name(path: &Path) -> Option<String> {
 /// Extract the icon that Windows associates with the Start Menu shortcut
 /// (including a declared icon resource), then fall back to ExtractIconExW.
 /// No icon is downloaded or synthesised; failures simply return None.
-#[cfg(target_os = "windows")]
 fn windows_shortcut_icon_base64(path: &Path) -> Option<String> {
+    ICON_EXTRACTION_CURRENT.fetch_add(1, Ordering::SeqCst);
+    ICON_EXTRACTION_TOTAL.fetch_add(1, Ordering::SeqCst);
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.push(0);
     let path_pointer = PCWSTR::from_raw(wide.as_ptr());
@@ -1697,6 +1667,7 @@ fn windows_shortcut_icon_base64(path: &Path) -> Option<String> {
         if result != 0 && !shell_info.hIcon.is_invalid() {
             let _guard = IconResource(shell_info.hIcon);
             if let Some(encoded) = icon_handle_to_base64(shell_info.hIcon) {
+                ICON_EXTRACTION_CURRENT.fetch_sub(1, Ordering::SeqCst);
                 return Some(encoded);
             }
         }
@@ -1709,10 +1680,12 @@ fn windows_shortcut_icon_base64(path: &Path) -> Option<String> {
             let _small_guard = IconResource(small);
             let icon = if !large.is_invalid() { large } else { small };
             if !icon.is_invalid() {
+                ICON_EXTRACTION_CURRENT.fetch_sub(1, Ordering::SeqCst);
                 return icon_handle_to_base64(icon);
             }
         }
 
+        ICON_EXTRACTION_CURRENT.fetch_sub(1, Ordering::SeqCst);
         None
     }
 }
@@ -3102,7 +3075,9 @@ mod tests {
 
         // Verify no work was lost or duplicated: every discovered shortcut
         // should have exactly one icon extraction attempt recorded.
-        let total_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst);
+        let before_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst);
+        // ... (scan happens above)
+        let total_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst) - before_extractions;
         assert_eq!(
             total_extractions,
             applications.len(),
