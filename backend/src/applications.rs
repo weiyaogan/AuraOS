@@ -5,6 +5,7 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,14 @@ const MAX_SCAN_DEPTH: usize = 6;
 /// simultaneous SHGetFileInfoW / ExtractIconExW calls.
 const MAX_CONCURRENT_ICON_EXTRACTIONS: usize = 4;
 const BUILTIN_CALCULATOR_ID: &str = "builtin:calculator";
+
+/// Monotonically increasing discovery generation counter.
+///
+/// Never reset, so generations are never reused. A stale background
+/// discovery always carries an older generation than the current
+/// cache state and is rejected by the `cache.generation != generation`
+/// check in `start_discovery`'s completion handler.
+static DISCOVERY_GENERATION_COUNTER: AtomicU64 = AtomicU64::new(1);
 const FUZZY_MATCH_SCORE: u8 = 4;
 const AUTO_LAUNCH_MAX_SCORE: u8 = 3;
 const MAX_FUZZY_DISTANCE: usize = 2;
@@ -206,6 +215,18 @@ enum CatalogueError {
 #[cfg(test)]
 static DISCOVERY_TEST_DELAY: Mutex<Option<Duration>> = Mutex::new(None);
 
+/// Test-only instrumentation: current number of concurrent icon extractions.
+#[cfg(test)]
+static ICON_EXTRACTION_CURRENT: AtomicUsize = AtomicUsize::new(0);
+
+/// Test-only instrumentation: maximum concurrent icon extractions observed.
+#[cfg(test)]
+static ICON_EXTRACTION_MAX_CONCURRENT: AtomicUsize = AtomicUsize::new(0);
+
+/// Test-only instrumentation: total number of icon extractions performed.
+#[cfg(test)]
+static ICON_EXTRACTION_TOTAL: AtomicUsize = AtomicUsize::new(0);
+
 static CATALOGUE_CACHE: OnceLock<(Mutex<CatalogueCache>, Condvar)> = OnceLock::new();
 
 fn catalogue_cache() -> &'static (Mutex<CatalogueCache>, Condvar) {
@@ -225,9 +246,11 @@ pub fn warm_up() {
 
 fn start_discovery(cache: &mut CatalogueCache) {
     cache.discovery_in_progress = true;
-    cache.generation = cache.generation.wrapping_add(1);
+    // Draw from the external counter so generations are never reused,
+    // even if the cache is reset between discoveries.
+    let generation = DISCOVERY_GENERATION_COUNTER.fetch_add(1, Ordering::SeqCst);
+    cache.generation = generation;
     cache.last_error = None;
-    let generation = cache.generation;
 
     std::thread::spawn(move || {
         #[cfg(test)]
@@ -1526,7 +1549,30 @@ fn scan_shortcut_directory(
                                 Err(_) => break, // Channel closed and empty
                             }
                         };
-                        let icon = windows_shortcut_icon_base64(&meta.path);
+                        let icon = {
+                            #[cfg(test)]
+                            {
+                                ICON_EXTRACTION_CURRENT.fetch_add(1, Ordering::SeqCst);
+                                let current = ICON_EXTRACTION_CURRENT.load(Ordering::SeqCst);
+                                let mut max = ICON_EXTRACTION_MAX_CONCURRENT.load(Ordering::SeqCst);
+                                while current > max {
+                                    match ICON_EXTRACTION_MAX_CONCURRENT.compare_exchange_weak(
+                                        max, current, Ordering::SeqCst, Ordering::SeqCst,
+                                    ) {
+                                        Ok(_) => break,
+                                        Err(actual) => max = actual,
+                                    }
+                                }
+                                ICON_EXTRACTION_TOTAL.fetch_add(1, Ordering::SeqCst);
+                                let result = windows_shortcut_icon_base64(&meta.path);
+                                ICON_EXTRACTION_CURRENT.fetch_sub(1, Ordering::SeqCst);
+                                result
+                            }
+                            #[cfg(not(test))]
+                            {
+                                windows_shortcut_icon_base64(&meta.path)
+                            }
+                        };
                         results.push((meta.cache_key, icon));
                     }
                     results
@@ -1952,7 +1998,6 @@ fn fnv1a(value: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1968,10 +2013,24 @@ mod tests {
         cache.last_error = None;
     }
 
-    /// RAII guard that saves the catalogue cache state on construction and
-    /// restores it on drop. Ensures one test cannot leave shared discovery
-    /// state corrupted for another test running in parallel.
+    /// Serializes all catalogue tests so two tests cannot modify shared
+    /// catalogue state simultaneously. Combined with the monotonically
+    /// increasing generation counter, this guarantees that a stale
+    /// background discovery from one test can never overwrite another
+    /// test's cache state.
+    #[cfg(test)]
+    static CATALOGUE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// RAII guard that serializes catalogue tests and isolates shared
+    /// discovery state. Acquires a test-wide lock on construction, saves
+    /// the catalogue cache state, and restores it on drop.
+    ///
+    /// On drop, the cache generation is set to u64::MAX rather than the
+    /// previous value. This guarantees that any stale background discovery
+    /// (carrying an older generation) is rejected by the generation check,
+    /// even if it completes after the guard has been dropped.
     struct CatalogueTestGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
         previous_applications: Option<Arc<Vec<ApplicationEntry>>>,
         previous_discovery_in_progress: bool,
         previous_generation: u64,
@@ -1981,9 +2040,19 @@ mod tests {
 
     impl CatalogueTestGuard {
         fn new() -> Self {
+            // Serialize catalogue tests: only one test may hold this lock
+            // at a time, preventing concurrent modification of shared state.
+            let _lock = CATALOGUE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            // Ensure no discovery delay leaks from a previous test.
+            *super::DISCOVERY_TEST_DELAY
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
             let (lock, _) = super::catalogue_cache();
             let cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             Self {
+                _lock,
                 previous_applications: cache.applications.clone(),
                 previous_discovery_in_progress: cache.discovery_in_progress,
                 previous_generation: cache.generation,
@@ -1995,13 +2064,24 @@ mod tests {
 
     impl Drop for CatalogueTestGuard {
         fn drop(&mut self) {
+            // Clear any test-set discovery delay before releasing the lock,
+            // so it cannot leak into the next test.
+            *super::DISCOVERY_TEST_DELAY
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
             let (lock, _) = super::catalogue_cache();
             let mut cache = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             cache.applications = self.previous_applications.clone();
             cache.discovery_in_progress = self.previous_discovery_in_progress;
-            cache.generation = self.previous_generation;
+            // Set generation to u64::MAX so no stale background discovery
+            // (with any real generation from the external counter) can
+            // match and overwrite this restored state.
+            cache.generation = u64::MAX;
             cache.completed_generation = self.previous_completed_generation;
             cache.last_error = self.previous_last_error.clone();
+            // _lock is dropped after this Drop impl completes, releasing
+            // the test lock only after state is fully restored.
         }
     }
 
@@ -2936,12 +3016,38 @@ mod tests {
             "icon extraction concurrency cap is too high: {}",
             MAX_CONCURRENT_ICON_EXTRACTIONS
         );
+
+        // Verify test-only concurrency tracking statics are well-formed.
+        assert_eq!(
+            ICON_EXTRACTION_CURRENT.load(Ordering::SeqCst),
+            0,
+            "concurrent counter should start at zero"
+        );
+        assert_eq!(
+            ICON_EXTRACTION_MAX_CONCURRENT.load(Ordering::SeqCst),
+            0,
+            "max counter should start at zero"
+        );
+        assert_eq!(
+            ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst),
+            0,
+            "total counter should start at zero"
+        );
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_shortcut_scan_uses_bounded_icon_extraction() {
         use std::path::PathBuf;
+
+        // Serialise with other catalogue tests so the shared concurrency
+        // counters are not modified by parallel test execution.
+        let _guard = CatalogueTestGuard::new();
+
+        // Reset test-only concurrency counters before this scan.
+        ICON_EXTRACTION_CURRENT.store(0, Ordering::SeqCst);
+        ICON_EXTRACTION_MAX_CONCURRENT.store(0, Ordering::SeqCst);
+        ICON_EXTRACTION_TOTAL.store(0, Ordering::SeqCst);
 
         // Create a temporary directory with multiple .lnk shortcuts.
         let temporary = TempDirectory::new();
@@ -2950,7 +3056,8 @@ mod tests {
 
         // Create several dummy .lnk files. They won't resolve to real targets,
         // but the scan should still discover them and attempt icon extraction.
-        for i in 0..8usize {
+        let shortcut_count = 8usize;
+        for i in 0..shortcut_count {
             let lnk_path = shortcuts_dir.join(format!("app{i}.lnk"));
             std::fs::write(&lnk_path, b"dummy shortcut content").unwrap();
         }
@@ -2975,8 +3082,25 @@ mod tests {
             !applications.is_empty(),
             "should discover at least one shortcut from {shortcuts_dir:?}"
         );
-        // All discovered shortcuts should have been processed through the
-        // bounded icon extraction path (icon_cache populated for each).
+
+        // Verify no work was lost or duplicated: every discovered shortcut
+        // should have exactly one icon extraction attempt recorded.
+        let total_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst);
+        assert_eq!(
+            total_extractions, applications.len(),
+            "every discovered shortcut should have exactly one icon extraction; \
+             got {total_extractions} extractions for {} applications",
+            applications.len()
+        );
+
+        // Verify the concurrency bound was respected at runtime.
+        let max_concurrent = ICON_EXTRACTION_MAX_CONCURRENT.load(Ordering::SeqCst);
+        assert!(
+            max_concurrent <= MAX_CONCURRENT_ICON_EXTRACTIONS,
+            "icon extraction concurrency ({max_concurrent}) exceeded the limit \
+             ({MAX_CONCURRENT_ICON_EXTRACTIONS})"
+        );
+
         for app in &applications {
             let _ = &app.summary.icon_base64;
             let _ = &app.summary.icon_mime_type;
@@ -2986,6 +3110,10 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_discovery_performance_measurement() {
+        // Serialise with other catalogue tests so the shared concurrency
+        // counters are not modified by parallel test execution.
+        let _guard = CatalogueTestGuard::new();
+
         use std::time::Instant;
 
         let started = Instant::now();
