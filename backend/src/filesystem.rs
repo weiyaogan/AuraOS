@@ -4210,10 +4210,7 @@ mod tests {
                         );
                         return;
                     }
-                    panic!(
-                        "symlink creation failed with unexpected error: {}",
-                        error
-                    );
+                    panic!("symlink creation failed with unexpected error: {}", error);
                 }
                 #[cfg(unix)]
                 {

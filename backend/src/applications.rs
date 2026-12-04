@@ -1443,12 +1443,20 @@ fn scan_shortcut_directory(
     // First, recurse into subdirectories so they are processed independently.
     for entry in &entries {
         let path = entry.path();
-        let Ok(file_type) = entry.file_type() else { continue };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         if !file_type.is_dir() {
             continue;
         }
         if let Err(error) = scan_shortcut_directory(
-            root, &path, depth + 1, seen_ids, icon_cache, applications, errors,
+            root,
+            &path,
+            depth + 1,
+            seen_ids,
+            icon_cache,
+            applications,
+            errors,
         ) {
             errors.push(format!("Could not read {}: {}.", path.display(), error));
         }
@@ -1468,11 +1476,15 @@ fn scan_shortcut_directory(
     let mut shortcuts: Vec<ShortcutMeta> = Vec::new();
     for entry in &entries {
         let path = entry.path();
-        let Ok(file_type) = entry.file_type() else { continue };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         if !file_type.is_file() && !file_type.is_symlink() {
             continue;
         }
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else { continue };
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
         if !ext.eq_ignore_ascii_case("lnk") || !path.is_file() {
             continue;
         }
@@ -1483,7 +1495,9 @@ fn scan_shortcut_directory(
             .map(str::trim)
             .unwrap_or("");
 
-        let Ok(canonical_path) = fs::canonicalize(&path) else { continue };
+        let Ok(canonical_path) = fs::canonicalize(&path) else {
+            continue;
+        };
 
         let category = shortcut_category(root, &path);
         let display_name = windows_display_name(&path);
@@ -1557,7 +1571,10 @@ fn scan_shortcut_directory(
                                 let mut max = ICON_EXTRACTION_MAX_CONCURRENT.load(Ordering::SeqCst);
                                 while current > max {
                                     match ICON_EXTRACTION_MAX_CONCURRENT.compare_exchange_weak(
-                                        max, current, Ordering::SeqCst, Ordering::SeqCst,
+                                        max,
+                                        current,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
                                     ) {
                                         Ok(_) => break,
                                         Err(actual) => max = actual,
@@ -1596,12 +1613,8 @@ fn scan_shortcut_directory(
 
     // Build application entries with icons from the cache.
     for meta in &shortcuts {
-        let icon_base64 = icon_cache
-            .get(&meta.cache_key)
-            .cloned()
-            .unwrap_or_default();
-        let icon_mime_type =
-            icon_base64.as_ref().map(|_| ICON_MIME_TYPE_PNG.to_string());
+        let icon_base64 = icon_cache.get(&meta.cache_key).cloned().unwrap_or_default();
+        let icon_mime_type = icon_base64.as_ref().map(|_| ICON_MIME_TYPE_PNG.to_string());
 
         applications.push(ApplicationEntry {
             summary: ApplicationSummary {
@@ -1613,7 +1626,9 @@ fn scan_shortcut_directory(
                 category: meta.category.clone(),
             },
             normalized_name: meta.normalized_name.clone(),
-            target: LaunchTarget::WindowsShortcut { path: meta.path.clone() },
+            target: LaunchTarget::WindowsShortcut {
+                path: meta.path.clone(),
+            },
         });
     }
 
@@ -2042,7 +2057,9 @@ mod tests {
         fn new() -> Self {
             // Serialize catalogue tests: only one test may hold this lock
             // at a time, preventing concurrent modification of shared state.
-            let _lock = CATALOGUE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _lock = CATALOGUE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
 
             // Ensure no discovery delay leaks from a previous test.
             *super::DISCOVERY_TEST_DELAY
@@ -3087,7 +3104,8 @@ mod tests {
         // should have exactly one icon extraction attempt recorded.
         let total_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst);
         assert_eq!(
-            total_extractions, applications.len(),
+            total_extractions,
+            applications.len(),
             "every discovered shortcut should have exactly one icon extraction; \
              got {total_extractions} extractions for {} applications",
             applications.len()
@@ -3122,10 +3140,10 @@ mod tests {
 
         match result {
             Ok(applications) => {
-                let shortcut_count = applications.iter().filter(|a| matches!(
-                    &a.target,
-                    super::LaunchTarget::WindowsShortcut { .. }
-                )).count();
+                let shortcut_count = applications
+                    .iter()
+                    .filter(|a| matches!(&a.target, super::LaunchTarget::WindowsShortcut { .. }))
+                    .count();
                 eprintln!("[PERF] Discovery completed in {total_duration:?}");
                 eprintln!("[PERF] Applications found: {}", applications.len());
                 eprintln!("[PERF] .lnk shortcuts: {shortcut_count}");

@@ -458,7 +458,10 @@ mod tests {
         let provider = "test_empty";
         let result = save_credential(provider, "");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), CredentialError::InvalidProvider(_)));
+        assert!(matches!(
+            result.unwrap_err(),
+            CredentialError::InvalidProvider(_)
+        ));
     }
 
     #[test]
@@ -473,23 +476,26 @@ mod tests {
         // Test save -> get -> delete cycle with Unicode characters
         let provider = "test_unicode";
         let key = "sk-\u{1F680}\u{1F4A1}\u{03B1}\u{03B2}\u{03B3}"; // Rocket, bulb, Greek letters
-        
+
         // Clean up any existing
         let _ = delete_credential(provider);
-        
+
         // Save
         assert!(save_credential(provider, key).is_ok());
-        
+
         // Retrieve
         let retrieved = get_credential(provider).expect("Failed to get credential");
-        assert_eq!(retrieved, key, "Retrieved key should match original Unicode");
-        
+        assert_eq!(
+            retrieved, key,
+            "Retrieved key should match original Unicode"
+        );
+
         // Has credential
         assert!(has_credential(provider).expect("has_credential failed"));
-        
+
         // Delete
         assert!(delete_credential(provider).is_ok());
-        
+
         // Verify deleted
         assert!(!has_credential(provider).expect("has_credential failed after delete"));
     }
@@ -499,19 +505,19 @@ mod tests {
         let provider = "test_overwrite";
         let key1 = "first_key";
         let key2 = "second_key";
-        
+
         let _ = delete_credential(provider);
-        
+
         // Save first key
         assert!(save_credential(provider, key1).is_ok());
         let retrieved = get_credential(provider).expect("Failed to get credential");
         assert_eq!(retrieved, key1);
-        
+
         // Overwrite with second key
         assert!(save_credential(provider, key2).is_ok());
         let retrieved = get_credential(provider).expect("Failed to get credential");
         assert_eq!(retrieved, key2);
-        
+
         // Clean up
         assert!(delete_credential(provider).is_ok());
     }

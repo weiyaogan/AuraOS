@@ -452,25 +452,28 @@ fn main() {
         .setup(move |app| {
             write_boot_log("STAGE: setup callback started");
 
-            let window =
-                match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("standalone.html".into()))
-                    .title("AuraOS")
-                    .inner_size(1280.0, 720.0)
-                    .min_inner_size(1024.0, 640.0)
-                    .resizable(true)
-                    .decorations(false)
-                    .center()
-                    .build()
-                {
-                    Ok(w) => {
-                        write_boot_log("STAGE: WebViewWindow created successfully");
-                        w
-                    }
-                    Err(e) => {
-                        write_boot_log(&format!("STAGE: WebViewWindow creation FAILED: {}", e));
-                        return Err(e.into());
-                    }
-                };
+            let window = match WebviewWindowBuilder::new(
+                app,
+                "main",
+                WebviewUrl::App("standalone.html".into()),
+            )
+            .title("AuraOS")
+            .inner_size(1280.0, 720.0)
+            .min_inner_size(1024.0, 640.0)
+            .resizable(true)
+            .decorations(false)
+            .center()
+            .build()
+            {
+                Ok(w) => {
+                    write_boot_log("STAGE: WebViewWindow created successfully");
+                    w
+                }
+                Err(e) => {
+                    write_boot_log(&format!("STAGE: WebViewWindow creation FAILED: {}", e));
+                    return Err(e.into());
+                }
+            };
 
             let _ = window.show();
             let _ = window.set_focus();
