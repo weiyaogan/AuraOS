@@ -16,12 +16,12 @@ import {
   recordAppLaunch,
   type ActivityRecord,
 } from '../services/activityHistory';
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 const RECENT_ACTIVITY_LIMIT = 5;
 
 export function HomePage() {
-  const { navigate } = useNavigation();
+  const { navigate, currentPage } = useNavigation();
   const { user } = useAuth();
   const { name } = useUserName();
   const userId = user?.uid ?? null;
@@ -40,7 +40,7 @@ export function HomePage() {
   // ---- Recent conversation ----
   const [recentConversation, setRecentConversation] = useState<ConversationSummary | null>(null);
 
-  useEffect(() => {
+  const refreshRecentConversation = useCallback(() => {
     if (!userId) {
       setRecentConversation(null);
       return;
@@ -51,16 +51,32 @@ export function HomePage() {
     setRecentConversation(active ?? null);
   }, [userId]);
 
+  useEffect(() => {
+    if (currentPage !== 'home') return;
+    refreshRecentConversation();
+  }, [currentPage, refreshRecentConversation]);
+
   const openRecentConversation = () => {
     if (!recentConversation) return;
+    // Navigation-intent: tell ChatPage to open this exact conversation.
+    sessionStorage.setItem('auraos.open_conversation', recentConversation.id);
     chatStore.setActiveConversationId(userId, recentConversation.id);
+    navigate('chat');
+  };
+
+  const handleNewChat = () => {
+    if (!userId) return;
+    const newConv = chatStore.createConversation(userId);
+    // Navigation-intent: tell ChatPage to open this exact conversation.
+    sessionStorage.setItem('auraos.open_conversation', newConv.id);
+    chatStore.setActiveConversationId(userId, newConv.id);
     navigate('chat');
   };
 
   // ---- Recent activity ----
   const [recentActivities, setRecentActivities] = useState<ActivityRecord[]>([]);
 
-  useEffect(() => {
+  const refreshRecentActivities = useCallback(() => {
     if (!userId) {
       setRecentActivities([]);
       return;
@@ -68,7 +84,14 @@ export function HomePage() {
     setRecentActivities(getRecentActivities(userId, RECENT_ACTIVITY_LIMIT));
   }, [userId]);
 
+  useEffect(() => {
+    if (currentPage !== 'home') return;
+    refreshRecentActivities();
+  }, [currentPage, refreshRecentActivities]);
+
   const openActivityHistory = () => {
+    // Navigation-intent: tell TasksPage to open the activity tab.
+    sessionStorage.setItem('auraos.open_activity_tab', 'true');
     navigate('tasks');
   };
 
@@ -76,7 +99,7 @@ export function HomePage() {
   const taskStore = createUserTaskStore(userId);
   const [taskStats, setTaskStats] = useState<TaskStats>({ total: 0, pending: 0, running: 0, completed: 0, failed: 0, paused: 0 });
 
-  useEffect(() => {
+  const refreshTaskStats = useCallback(() => {
     if (!userId) {
       setTaskStats({ total: 0, pending: 0, running: 0, completed: 0, failed: 0, paused: 0 });
       return;
@@ -86,7 +109,12 @@ export function HomePage() {
     } catch {
       setTaskStats({ total: 0, pending: 0, running: 0, completed: 0, failed: 0, paused: 0 });
     }
-  }, [userId]);
+  }, [userId, taskStore]);
+
+  useEffect(() => {
+    if (currentPage !== 'home') return;
+    refreshTaskStats();
+  }, [currentPage, refreshTaskStats]);
 
   const openTasks = () => {
     navigate('tasks');
@@ -136,11 +164,7 @@ export function HomePage() {
             icon={<Plus className="w-5 h-5" aria-hidden="true" />}
             label="New Chat"
             description="Start a new conversation"
-            onClick={() => {
-              const newConv = chatStore.createConversation(userId);
-              chatStore.setActiveConversationId(userId, newConv.id);
-              navigate('chat');
-            }}
+            onClick={handleNewChat}
             accent="#496957"
           />
           <QuickActionCard
@@ -267,10 +291,10 @@ export function HomePage() {
         <ApplicationPickerModal
           isOpen={appPickerOpen}
           onClose={() => setAppPickerOpen(false)}
-          onApplicationLaunched={(appName) => {
+          onApplicationLaunched={(appId, appName) => {
             // Record the app launch activity
             try {
-              recordAppLaunch(userId, appName, appName, true);
+              recordAppLaunch(userId, appName, appId, true);
             } catch {
               // Activity recording is non-critical
             }

@@ -140,6 +140,15 @@ export function TasksPage() {
     openCreateTaskForm();
   }, [currentPage]);
 
+  // When navigated to the tasks page from the Home dashboard "View all"
+  // activity action, switch to the activity history tab.
+  useEffect(() => {
+    if (currentPage !== 'tasks') return;
+    if (sessionStorage.getItem('auraos.open_activity_tab') !== 'true') return;
+    sessionStorage.removeItem('auraos.open_activity_tab');
+    setActiveTab('activity');
+  }, [currentPage]);
+
   const filteredTasks = useMemo(() => {
     let result = tasks;
     if (filterStatus !== 'all') result = result.filter(t => t.status === filterStatus);

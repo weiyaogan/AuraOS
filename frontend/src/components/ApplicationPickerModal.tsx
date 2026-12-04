@@ -32,7 +32,7 @@ interface LaunchResult {
 interface ApplicationPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onApplicationLaunched?: (appName: string) => void;
+  onApplicationLaunched?: (appId: string, appName: string) => void;
 }
 
 const BASE64_DATA_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -74,6 +74,8 @@ function getAppFallbackTone(app: AppSummary): {
   };
 }
 
+type LaunchStatus = 'idle' | 'loading' | 'success' | 'error';
+
 export function ApplicationPickerModal({
   isOpen,
   onClose,
@@ -85,7 +87,18 @@ export function ApplicationPickerModal({
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [launchStatus, setLaunchStatus] = useState<LaunchStatus>('idle');
   const [launchMessage, setLaunchMessage] = useState<string | null>(null);
+
+  // Track in-flight launch to prevent duplicate submissions.
+  const launchInProgressRef = useRef(false);
+  // Track pending timers so they can be cleaned up on unmount/close.
+  const timerRefs = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  const clearTimers = useCallback(() => {
+    timerRefs.current.forEach((t) => clearTimeout(t));
+    timerRefs.current = [];
+  }, []);
 
   const loadApplications = useCallback(async () => {
     setIsLoading(true);
@@ -102,12 +115,26 @@ export function ApplicationPickerModal({
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      clearTimers();
+      return;
+    }
     loadApplications();
     // Focus the search input when the modal opens.
-    const timer = setTimeout(() => searchInputRef.current?.focus(), 50);
-    return () => clearTimeout(timer);
-  }, [isOpen, loadApplications]);
+    const t = setTimeout(() => searchInputRef.current?.focus(), 50);
+    timerRefs.current.push(t);
+    return () => {
+      // Do not clear all timers here; only the focus timer should be cleared
+      // when the modal closes while a launch may still be in flight.
+    };
+  }, [isOpen, loadApplications, clearTimers]);
+
+  // Clean up all pending timers when the component unmounts.
+  useEffect(() => {
+    return () => {
+      clearTimers();
+    };
+  }, [clearTimers]);
 
   const filteredApps = applications.filter((app) => {
     const query = searchQuery.toLowerCase().trim();
@@ -116,38 +143,71 @@ export function ApplicationPickerModal({
   });
 
   const launchApplication = async (appId: string, appName: string) => {
+    // Prevent duplicate launches while one is in flight.
+    if (launchInProgressRef.current || launchingId === appId) return;
+
+    launchInProgressRef.current = true;
     setLaunchingId(appId);
+    setLaunchStatus('loading');
     setLaunchMessage('Launching...');
+    setError(null);
+
     try {
       const result = await invoke<LaunchResult>('launch_application_by_id', {
         id: appId,
       });
       if (result.status === 'launched') {
+        setLaunchStatus('success');
         setLaunchMessage(result.message || 'Launched successfully');
-        onApplicationLaunched?.(appName);
+        onApplicationLaunched?.(appId, appName);
         // Close after a short delay so the user sees the success message.
-        setTimeout(() => {
+        const t = setTimeout(() => {
           setLaunchingId(null);
+          setLaunchStatus('idle');
           setLaunchMessage(null);
           onClose();
         }, 800);
+        timerRefs.current.push(t);
         return;
       }
+      setLaunchStatus('error');
       setLaunchMessage(result.message || 'Failed to launch');
     } catch (err) {
       console.error('[ApplicationPickerModal] Failed to launch application:', err);
+      setLaunchStatus('error');
       setLaunchMessage('Failed to launch application');
+    } finally {
+      launchInProgressRef.current = false;
     }
     // Clear the launching state after a delay so the error is visible.
-    setTimeout(() => {
+    const t = setTimeout(() => {
       setLaunchingId(null);
+      setLaunchStatus('idle');
       setLaunchMessage(null);
     }, 1500);
+    timerRefs.current.push(t);
   };
 
   if (!isOpen) return null;
 
   const isLaunching = (id: string) => launchingId === id;
+
+  // Status-specific presentation: never present an unsuccessful launch as success.
+  const statusConfig: Record<
+    LaunchStatus,
+    { bg: string; color: string; icon: React.ReactNode; label: string }
+  > = {
+    idle: { bg: '#f0fdf4', color: '#10b981', icon: <Play className="w-4 h-4" />, label: 'Launch' },
+    loading: {
+      bg: '#eff6ff',
+      color: '#3b82f6',
+      icon: <Loader2 className="w-4 h-4 animate-spin" />,
+      label: 'Launching...',
+    },
+    success: { bg: '#f0fdf4', color: '#10b981', icon: <CheckCircle2 className="w-4 h-4" />, label: 'Launched' },
+    error: { bg: '#fef2f2', color: '#ef4444', icon: <AlertCircle className="w-4 h-4" />, label: 'Failed' },
+  };
+  const status = statusConfig[launchStatus];
 
   return (
     <FocusTrap active={true} onEscape={onClose}>
@@ -246,14 +306,21 @@ export function ApplicationPickerModal({
                   const isLaunchingApp = isLaunching(app.id);
                   const tone = getAppFallbackTone(app);
                   const iconSrc = getAppIconSource(app);
+                  // Use inline style for background color instead of a
+                  // runtime-generated Tailwind class (bg-[...]) that the
+                  // JIT compiler may not generate.
+                  const cardStyle = isLaunchingApp
+                    ? { backgroundColor: '#eff6ff', borderColor: '#496957' }
+                    : { backgroundColor: tone.backgroundColor, borderColor: tone.borderColor };
                   return (
                     <button
                       key={app.id}
                       type="button"
                       onClick={() => launchApplication(app.id, app.name)}
-                      disabled={isLaunchingApp}
+                      disabled={isLaunchingApp || launchInProgressRef.current}
+                      style={cardStyle}
                       className={`group flex flex-col items-start gap-2 rounded-lg border p-3 transition-colors hover:border-[#496957]/50 hover:bg-[#f8f9f5] active:bg-[#e9ede5] disabled:opacity-60 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#496957]/60 ${
-                        isLaunchingApp ? 'border-[#496957]/50 bg-[#eff6ff]' : `border-transparent bg-[${tone.backgroundColor}]`
+                        isLaunchingApp ? 'border-[#496957]/50' : 'border-transparent'
                       }`}
                       aria-label={`Launch ${app.name}`}
                     >
@@ -267,7 +334,7 @@ export function ApplicationPickerModal({
                           />
                         ) : (
                           <div
-                            className={`w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 text-sm font-bold`}
+                            className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 text-sm font-bold"
                             style={{
                               backgroundColor: tone.borderColor,
                               color: tone.color,
@@ -294,8 +361,7 @@ export function ApplicationPickerModal({
                         </div>
                       ) : (
                         <div className="mt-2 w-full flex items-center justify-between">
-                          <Play className="w-3.5 h-3.5 text-[#496957] opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
-                          <span className="text-[10px] text-[#7d8d82]">Launch</span>
+                          <span className="text-[10px] text-[#7d8d82]">{status.label}</span>
                         </div>
                       )}
                     </button>
@@ -305,12 +371,32 @@ export function ApplicationPickerModal({
             )}
           </div>
 
-          {/* Success confirmation */}
+          {/* Launch confirmation / error panel */}
           {launchMessage && !isLoading && (
-            <div className="p-4 border-t border-[#d7dfd6] bg-[#f0fdf4]">
-              <div className="flex items-center gap-2 p-2 rounded-lg">
-                <CheckCircle2 className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
-                <span className="text-sm text-[#10b981] font-medium">{launchMessage}</span>
+            <div
+              className={`p-4 border-t border-[#d7dfd6] rounded-lg flex items-center gap-2`}
+              style={{
+                backgroundColor: launchStatus === 'success' ? '#f0fdf4' : '#fef2f2',
+                borderColor: launchStatus === 'success' ? '#10b981' : '#ef4444',
+              }}
+            >
+              <div
+                className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0`}
+                style={{
+                  backgroundColor:
+                    launchStatus === 'success' ? '#10b981' : '#ef4444',
+                  color: '#ffffff',
+                }}
+              >
+                {status.icon}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p
+                  className="text-sm font-medium"
+                  style={{ color: launchStatus === 'success' ? '#10b981' : '#b45454' }}
+                >
+                  {launchMessage}
+                </p>
               </div>
             </div>
           )}
