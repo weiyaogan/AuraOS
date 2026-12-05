@@ -117,7 +117,7 @@ mod safe_ops_windows {
 
 #[cfg(not(target_os = "windows"))]
 mod safe_ops_unix {
-    use libc::AT_FDCWD;
+    use libc::{renameat2, AT_FDCWD, RENAME_NOREPLACE};
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
