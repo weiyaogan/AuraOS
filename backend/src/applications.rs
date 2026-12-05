@@ -3057,6 +3057,10 @@ mod tests {
         let mut applications = Vec::new();
         let mut errors = Vec::new();
 
+        // Verify no work was lost or duplicated: every discovered shortcut
+        // should have exactly one icon extraction attempt recorded.
+        let before_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst);
+
         let result = scan_shortcut_directory(
             &shortcuts_dir,
             &shortcuts_dir,
@@ -3073,10 +3077,6 @@ mod tests {
             "should discover at least one shortcut from {shortcuts_dir:?}"
         );
 
-        // Verify no work was lost or duplicated: every discovered shortcut
-        // should have exactly one icon extraction attempt recorded.
-        let before_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst);
-        // ... (scan happens above)
         let total_extractions = ICON_EXTRACTION_TOTAL.load(Ordering::SeqCst) - before_extractions;
         assert_eq!(
             total_extractions,
