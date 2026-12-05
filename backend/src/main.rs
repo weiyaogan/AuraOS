@@ -175,7 +175,18 @@ async fn ai_openrouter_chat_completion(
         .map_err(|e| e.to_string())
 }
 
-const BOOT_LOG_PATH: &str = r"C:\Users\weiyao\AuraOS\auraos_boot.log";
+/// Returns the path to the boot log file, using OS security facilities.
+/// On Windows, uses %LOCALAPPDATA%\AuraOS\auraos_boot.log.
+/// Falls back to the current directory if env vars are unavailable.
+fn boot_log_path() -> std::path::PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let dir = std::path::Path::new(&local_app_data).join("AuraOS");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join("auraos_boot.log");
+    }
+    // Fallback: current directory
+    std::path::PathBuf::from("auraos_boot.log")
+}
 
 fn write_boot_log(msg: &str) {
     let timestamp = std::time::SystemTime::now()
@@ -186,7 +197,7 @@ fn write_boot_log(msg: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(BOOT_LOG_PATH)
+        .open(boot_log_path())
     {
         let _ = file.write_all(line.as_bytes());
     }
@@ -455,7 +466,7 @@ fn main() {
             let window = match WebviewWindowBuilder::new(
                 app,
                 "main",
-                WebviewUrl::App("standalone.html".into()),
+                WebviewUrl::App("assets/standalone.html".into()),
             )
             .title("AuraOS")
             .inner_size(1280.0, 720.0)
