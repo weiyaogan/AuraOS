@@ -6,7 +6,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus } from './aiProviders';
+import type { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus } from './aiProviders';
 
 const PROVIDER_ID: ProviderId = 'openai';
 
@@ -120,7 +120,7 @@ export const openAIProvider: AIProvider = {
   
   async getAvailableModels(): Promise<ModelInfo[]> {
     try {
-      const models = await invoke<TauriModelInfo[]>('ai_get_openai_models', { providerId: PROVIDER_ID });
+      const models = await invoke<TauriModelInfo[]>('ai_get_openai_models', { args: { providerId: PROVIDER_ID } });
       return models.map(mapModelInfo);
     } catch (error) {
       console.error('[OpenAI] Failed to get models:', error);
@@ -130,7 +130,7 @@ export const openAIProvider: AIProvider = {
   
   async testConnection(): Promise<ConnectionResult> {
     try {
-      const result = await invoke<TauriConnectionResult>('ai_test_openai_connection', { providerId: PROVIDER_ID });
+      const result = await invoke<TauriConnectionResult>('ai_test_openai_connection', { args: { providerId: PROVIDER_ID } });
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -171,9 +171,7 @@ export const openAIProvider: AIProvider = {
       });
       
       const result = await invoke<TauriGenerationResult>('ai_openai_chat_completion', {
-        providerId: PROVIDER_ID,
-        model: params.model,
-        messages,
+        args: { providerId: PROVIDER_ID, params: { model: params.model, messages, temperature: params.temperature, maxOutputTokens: params.maxTokens } },
       });
       
       return {
@@ -193,7 +191,7 @@ export const openAIProvider: AIProvider = {
   
   async getStatus(): Promise<ProviderStatus> {
     try {
-      const credentialStatus = await invoke<TauriCredentialStatus>('ai_get_credential_status', { providerId: PROVIDER_ID });
+      const credentialStatus = await invoke<TauriCredentialStatus>('ai_get_credential_status', { args: { providerId: PROVIDER_ID } });
       const models = await this.getAvailableModels();
       
       return {
@@ -221,6 +219,4 @@ export const openAIProvider: AIProvider = {
   },
 };
 
-// Register the provider
-import { providerRegistry } from './aiProviders';
-providerRegistry.register(openAIProvider);
+// Provider is registered in aiProviders.ts

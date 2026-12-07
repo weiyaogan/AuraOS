@@ -955,20 +955,20 @@ function AIModelsSettings() {
     const loadStatus = async () => {
       try {
         // Load OpenAI status
-        const openAIStatusRes = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openai' });
+        const openAIStatusRes = await invoke<ProviderStatus>('ai_get_credential_status', { args: { providerId: 'openai' } });
         setOpenAIStatus(openAIStatusRes);
         
         if (openAIStatusRes.configured) {
-          const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { providerId: 'openai' });
+          const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { args: { providerId: 'openai' } });
           setOpenAIModels(models.map(m => ({ id: m.id, name: m.name })));
         }
         
         // Load OpenRouter status
-        const openRouterStatusRes = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openrouter' });
+        const openRouterStatusRes = await invoke<ProviderStatus>('ai_get_credential_status', { args: { providerId: 'openrouter' } });
         setOpenRouterStatus(openRouterStatusRes);
         
         if (openRouterStatusRes.configured) {
-          const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { providerId: 'openrouter' });
+          const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { args: { providerId: 'openrouter' } });
           setOpenRouterModels(models.map(m => ({ id: m.id, name: m.name })));
         }
         
@@ -998,15 +998,15 @@ function AIModelsSettings() {
     setTestResult(null);
     
     try {
-      await invoke('ai_save_credential', { providerId: 'openai', apiKey: openAIKey.trim() });
+      await invoke('ai_save_credential', { args: { providerId: 'openai', apiKey: openAIKey.trim() } });
       setOpenAIKey('');
       setTestResult({ success: true, message: 'OpenAI API key saved successfully.' });
       
-      const status = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openai' });
+      const status = await invoke<ProviderStatus>('ai_get_credential_status', { args: { providerId: 'openai' } });
       setOpenAIStatus(status);
       
       if (status.configured) {
-        const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { providerId: 'openai' });
+        const models = await invoke<Array<{ id: string; name: string }>>('ai_get_openai_models', { args: { providerId: 'openai' } });
         setOpenAIModels(models.map(m => ({ id: m.id, name: m.name })));
       }
     } catch (error) {
@@ -1024,15 +1024,15 @@ function AIModelsSettings() {
     setTestResult(null);
     
     try {
-      await invoke('ai_save_credential', { providerId: 'openrouter', apiKey: openRouterKey.trim() });
+      await invoke('ai_save_credential', { args: { providerId: 'openrouter', apiKey: openRouterKey.trim() } });
       setOpenRouterKey('');
       setTestResult({ success: true, message: 'OpenRouter API key saved successfully.' });
       
-      const status = await invoke<ProviderStatus>('ai_get_credential_status', { providerId: 'openrouter' });
+      const status = await invoke<ProviderStatus>('ai_get_credential_status', { args: { providerId: 'openrouter' } });
       setOpenRouterStatus(status);
       
       if (status.configured) {
-        const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { providerId: 'openrouter' });
+        const models = await invoke<Array<{ id: string; name: string }>>('ai_openrouter_get_available_models', { args: { providerId: 'openrouter' } });
         setOpenRouterModels(models.map(m => ({ id: m.id, name: m.name })));
       }
     } catch (error) {
@@ -1048,7 +1048,7 @@ function AIModelsSettings() {
     setTestResult(null);
     
     try {
-      await invoke('ai_delete_credential', { providerId: 'openai' });
+      await invoke('ai_delete_credential', { args: { providerId: 'openai' } });
       setOpenAIStatus({ provider_id: 'openai', configured: false });
       setOpenAIModels([]);
       if (selectedProviderId === 'openai') {
@@ -1070,7 +1070,7 @@ function AIModelsSettings() {
     setTestResult(null);
     
     try {
-      await invoke('ai_delete_credential', { providerId: 'openrouter' });
+      await invoke('ai_delete_credential', { args: { providerId: 'openrouter' } });
       setOpenRouterStatus({ provider_id: 'openrouter', configured: false });
       setOpenRouterModels([]);
       if (selectedProviderId === 'openrouter') {

@@ -241,10 +241,22 @@ export class LocalOnlyAuthProvider implements AuthProvider {
  */
 export async function createAuthProvider(): Promise<AuthProvider> {
   // Check if Firebase is configured
-  const { isFirebaseConfigured } = await import('./firebase');
-  if (isFirebaseConfigured()) {
-    const { FirebaseAuthProviderImpl } = await import('./firebaseAuthProvider');
-    return new FirebaseAuthProviderImpl();
+  let isFirebaseConfigured = false;
+  try {
+    const { isFirebaseConfigured: configured } = await import('./firebase');
+    isFirebaseConfigured = configured();
+  } catch {
+    // Firebase module failed to load - fall back to local-only auth
+    console.warn('[AuthProvider] Firebase module failed to load, using local-only auth');
+  }
+  if (isFirebaseConfigured) {
+    try {
+      const { FirebaseAuthProviderImpl } = await import('./firebaseAuthProvider');
+      return new FirebaseAuthProviderImpl();
+    } catch {
+      // Firebase auth provider failed to load - fall back to local-only auth
+      console.warn('[AuthProvider] Firebase auth provider failed to load, using local-only auth');
+    }
   }
   return new LocalOnlyAuthProvider();
 }

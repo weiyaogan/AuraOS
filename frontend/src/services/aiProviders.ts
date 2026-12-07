@@ -134,6 +134,17 @@ class ProviderRegistry {
 
 export const providerRegistry = new ProviderRegistry();
 
+// Register all providers centrally after registry initialization.
+import { openAIProvider } from './aiProviderOpenAI.ts';
+import { nvidiaProvider } from './aiProviderNVIDIA.ts';
+import { openRouterProvider } from './aiProviderOpenRouter.ts';
+import { auraLMProvider } from './aiProviderAuraLM.ts';
+
+providerRegistry.register(openAIProvider);
+providerRegistry.register(nvidiaProvider);
+providerRegistry.register(openRouterProvider);
+providerRegistry.register(auraLMProvider);
+
 // ============================================================================
 // Helper Functions
 // ============================================================================
@@ -163,12 +174,6 @@ export async function getAvailableProviders(): Promise<AIProvider[]> {
   
   return available;
 }
-
-// Auto-register NVIDIA provider
-import './aiProviderNVIDIA';
-
-// Auto-register OpenRouter provider
-import './aiProviderOpenRouter';
 
 export async function getConfiguredProviders(): Promise<AIProvider[]> {
   const all = providerRegistry.getAll();

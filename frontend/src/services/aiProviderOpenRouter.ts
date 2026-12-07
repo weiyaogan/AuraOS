@@ -9,7 +9,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus } from './aiProviders';
+import type { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus } from './aiProviders';
 
 const PROVIDER_ID: ProviderId = 'openrouter';
 
@@ -169,7 +169,7 @@ export const openRouterProvider: AIProvider = {
 
   async getAvailableModels(): Promise<ModelInfo[]> {
     try {
-      const models = await invoke<TauriModelInfo[]>('ai_openrouter_get_available_models', { providerId: PROVIDER_ID });
+      const models = await invoke<TauriModelInfo[]>('ai_openrouter_get_available_models', { args: { providerId: PROVIDER_ID } });
       return models.map(mapModelInfo);
     } catch (error) {
       console.error('[OpenRouter] Failed to get models:', error);
@@ -179,7 +179,7 @@ export const openRouterProvider: AIProvider = {
 
   async testConnection(): Promise<ConnectionResult> {
     try {
-      const result = await invoke<TauriConnectionResult>('ai_openrouter_test_connection', { providerId: PROVIDER_ID });
+      const result = await invoke<TauriConnectionResult>('ai_openrouter_test_connection', { args: { providerId: PROVIDER_ID } });
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -219,9 +219,7 @@ export const openRouterProvider: AIProvider = {
       });
       
       const result = await invoke<TauriGenerationResult>('ai_openrouter_chat_completion', {
-        providerId: PROVIDER_ID,
-        model: params.model,
-        messages,
+        args: { providerId: PROVIDER_ID, params: { model: params.model, messages, temperature: params.temperature, maxOutputTokens: params.maxTokens } },
       });
 
       return {
@@ -243,7 +241,7 @@ export const openRouterProvider: AIProvider = {
     try {
       const credentialStatus = await invoke<{ provider_id: string; configured: boolean; masked_key?: string }>(
         'ai_get_credential_status',
-        { providerId: PROVIDER_ID }
+        { args: { providerId: PROVIDER_ID } }
       );
       const models = await this.getAvailableModels();
 
@@ -272,6 +270,4 @@ export const openRouterProvider: AIProvider = {
   },
 };
 
-// Register the provider
-import { providerRegistry } from './aiProviders';
-providerRegistry.register(openRouterProvider);
+

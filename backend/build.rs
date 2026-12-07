@@ -1,5 +1,78 @@
 fn main() {
-    tauri_build::build();
+    // Application command allowlist for Tauri v2 security.
+    // Only commands invoked by the frontend are permitted. All other registered
+    // commands are blocked at the IPC level. This list must be kept in sync with
+    // frontend/src/ invoke() calls and backend/src/main.rs invoke_handler.
+    let attributes = tauri_build::Attributes::new()
+        .app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                // System
+                "ping",
+                "get_system_info",
+                // AI providers
+                "ai_get_credential_status",
+                "ai_get_openai_models",
+                "ai_test_openai_connection",
+                "ai_openai_chat_completion",
+                "ai_nvidia_get_available_models",
+                "ai_nvidia_test_connection",
+                "ai_nvidia_chat_completion",
+                "ai_openrouter_get_available_models",
+                "ai_openrouter_test_connection",
+                "ai_openrouter_chat_completion",
+                // Filesystem
+                "fs_read_dir",
+                "fs_stat",
+                "fs_exists",
+                "fs_read_file",
+                "fs_write_file",
+                "fs_create_dir",
+                "fs_folder_size",
+                "fs_folder_sizes_batch",
+                "fs_import_to_workspace",
+                "fs_delete_workspace_item",
+                "fs_create_file_operation_plan",
+                "fs_execute_file_operation_plan",
+                "fs_cancel_file_operation_plan",
+                "fs_move_file",
+                "fs_rename_file",
+                "fs_copy_to_workspace",
+                // Workspace
+                "ws_list_workspaces",
+                "ws_get_workspace",
+                "ws_read_dir",
+                "ws_import_to_workspace",
+                "ws_create_folder",
+                "ws_delete_workspace_item",
+                "ws_move_file",
+                "ws_rename_file",
+                // Terminal
+                "terminal_list_shells",
+                "terminal_create_session",
+                "terminal_write",
+                "terminal_resize",
+                "terminal_close",
+                "terminal_list_sessions",
+                // Project files
+                "project_read_dir",
+                "project_read_file",
+                "project_write_file",
+                "project_stat",
+                // Computer control
+                "computer_control_execute_tool",
+                // Applications
+                "get_all_applications",
+                "launch_application_by_id",
+                "refresh_application_catalogue",
+                "find_application",
+                // OAuth
+                "start_google_oauth_callback",
+                "stop_google_oauth_callback",
+                "wait_for_google_oauth_callback",
+                "exchange_google_code",
+            ]),
+        );
+    tauri_build::try_build(attributes).expect("failed to run tauri-build");
 
     // Auto-detect frontend asset filenames so we never hardcode Vite hashes.
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -6,7 +6,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus, ChatMessage } from './aiProviders';
+import type { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus, ChatMessage } from './aiProviders';
 
 const PROVIDER_ID: ProviderId = 'auralm';
 
@@ -200,6 +200,3 @@ export const auraLMProvider: AIProvider = {
   },
 };
 
-// Register the provider
-import { providerRegistry } from './aiProviders';
-providerRegistry.register(auraLMProvider);
