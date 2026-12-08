@@ -61,6 +61,12 @@
     height: 100dvh;
     border-radius: 0;
   }
+
+  /* Unauthenticated (login) state: no sidebar is rendered, so the login
+     screen uses the full window and centers itself (.shell in AuthPage). */
+  .desktop-login {
+    grid-template-columns: 1fr;
+  }
   
   .sidebar {
     @apply bg-sidebar flex flex-col min-w-0 overflow-hidden;

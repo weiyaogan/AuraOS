@@ -6,144 +6,29 @@
  */
 
 // ============================================================================
-// Types
+// Provider Registry (separate module - avoids circular dependency)
 // ============================================================================
+//
+// Types are defined once in aiProviderRegistry.ts and re-exported here so that
+// existing consumers (aiOrchestrator, provider adapters, tests) keep working.
+// Provider adapters now import types from aiProviderRegistry.ts directly,
+// never from aiProviders.ts, so there is no circular dependency.
 
-export type ProviderId = 'openai' | 'auralm' | string;
+import { providerRegistry, type AIProvider, type ProviderId } from './aiProviderRegistry.ts';
 
-export interface ModelInfo {
-  id: string;
-  name: string;
-  description?: string;
-  contextLength?: number;
-  capabilities?: ModelCapability[];
-  isRecommended?: boolean;
-}
-
-export type ModelCapability = 
-  | 'chat' 
-  | 'completion' 
-  | 'function_calling' 
-  | 'vision' 
-  | 'audio' 
-  | 'reasoning';
-
-export interface ProviderStatus {
-  id: ProviderId;
-  displayName: string;
-  isCloud: boolean;
-  available: boolean;
-  configured: boolean;
-  maskedKey?: string;
-  models: ModelInfo[];
-  error?: string;
-}
-
-export interface ConnectionResult {
-  success: boolean;
-  message: string;
-  modelCount?: number;
-  errorCode?: string;
-}
-
-export interface GenerationParams {
-  model: string;
-  messages: ChatMessage[];
-  temperature?: number;
-  maxTokens?: number;
-}
-
-export interface ChatMessage {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  attachments?: Attachment[];
-}
-
-export interface Attachment {
-  id: string;
-  name: string;
-  kind: 'image' | 'document';
-  mimeType: string;
-  size: number;
-  dataUrl: string;
-  textContent?: string;
-  preview?: string;
-  status: 'pending' | 'ready' | 'error';
-  error?: string;
-}
-
-export interface GenerationResult {
-  content: string;
-  model: string;
-  usage?: {
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-  };
-}
-
-// ============================================================================
-// Provider Interface
-// ============================================================================
-
-export interface AIProvider {
-  readonly id: ProviderId;
-  readonly displayName: string;
-  readonly isCloud: boolean;
-  
-  // Get available models for this provider
-  getAvailableModels(): Promise<ModelInfo[]>;
-  
-  // Test connection (validates credentials)
-  testConnection(): Promise<ConnectionResult>;
-  
-  // Generate text completion
-  generateText(params: GenerationParams): Promise<GenerationResult>;
-  
-  // Get current provider status
-  getStatus(): Promise<ProviderStatus>;
-}
-
-// ============================================================================
-// Provider Registry
-// ============================================================================
-
-class ProviderRegistry {
-  private providers: Map<ProviderId, AIProvider> = new Map();
-  
-  register(provider: AIProvider): void {
-    this.providers.set(provider.id, provider);
-  }
-  
-  get(id: ProviderId): AIProvider | undefined {
-    return this.providers.get(id);
-  }
-  
-  getAll(): AIProvider[] {
-    return Array.from(this.providers.values());
-  }
-  
-  getCloudProviders(): AIProvider[] {
-    return this.getAll().filter(p => p.isCloud);
-  }
-  
-  getLocalProviders(): AIProvider[] {
-    return this.getAll().filter(p => !p.isCloud);
-  }
-}
-
-export const providerRegistry = new ProviderRegistry();
-
-// Register all providers centrally after registry initialization.
-import { openAIProvider } from './aiProviderOpenAI.ts';
-import { nvidiaProvider } from './aiProviderNVIDIA.ts';
-import { openRouterProvider } from './aiProviderOpenRouter.ts';
-import { auraLMProvider } from './aiProviderAuraLM.ts';
-
-providerRegistry.register(openAIProvider);
-providerRegistry.register(nvidiaProvider);
-providerRegistry.register(openRouterProvider);
-providerRegistry.register(auraLMProvider);
+export { providerRegistry };
+export type {
+  ProviderId,
+  ModelInfo,
+  ModelCapability,
+  ProviderStatus,
+  ConnectionResult,
+  GenerationParams,
+  ChatMessage,
+  Attachment,
+  GenerationResult,
+  AIProvider,
+} from './aiProviderRegistry.ts';
 
 // ============================================================================
 // Helper Functions

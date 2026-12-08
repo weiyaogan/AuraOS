@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test src/services/workspaceImport.test.mjs src/services/tasks.test.mjs src/utils/launchCommandParser.test.ts src/services/oauth-pkce.test.mjs src/services/appContext.test.mjs src/services/appOrchestrator.test.mjs src/services/appTools.test.mjs src/services/chat.test.mjs src/services/ipc-contracts.test.mjs src/services/group-contract.test.mjs src/services/chat-persistence.test.mjs src/utils/fileCommandParser.test.mjs src/services/activity-stats.test.mjs src/services/welcome.test.mjs src/services/onboarding.test.mjs src/services/ipc-args.test.mjs src/services/auth-validation.test.mjs src/services/group-cloud.test.mjs src/services/uid-copy.test.mjs",
+    "test": "node --test src/services/workspaceImport.test.mjs src/services/tasks.test.mjs src/utils/launchCommandParser.test.ts src/services/oauth-pkce.test.mjs src/services/appContext.test.mjs src/services/appOrchestrator.test.mjs src/services/appTools.test.mjs src/services/chat.test.mjs src/services/ipc-contracts.test.mjs src/services/group-contract.test.mjs src/services/chat-persistence.test.mjs src/utils/fileCommandParser.test.mjs src/services/activity-stats.test.mjs src/services/welcome.test.mjs src/services/onboarding.test.mjs src/services/ipc-args.test.mjs src/services/auth-validation.test.mjs src/services/group-cloud.test.mjs src/services/uid-copy.test.mjs src/services/aiProviderRegistry.test.mjs",
     "test:rules": "firebase emulators:exec --only firestore --project auraos-51095 \"node --test src/services/firestore-rules.test.mjs\"",
     "emulators:start": "firebase emulators:start --project auraos-51095",
     "emulators:exec": "firebase emulators:exec --project auraos-51095",

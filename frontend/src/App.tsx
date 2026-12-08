@@ -71,7 +71,7 @@ function AppContent() {
   };
 
   return (
-    <div className="desktop" role="application" aria-label="AuraOS Desktop Interface">
+    <div className={isAuthenticated ? 'desktop' : 'desktop desktop-login'} role="application" aria-label="AuraOS Desktop Interface">
       {/* IPC Diagnostic Test (Temporary) */}
       {/* IpcDiagnosticTest removed */}
       {/* Loading state — shown while Firebase Auth initializes */}

@@ -6,7 +6,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import type { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus, ChatMessage } from './aiProviders';
+import type { AIProvider, ProviderId, ModelInfo, ConnectionResult, GenerationParams, GenerationResult, ProviderStatus, ChatMessage } from './aiProviderRegistry.ts';
 
 const PROVIDER_ID: ProviderId = 'auralm';
 

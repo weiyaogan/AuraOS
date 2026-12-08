@@ -332,33 +332,26 @@ async fn exchange_google_code(
         );
     }
 
-    let client_secret = std::env::var("GOOGLE_DESKTOP_CLIENT_SECRET").ok();
-
-    let client_secret = match client_secret {
-        Some(secret) if !secret.is_empty() => secret,
-        _ => {
-            return Ok(GoogleSignInResult {
-                success: false,
-                error: Some(
-                    "GOOGLE_DESKTOP_CLIENT_SECRET not configured. Set it in backend/.env"
-                        .to_string(),
-                ),
-                error_code: Some("config-error".to_string()),
-                credential: None,
-            });
-        }
-    };
+    // Desktop (installed) OAuth is a public-client flow: a client_secret is
+    // NOT required by Google's token endpoint for native apps. Include it only
+    // when explicitly configured in the environment (backend/.env), so the
+    // installed release works without one.
+    let client_secret = std::env::var("GOOGLE_DESKTOP_CLIENT_SECRET")
+        .ok()
+        .filter(|secret| !secret.is_empty());
 
     let client = reqwest::Client::new();
 
-    let params = vec![
-        ("code", authorization_code),
-        ("client_id", client_id),
-        ("redirect_uri", redirect_uri),
-        ("grant_type", "authorization_code".to_string()),
-        ("code_verifier", code_verifier),
-        ("client_secret", client_secret),
+    let mut params: Vec<(String, String)> = vec![
+        ("code".to_string(), authorization_code),
+        ("client_id".to_string(), client_id),
+        ("redirect_uri".to_string(), redirect_uri),
+        ("grant_type".to_string(), "authorization_code".to_string()),
+        ("code_verifier".to_string(), code_verifier),
     ];
+    if let Some(secret) = client_secret {
+        params.push(("client_secret".to_string(), secret));
+    }
 
     let response = client
         .post("https://oauth2.googleapis.com/token")
