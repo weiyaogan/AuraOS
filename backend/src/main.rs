@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json;
 use std::io::Write;
 use std::path::PathBuf;
+use tauri::path::BaseDirectory;
 use tauri::Manager;
 use tauri::WebviewUrl;
 use tauri::WebviewWindowBuilder;
@@ -204,16 +205,41 @@ fn write_boot_log(msg: &str) {
     eprintln!("[AURAOS_BOOT] {}", msg.trim());
 }
 
-fn load_backend_env() {
+fn load_oauth_config(app: &tauri::App) {
+    // 1. Try packaged resource (installed release) — never log secret values.
+    if let Ok(resource_path) = app
+        .path()
+        .resolve("auraos-oauth.env", BaseDirectory::Resource)
+    {
+        if std::fs::metadata(&resource_path).is_ok() {
+            match dotenvy::from_path(&resource_path) {
+                Ok(()) => {
+                    eprintln!("[BACKEND_ENV] Loaded OAuth config from packaged resource");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[BACKEND_ENV] Warning: Failed to load packaged OAuth resource: {}",
+                        e
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Development fallback: backend/.env via CARGO_MANIFEST_DIR.
     let env_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".env");
-    if let Err(e) = dotenvy::from_path(&env_path) {
-        eprintln!(
-            "[BACKEND_ENV] Warning: Failed to load .env from {}: {}",
-            env_path.display(),
-            e
-        );
-    } else {
-        eprintln!("[BACKEND_ENV] Loaded .env from {}", env_path.display());
+    match dotenvy::from_path(&env_path) {
+        Ok(()) => {
+            eprintln!("[BACKEND_ENV] Loaded OAuth config from development .env");
+        }
+        Err(e) => {
+            eprintln!(
+                "[BACKEND_ENV] Warning: Failed to load .env from {}: {}",
+                env_path.display(),
+                e
+            );
+        }
     }
 }
 
@@ -441,7 +467,6 @@ fn get_system_info() -> system_info::SystemInfo {
 }
 
 fn main() {
-    load_backend_env();
     write_boot_log("STAGE: main() started");
 
     // Use WebviewUrl::App for tauri://localhost/ protocol URLs - the standard Tauri approach.
@@ -454,6 +479,7 @@ fn main() {
 
     tauri::Builder::default()
         .setup(move |app| {
+            load_oauth_config(app);
             write_boot_log("STAGE: setup callback started");
 
             let window = match WebviewWindowBuilder::new(
@@ -590,4 +616,50 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::path::Path;
+
+    /// Load environment variables from a file path, returning true on success.
+    fn load_env_from_path(path: &Path) -> bool {
+        dotenvy::from_path(path).is_ok()
+    }
+
+    #[test]
+    fn test_load_env_file_success() {
+        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let secret_line = "GOOGLE_DESKTOP_CLIENT_SECRET=test_secret_123\n";
+        std::fs::write(file.path(), secret_line).unwrap();
+        assert!(load_env_from_path(file.path()));
+        assert_eq!(
+            env::var("GOOGLE_DESKTOP_CLIENT_SECRET"),
+            Ok("test_secret_123".to_string())
+        );
+        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
+    }
+
+    #[test]
+    fn test_load_env_file_missing_graceful() {
+        // A non-existent path must not panic; loading fails gracefully.
+        let missing_path = Path::new("/nonexistent/path/auraos-oauth.env");
+        assert!(!load_env_from_path(missing_path));
+    }
+
+    #[test]
+    fn test_load_env_file_empty_secret_not_configured() {
+        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let empty_line = "GOOGLE_DESKTOP_CLIENT_SECRET=\n";
+        std::fs::write(file.path(), empty_line).unwrap();
+        assert!(load_env_from_path(file.path()));
+        // Empty value must not count as configured.
+        let value = env::var("GOOGLE_DESKTOP_CLIENT_SECRET").unwrap_or_default();
+        assert!(value.is_empty());
+        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
+    }
 }

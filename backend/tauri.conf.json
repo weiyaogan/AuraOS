@@ -35,7 +35,8 @@
         "depends": ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1", "librsvg2-2"]
       },
       "appimage": {}
-    }
+    },
+    "resources": ["auraos-oauth.env"]
   },
   "plugins": {
     "deep-link": {
