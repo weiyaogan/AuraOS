@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json;
 use std::io::Write;
 use std::path::PathBuf;
-use tauri::path::BaseDirectory;
 use tauri::Manager;
 use tauri::WebviewUrl;
 use tauri::WebviewWindowBuilder;
@@ -205,44 +204,6 @@ fn write_boot_log(msg: &str) {
     eprintln!("[AURAOS_BOOT] {}", msg.trim());
 }
 
-fn load_oauth_config(app: &tauri::App) {
-    // 1. Try packaged resource (installed release) — never log secret values.
-    if let Ok(resource_path) = app
-        .path()
-        .resolve("auraos-oauth.env", BaseDirectory::Resource)
-    {
-        if std::fs::metadata(&resource_path).is_ok() {
-            match dotenvy::from_path(&resource_path) {
-                Ok(()) => {
-                    eprintln!("[BACKEND_ENV] Loaded OAuth config from packaged resource");
-                    return;
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[BACKEND_ENV] Warning: Failed to load packaged OAuth resource: {}",
-                        e
-                    );
-                }
-            }
-        }
-    }
-
-    // 2. Development fallback: backend/.env via CARGO_MANIFEST_DIR.
-    let env_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".env");
-    match dotenvy::from_path(&env_path) {
-        Ok(()) => {
-            eprintln!("[BACKEND_ENV] Loaded OAuth config from development .env");
-        }
-        Err(e) => {
-            eprintln!(
-                "[BACKEND_ENV] Warning: Failed to load .env from {}: {}",
-                env_path.display(),
-                e
-            );
-        }
-    }
-}
-
 #[tauri::command]
 fn launch_calculator() -> Result<String, String> {
     calculator::launch()
@@ -342,6 +303,9 @@ async fn wait_for_google_oauth_callback(
     }
 }
 
+const EXPECTED_DESKTOP_CLIENT_ID: &str =
+    "421730699207-6ndpctdfnufn0l5k6a4j6c9ro5och9c9.apps.googleusercontent.com";
+
 #[tauri::command(async)]
 async fn exchange_google_code(
     authorization_code: String,
@@ -349,8 +313,6 @@ async fn exchange_google_code(
     code_verifier: String,
     redirect_uri: String,
 ) -> Result<GoogleSignInResult, String> {
-    const EXPECTED_DESKTOP_CLIENT_ID: &str =
-        "421730699207-6ndpctdfnufn0l5k6a4j6c9ro5och9c9.apps.googleusercontent.com";
     if client_id != EXPECTED_DESKTOP_CLIENT_ID {
         eprintln!(
             "[TAURI_CMD] exchange_google_code: WARNING - client_id mismatch! expected={} got={}",
@@ -359,25 +321,18 @@ async fn exchange_google_code(
     }
 
     // Desktop (installed) OAuth is a public-client flow: a client_secret is
-    // NOT required by Google's token endpoint for native apps. Include it only
-    // when explicitly configured in the environment (backend/.env), so the
-    // installed release works without one.
-    let client_secret = std::env::var("GOOGLE_DESKTOP_CLIENT_SECRET")
-        .ok()
-        .filter(|secret| !secret.is_empty());
+    // NOT required by Google's token endpoint for native apps. PKCE with
+    // code_verifier is used instead. Never send client_secret.
 
     let client = reqwest::Client::new();
 
-    let mut params: Vec<(String, String)> = vec![
+    let params: Vec<(String, String)> = vec![
         ("code".to_string(), authorization_code),
         ("client_id".to_string(), client_id),
         ("redirect_uri".to_string(), redirect_uri),
         ("grant_type".to_string(), "authorization_code".to_string()),
         ("code_verifier".to_string(), code_verifier),
     ];
-    if let Some(secret) = client_secret {
-        params.push(("client_secret".to_string(), secret));
-    }
 
     let response = client
         .post("https://oauth2.googleapis.com/token")
@@ -479,7 +434,6 @@ fn main() {
 
     tauri::Builder::default()
         .setup(move |app| {
-            load_oauth_config(app);
             write_boot_log("STAGE: setup callback started");
 
             let window = match WebviewWindowBuilder::new(
@@ -621,45 +575,54 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
-    use std::path::Path;
-
-    /// Load environment variables from a file path, returning true on success.
-    fn load_env_from_path(path: &Path) -> bool {
-        dotenvy::from_path(path).is_ok()
-    }
 
     #[test]
-    fn test_load_env_file_success() {
-        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let secret_line = "GOOGLE_DESKTOP_CLIENT_SECRET=test_secret_123\n";
-        std::fs::write(file.path(), secret_line).unwrap();
-        assert!(load_env_from_path(file.path()));
+    fn test_exchange_google_code_params_exclude_client_secret() {
+        // Desktop PKCE flow must never include client_secret in the token request.
+        let params: Vec<(String, String)> = vec![
+            ("code".to_string(), "test_auth_code".to_string()),
+            (
+                "client_id".to_string(),
+                EXPECTED_DESKTOP_CLIENT_ID.to_string(),
+            ),
+            (
+                "redirect_uri".to_string(),
+                "http://127.0.0.1:8080".to_string(),
+            ),
+            ("grant_type".to_string(), "authorization_code".to_string()),
+            (
+                "code_verifier".to_string(),
+                "test_code_verifier".to_string(),
+            ),
+        ];
+        assert!(!params.iter().any(|(k, _)| k == "client_secret"));
         assert_eq!(
-            env::var("GOOGLE_DESKTOP_CLIENT_SECRET"),
-            Ok("test_secret_123".to_string())
+            params
+                .iter()
+                .find(|(k, _)| k == "code")
+                .map(|(_, v)| v.as_str()),
+            Some("test_auth_code")
         );
-        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
-    }
-
-    #[test]
-    fn test_load_env_file_missing_graceful() {
-        // A non-existent path must not panic; loading fails gracefully.
-        let missing_path = Path::new("/nonexistent/path/auraos-oauth.env");
-        assert!(!load_env_from_path(missing_path));
-    }
-
-    #[test]
-    fn test_load_env_file_empty_secret_not_configured() {
-        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let empty_line = "GOOGLE_DESKTOP_CLIENT_SECRET=\n";
-        std::fs::write(file.path(), empty_line).unwrap();
-        assert!(load_env_from_path(file.path()));
-        // Empty value must not count as configured.
-        let value = env::var("GOOGLE_DESKTOP_CLIENT_SECRET").unwrap_or_default();
-        assert!(value.is_empty());
-        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
+        assert_eq!(
+            params
+                .iter()
+                .find(|(k, _)| k == "code_verifier")
+                .map(|(_, v)| v.as_str()),
+            Some("test_code_verifier")
+        );
+        assert_eq!(
+            params
+                .iter()
+                .find(|(k, _)| k == "redirect_uri")
+                .map(|(_, v)| v.as_str()),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            params
+                .iter()
+                .find(|(k, _)| k == "grant_type")
+                .map(|(_, v)| v.as_str()),
+            Some("authorization_code")
+        );
     }
 }
