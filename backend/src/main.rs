@@ -18,7 +18,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use tauri::path::BaseDirectory;
 use tauri::Manager;
 use tauri::WebviewUrl;
 use tauri::WebviewWindowBuilder;
@@ -204,6 +205,36 @@ fn write_boot_log(msg: &str) {
     eprintln!("[AURAOS_BOOT] {}", msg.trim());
 }
 
+/// Loads OAuth configuration from a .env file at the given path.
+/// Uses override semantics so values in the file take precedence over
+/// any pre-existing environment variable. Never logs secret values.
+fn load_oauth_env_from_path(path: &Path) -> bool {
+    dotenvy::from_path_override(path).is_ok()
+}
+
+/// Loads OAuth configuration from the packaged resource file during setup.
+/// The packaged resource takes precedence over any stale environment variable.
+/// Never logs secret values.
+fn load_oauth_config(app: &tauri::App) {
+    if let Ok(resource_path) = app
+        .path()
+        .resolve("auraos-oauth.env", BaseDirectory::Resource)
+    {
+        if std::fs::metadata(&resource_path).is_ok() {
+            if load_oauth_env_from_path(&resource_path) {
+                eprintln!("[BACKEND_ENV] Loaded OAuth config from packaged resource");
+                return;
+            } else {
+                eprintln!("[BACKEND_ENV] Warning: Failed to load packaged OAuth resource",);
+            }
+        }
+    }
+
+    eprintln!(
+        "[BACKEND_ENV] Warning: OAuth config resource not found; client_secret will not be sent"
+    );
+}
+
 #[tauri::command]
 fn launch_calculator() -> Result<String, String> {
     calculator::launch()
@@ -320,19 +351,25 @@ async fn exchange_google_code(
         );
     }
 
-    // Desktop (installed) OAuth is a public-client flow: a client_secret is
-    // NOT required by Google's token endpoint for native apps. PKCE with
-    // code_verifier is used instead. Never send client_secret.
+    // Desktop (installed) OAuth is a public-client flow. client_secret is
+    // optional during token exchange; include it when configured via the
+    // packaged auraos-oauth.env resource. PKCE with code_verifier is always used.
+    let client_secret = dotenvy::var("GOOGLE_DESKTOP_CLIENT_SECRET").ok();
 
     let client = reqwest::Client::new();
 
-    let params: Vec<(String, String)> = vec![
+    let mut params: Vec<(String, String)> = vec![
         ("code".to_string(), authorization_code),
         ("client_id".to_string(), client_id),
         ("redirect_uri".to_string(), redirect_uri),
         ("grant_type".to_string(), "authorization_code".to_string()),
         ("code_verifier".to_string(), code_verifier),
     ];
+    if let Some(secret) = client_secret {
+        if !secret.is_empty() {
+            params.push(("client_secret".to_string(), secret));
+        }
+    }
 
     let response = client
         .post("https://oauth2.googleapis.com/token")
@@ -434,6 +471,7 @@ fn main() {
 
     tauri::Builder::default()
         .setup(move |app| {
+            load_oauth_config(app);
             write_boot_log("STAGE: setup callback started");
 
             let window = match WebviewWindowBuilder::new(
@@ -575,11 +613,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::{Mutex, OnceLock};
 
-    #[test]
-    fn test_exchange_google_code_params_exclude_client_secret() {
-        // Desktop PKCE flow must never include client_secret in the token request.
-        let params: Vec<(String, String)> = vec![
+    /// Serializes tests that mutate GOOGLE_DESKTOP_CLIENT_SECRET so they
+    /// cannot race with each other when run in parallel.
+    static ENV_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+    fn env_mutex() -> &'static Mutex<()> {
+        ENV_MUTEX.get_or_init(|| Mutex::new(()))
+    }
+
+    /// Temporarily sets GOOGLE_DESKTOP_CLIENT_SECRET, runs a closure, then
+    /// removes the variable. Serialized via ENV_MUTEX to prevent races.
+    fn with_env_var<F>(value: &str, f: F)
+    where
+        F: FnOnce(),
+    {
+        let _guard = env_mutex().lock().unwrap();
+        env::set_var("GOOGLE_DESKTOP_CLIENT_SECRET", value);
+        f();
+        env::remove_var("GOOGLE_DESKTOP_CLIENT_SECRET");
+    }
+
+    /// Builds the expected token-exchange params for a Desktop PKCE flow.
+    fn build_expected_params(client_secret: Option<&str>) -> Vec<(String, String)> {
+        let mut params: Vec<(String, String)> = vec![
             ("code".to_string(), "test_auth_code".to_string()),
             (
                 "client_id".to_string(),
@@ -595,34 +655,99 @@ mod tests {
                 "test_code_verifier".to_string(),
             ),
         ];
-        assert!(!params.iter().any(|(k, _)| k == "client_secret"));
-        assert_eq!(
+        if let Some(secret) = client_secret {
+            if !secret.is_empty() {
+                params.push(("client_secret".to_string(), secret.to_string()));
+            }
+        }
+        params
+    }
+
+    #[test]
+    fn test_oauth_params_include_client_secret_when_configured() {
+        let params = build_expected_params(Some("test_secret_value"));
+        assert!(
             params
                 .iter()
-                .find(|(k, _)| k == "code")
-                .map(|(_, v)| v.as_str()),
-            Some("test_auth_code")
+                .any(|(k, v)| k == "client_secret" && v == "test_secret_value"),
+            "client_secret should be included when configured"
         );
-        assert_eq!(
+        assert!(
             params
                 .iter()
-                .find(|(k, _)| k == "code_verifier")
-                .map(|(_, v)| v.as_str()),
-            Some("test_code_verifier")
+                .any(|(k, v)| k == "code" && v == "test_auth_code"),
+            "code should be present"
         );
-        assert_eq!(
+        assert!(
             params
                 .iter()
-                .find(|(k, _)| k == "redirect_uri")
-                .map(|(_, v)| v.as_str()),
-            Some("http://127.0.0.1:8080")
+                .any(|(k, v)| k == "code_verifier" && v == "test_code_verifier"),
+            "code_verifier should be present"
         );
-        assert_eq!(
-            params
-                .iter()
-                .find(|(k, _)| k == "grant_type")
-                .map(|(_, v)| v.as_str()),
-            Some("authorization_code")
+    }
+
+    #[test]
+    fn test_oauth_params_exclude_client_secret_when_not_configured() {
+        let params = build_expected_params(None);
+        assert!(
+            !params.iter().any(|(k, _)| k == "client_secret"),
+            "client_secret should not be present when not configured"
         );
+    }
+
+    #[test]
+    fn test_oauth_params_exclude_empty_client_secret() {
+        let params = build_expected_params(Some(""));
+        assert!(
+            !params.iter().any(|(k, _)| k == "client_secret"),
+            "empty client_secret should not be included"
+        );
+    }
+
+    #[test]
+    fn test_packaged_resource_overrides_stale_env_var() {
+        // Regression test: packaged config must take precedence over a stale
+        // pre-existing environment variable. Neither value is ever printed.
+        with_env_var("stale_test_value", || {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            fs::write(
+                file.path(),
+                "GOOGLE_DESKTOP_CLIENT_SECRET=packaged_test_value\n",
+            )
+            .unwrap();
+
+            // Override semantics: file value wins over existing env var.
+            assert!(load_oauth_env_from_path(file.path()));
+            assert_eq!(
+                env::var("GOOGLE_DESKTOP_CLIENT_SECRET"),
+                Ok("packaged_test_value".to_string()),
+                "packaged resource value should take precedence over stale env var"
+            );
+        });
+    }
+
+    #[test]
+    fn test_load_oauth_env_from_temp_file() {
+        with_env_var("", || {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            fs::write(
+                file.path(),
+                "GOOGLE_DESKTOP_CLIENT_SECRET=test_secret_123\n",
+            )
+            .unwrap();
+            assert!(load_oauth_env_from_path(file.path()));
+            assert_eq!(
+                env::var("GOOGLE_DESKTOP_CLIENT_SECRET"),
+                Ok("test_secret_123".to_string())
+            );
+        });
+    }
+
+    #[test]
+    fn test_load_oauth_env_missing_file_graceful() {
+        // A non-existent path must not panic; loading fails gracefully.
+        assert!(!load_oauth_env_from_path(Path::new(
+            "/nonexistent/path/auraos-oauth.env"
+        )));
     }
 }
